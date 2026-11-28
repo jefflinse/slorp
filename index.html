@@ -10,7 +10,7 @@
   --ink: #1b1c18; --ink2: #55574e; --ink3: #8b8d82; --line: #e1ded3;
   --accent: #4f6b00; --fill: #c8f05a; --fill-ink: #1c2700;
   --warn: #a85a09; --err: #b3261e; --toast-act: #c8f05a;
-  --k-claude: #d97757; --k-opencode: #8b949e; --k-slack: #8e5bb5;
+  --k-claude: #d97757; --k-opencode: #8b949e; --k-codex: #10a37f; --k-slack: #8e5bb5;
   --k-worker: #5f8a8b; --k-local: #6a9a23; --k-kb: #b8930f; --k-github: #1f6feb;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -800,7 +800,7 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
    stand in for what a local model would write; `raw` and `lines` stand in for
    what the source actually said. */
 
-const KINDS = { claude: 'Claude Code', opencode: 'OpenCode', slack: 'Slack', worker: 'Worker', local: 'Local LLM', kb: 'Knowledge Base', github: 'GitHub' };
+const KINDS = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex', slack: 'Slack', worker: 'Worker', local: 'Local LLM', kb: 'Knowledge Base', github: 'GitHub' };
 /* Blocking: you are holding up another person. Awaiting: something of your own is stopped until you act. */
 const URGENCY = { blocking: 'Blocking Other People', awaiting: 'Awaiting You', whenever: 'Whenever' };
 const STATUS = { waiting: 'awaiting you', error: 'failed', running: 'running', done: 'finished', idle: 'idle' };
@@ -1661,11 +1661,12 @@ function captureStart() {
   if (form.elements.terminal) startDraft.terminal = form.elements.terminal.checked;
   const opts = startDraft[form.dataset.engine] ||= {};
   for (const key of ['model', 'effortLevel', 'temperature', 'agentName', 'variant']) if (key in f) opts[key] = f[key];
+  if (form.elements.startRuntime) opts.startRuntime = form.elements.startRuntime.checked;
 }
-/* What OpenCode offers a session started in a directory: its agents, its models with their variants, and
-   which of them it takes when none is chosen. */
-async function launchOptions(dir) {
-  const res = await fetch(`/api/agents/opencode/launch-options?dir=${encodeURIComponent(dir)}`);
+/* What an agent offers a session started in a directory: its agents, its models with their variants, and
+   which of them it takes when none is chosen. Codex offers the same wherever a session starts. */
+async function launchOptions(dir, agent = 'opencode') {
+  const res = await fetch(`/api/agents/${agent}/launch-options?dir=${encodeURIComponent(dir)}`);
   if (!res.ok) throw new Error(`Launch options (${res.status}): ${(await res.text()).trim() || res.statusText}`);
   const data = await res.json();
   if (!Array.isArray(data.agents) || !Array.isArray(data.models) || !data.defaults) throw new Error('Invalid launch options response');
@@ -1673,27 +1674,28 @@ async function launchOptions(dir) {
 }
 const launchOptionsError = err => err instanceof TypeError ? 'Could not load launch options. Check the Slorp service.' : err.message;
 function loadStartCatalog(retry = false) {
-  if (startWith !== 'opencode' || !lifecycleCap('opencode', 'launchOptions')) return;
-  const dir = startDraft.dir.trim();
-  if (!retry && startCatalog.dir === dir) return;
+  const agent = startWith;
+  if (!['opencode', 'codex'].includes(agent) || !lifecycleCap(agent, 'launchOptions')) return;
+  const dir = agent === 'codex' ? '~' : startDraft.dir.trim();
+  if (!retry && startCatalog.dir === dir && startCatalog.agent === agent) return;
   clearTimeout(catalogTimer);
   const version = ++catalogVersion;
-  startCatalog = { dir, loading: !!dir };
+  startCatalog = { agent, dir, loading: !!dir };
   if (!dir) return;
   catalogTimer = setTimeout(async () => {
     try {
-      const data = await launchOptions(dir);
+      const data = await launchOptions(dir, agent);
       if (version !== catalogVersion) return;
-      startCatalog = { dir, data };
+      startCatalog = { agent, dir, data };
     } catch (err) {
       if (version !== catalogVersion) return;
-      startCatalog = { dir, error: launchOptionsError(err) };
+      startCatalog = { agent, dir, error: launchOptionsError(err) };
     }
     render();
   }, retry ? 0 : 250);
 }
 function startVariants() {
-  const data = startCatalog.data, model = startDraft.opencode.model || data?.defaults.model;
+  const data = startCatalog.agent === startWith ? startCatalog.data : null, model = startDraft[startWith]?.model || data?.defaults.model;
   return data?.models.find(m => m.id === model)?.variants || [];
 }
 function startProblem() {
@@ -1708,6 +1710,13 @@ function startProblem() {
     if (opts.agentName && !data.agents.some(a => a.name === opts.agentName)) return 'Choose an available OpenCode agent or Native Default.';
     if (opts.model && !data.models.some(m => m.id === opts.model)) return 'Choose an available OpenCode model or Native Default.';
     if (opts.variant && !startVariants().includes(opts.variant)) return 'Choose an available variant or Native Default.';
+  }
+  if (startWith === 'codex') {
+    const data = startCatalog.agent === 'codex' ? startCatalog.data : null, opts = startDraft.codex;
+    if (startCatalog.loading) return 'Loading Codex models…';
+    if (data && opts.model && !data.models.some(m => m.id === opts.model)) return 'Choose an available Codex model or Default.';
+    if (data && opts.variant && !startVariants().includes(opts.variant)) return 'Choose an available reasoning effort or Default.';
+    if (!codexRunning() && !opts.startRuntime) return 'Codex is not running. Choose to start it, or open Codex in a terminal first.';
   }
   if (!startDraft.dir.trim() || !startDraft.prompt.trim()) return 'Choose a directory and write a prompt.';
   if (startWith === 'local' && startDraft.local.temperature !== '' && (!Number.isFinite(+startDraft.local.temperature) || +startDraft.local.temperature < 0 || +startDraft.local.temperature > 2)) return 'Temperature must be between 0 and 2.';
@@ -1744,7 +1753,21 @@ function openCodeOptions() {
   return pick('agentName', 'OpenCode Agent') + pick('model', 'OpenCode Model') + pick('variant', 'OpenCode Variant')
     + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Launch Options</button>' : ''}</div>`;
 }
-const START_ENGINES = ['claude', 'opencode', 'local'];
+/* The lists a Codex session's model and reasoning effort are chosen from, and the choice to start Codex's
+   app server when it is not running. */
+const codexRunning = () => !!plugins.codex?.running;
+function codexOptions(pick) {
+  const data = startCatalog.agent === 'codex' ? startCatalog.data : null, opts = startDraft.codex;
+  const models = [['', `Default${data?.defaults.model ? ` (${esc(data.defaults.model)})` : ''}`], ...(data?.models || []).map(m => [m.id, esc(m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id)])];
+  if (opts.model && !models.some(([id]) => id === opts.model)) models.push([opts.model, `${esc(opts.model)} (unavailable)`]);
+  const efforts = [['', 'Default'], ...startVariants().map(v => [v, esc(v)])];
+  if (opts.variant && !efforts.some(([id]) => id === opts.variant)) efforts.push([opts.variant, `${esc(opts.variant)} (unavailable)`]);
+  return pick('model', 'Codex Model', models, opts.model) + pick('variant', 'Reasoning Effort', efforts, opts.variant)
+    + (codexRunning() ? '' : `<label class="wide tick"><input type="checkbox" name="startRuntime" ${opts.startRuntime ? 'checked' : ''}><span>Start Codex's app server. Codex is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>`)
+    + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}</div>`;
+}
+const START_ENGINES = ['claude', 'opencode', 'codex', 'local'];
+const CODEX_EFFORTS = [['', 'Default'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High']];
 const START_MODELS = [['', 'Default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 const START_EFFORTS = [['', 'Default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High'], ['max', 'Max']];
 const localName = () => summarizer.model ? summarizer.model.split('/').pop() : '';
@@ -1767,7 +1790,8 @@ function draftStart(effort, profile) {
   startDraft = { profile: d.id || '', dir: (effort ? startDirs()[0] || dir : dir || (starting && startDirs()[0])) || '', name: '', prompt: '',
     role: knowledge.roles.some(r => r.id === d.role) ? d.role : '', terminal: !!d.terminal, typing: false,
     claude: { model: d.model || '', effortLevel: d.effortLevel || '' }, local: { temperature: d.temperature ?? '' },
-    opencode: { agentName: d.opencodeAgent || '', model: d.opencodeModel || '', variant: d.opencodeVariant || '' } };
+    opencode: { agentName: d.opencodeAgent || '', model: d.opencodeModel || '', variant: d.opencodeVariant || '' },
+    codex: { model: d.codexModel || '', variant: d.codexEffort || '', startRuntime: false } };
   startCatalog = {}; ++catalogVersion; clearTimeout(catalogTimer);
   loadStartCatalog();
   startThinking = d.thinking !== false;
@@ -1852,7 +1876,7 @@ function startModal() {
     <h2>New Session</h2>
     <form data-form="start" data-id="${e.id}" data-engine="${on}">
       ${knowledge.profiles.length ? `<label class="wide"><span>Profile</span><select class="btn" name="profile" data-keep="start-profile"><option value="">No Profile</option>${knowledge.profiles.map(x => `<option value="${esc(x.id)}" ${x.id === startDraft.profile ? 'selected' : ''}>${esc(x.name)}${x.default ? ' (default)' : ''}</option>`).join('')}</select></label>` : ''}
-      <div class="seg wide" role="group" aria-label="What it runs on">${way('claude', 'Claude Code', lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}${way('opencode', 'OpenCode', lifecycleCap('opencode', 'start') && lifecycleCap('opencode', 'launchOptions') ? '' : 'Starting OpenCode is not supported')}${way('local', local || 'Local Model', !local ? 'No local model is running' : lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}</div>
+      <div class="seg wide" role="group" aria-label="What it runs on">${way('claude', 'Claude Code', lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}${way('opencode', 'OpenCode', lifecycleCap('opencode', 'start') && lifecycleCap('opencode', 'launchOptions') ? '' : 'Starting OpenCode is not supported')}${capabilities.codex ? way('codex', 'Codex', lifecycleCap('codex', 'start') ? '' : 'Starting Codex is not supported') : ''}${way('local', local || 'Local Model', !local ? 'No local model is running' : lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}</div>
       <label class="wide"><span>Prompt</span><textarea name="prompt" data-keep="start-prompt" placeholder="What should it do?" required ${first ? 'data-first' : ''}>${esc(startDraft.prompt)}</textarea></label>
       ${spaces ? `<label class="${typed ? '' : 'wide'}"><span>Workspace</span><select class="btn" name="workspace" data-keep="start-workspace" ${choice ? '' : 'data-first'}>${workspaceChoices(choice, choice ? '' : '<option value="" selected disabled>Choose a Workspace…</option>')}</select></label>` : ''}
       ${typed ? `<label class="${spaces ? '' : 'wide'}"><span>Directory</span><input name="dir" class="mono" data-keep="start-dir" list="start-dirs" value="${esc(first || '')}" placeholder="~/dev/project" required spellcheck="false" autocomplete="off" ${first ? '' : 'data-first'}>
@@ -1861,11 +1885,11 @@ function startModal() {
       ${roles ? pick('role', 'Slorp Role', [['', 'No Role']].concat(knowledge.roles.map(r => [r.id, esc(r.name)])), startDraft.role) : ''}
       <label class="${roles ? 'wide' : ''}"><span>Name <i>optional</i></span><input name="name" data-keep="start-name" value="${esc(startDraft.name)}" maxlength="80" autocomplete="off"></label>
       ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel)
-        : on === 'opencode' ? openCodeOptions() : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
+        : on === 'opencode' ? openCodeOptions() : on === 'codex' ? codexOptions(pick) : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
           <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>`}
       ${terminalApp() && lifecycleCap(on === 'local' ? 'claude' : on, 'attach') ? `<label class="wide tick"><input type="checkbox" name="terminal" ${startDraft.terminal ? 'checked' : ''}><span>Open it in ${esc(terminalApp().name)} once it has started</span></label>` : ''}
-      ${on === 'opencode' && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
-      <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
+      ${(on === 'opencode' || on === 'codex') && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
+      <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : on === 'codex' ? 'Codex' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
         <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${launching || startProblem() ? 'disabled' : ''} title="${esc(startProblem())}">${launching ? 'Starting…' : 'Start Session'}</button></span></div>
     </form>
   </div></div>`;
@@ -2482,7 +2506,8 @@ function upgradeModal() {
     <h2>Upgrade Slorp to ${esc(release.latest)}?</h2>
     <ul><li>It is installed with <span class="mono">go install</span>, in place of the ${esc(release.version)} that is running.</li>
       <li>Slorp then restarts, and this page loads again once it is back.</li>
-      <li>Any OpenCode sessions Slorp started are stopped.</li></ul>
+      <li>Any OpenCode sessions Slorp started are stopped.</li>
+      <li>Codex sessions keep their turn. One Slorp started, with no terminal attached, closes about a minute after it goes idle.</li></ul>
     <div class="mfoot"><button class="btn" data-act="modalClose">Cancel</button>
       <span class="bar"><button class="btn go" data-act="upgradeYes">Upgrade and Restart</button></span></div>
   </div></div>`;
@@ -2534,6 +2559,22 @@ function ask(path, body, done, always) {
     .finally(() => { if (always) always(); refresh(true); });
 }
 
+/* Stops a background session, and says what came of it: a Codex session Slorp let go of without its turn
+   being confirmed stopped is said to be so. */
+function stopSession(id, agent) {
+  fetch(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    .then(async res => {
+      const text = await res.text();
+      if (!res.ok) throw new Error(text.trim() || res.status);
+      let result = {};
+      try { result = text ? JSON.parse(text) : {}; } catch { /* nothing to read */ }
+      if (result.outcome === 'released' && result.interrupted === false) toast('Slorp has let go of the session but could not confirm Codex stopped its turn. If it is still working it will appear as an open session, and can be stopped from a terminal.');
+      else toast(agent === 'codex' ? 'Stopped. If a terminal has it open it stays open there; otherwise reopen it from the closed sessions under Sessions.' : 'Stopped. Reopen it from the closed sessions under Sessions.');
+    })
+    .catch(err => toast(err instanceof TypeError ? 'Could not reach the Slorp service' : `That did not work: ${err.message}`))
+    .finally(() => refresh(true));
+}
+
 function sendReply(sessionId, text, done) {
   fetch(`/api/sessions/${sessionId}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })
     .then(res => { if (!res.ok) throw new Error(res.status); done(); })
@@ -2572,7 +2613,7 @@ function sessionMenu(s, it) {
     ${s.agent === 'claude' && s.job ? `<button data-act="copyText" data-text="${esc(attachCommand(s))}" title="Copies the command that opens this background session in Claude Code, in a terminal. It keeps running when you leave it.">Copy Attach Command</button>` : ''}
     ${terminalButton(s)}
     ${lifecycleCap(s.agent, 'resumeCommand') ? `<button data-act="copyResume" data-id="${esc(s.id)}" ${commandReading.has(s.id) ? 'disabled' : ''}>${commandReading.has(s.id) ? 'Fetching Command…' : 'Copy Resume Command'}</button>` : ''}
-    ${canStop(s) ? `<button data-act="stop" data-id="${esc(s.id)}" title="Stops this background session. Its conversation is kept, and it can be reopened from the closed sessions under Sessions.">Stop Session</button>` : ''}`;
+    ${canStop(s) ? `<button data-act="stop" data-id="${esc(s.id)}" title="${s.agent === 'codex' ? 'Interrupts its turn and lets go of it. A terminal attached to it keeps it open; otherwise it closes and can be reopened from the closed sessions under Sessions.' : 'Stops this background session. Its conversation is kept, and it can be reopened from the closed sessions under Sessions.'}">Stop Session</button>` : ''}`;
   return it ? itemMenu(it, `${s.pending ? '' : `<button data-act="livePark" data-id="${it.id}">Park as Open Question</button>`}${rows}`)
     : actsMenu(s.id, 'Move, give a role and more', rows);
 }
@@ -2934,13 +2975,13 @@ function answerBox(s, it) {
   const terminal = `<span class="mono">${esc(shortPath(s.cwd))}</span>`;
   if (s.pending) return pendingBox(s);
   if (s.waitingFor === 'permission prompt') return `<div class="none">Slorp was not shown this permission prompt, so answer it in the session's terminal: ${terminal}</div>`;
-  if (!s.canReply) return `<div class="none">This session isn't running the Slorp mod, so ${it ? `answer it in its terminal: ${terminal}` : 'it can be watched but not replied to.'}</div>`;
+  if (!s.canReply) return `<div class="none">${s.agent === 'codex' ? 'Slorp is not connected to Codex just now' : 'This session isn\'t running the Slorp mod'}, so ${it ? `answer it in its terminal: ${terminal}` : 'it can be watched but not replied to.'}</div>`;
   const box = it ? `item-${it.id}` : `live-${s.id}`;
   const quick = (it ? it.replies : []).map(r => `<button class="btn" data-act="liveSuggest" data-id="${it.id}" data-text="${esc(r)}">${esc(r)}</button>`).join('');
   const asks = pullAsks(pullOf(s), box);
   return `${quick || asks ? `<div class="replies">${quick}${asks}</div>` : ''}
     <textarea data-keep="${box}" placeholder="${it ? 'Reply to this session…' : 'Say something to this session…'}"></textarea>
-    <div class="send"><span>${quick || asks ? `${quick ? spark : ''}Suggestions fill the box; nothing is sent until you press Send.` : 'Arrives as your next message once the session is idle.'}</span>
+    <div class="send"><span>${quick || asks ? `${quick ? spark : ''}Suggestions fill the box; nothing is sent until you press Send.` : (s.agent === 'codex' ? 'Sent as soon as you press Send; if the session is working, it joins what it is doing.' : 'Arrives as your next message once the session is idle.')}</span>
     <button class="btn go" data-act="${it ? 'liveItemSend' : 'liveSend'}" data-id="${it ? it.id : s.id}">Send</button></div>`;
 }
 
@@ -3043,7 +3084,7 @@ function promptBox(s) {
     const ready = selectionsFor(p, qs).every(a => a.length);
     return `${questionBox(qs, p)}<div class="replies" style="margin-top:12px">
       <button class="btn go" data-act="liveAnswer" data-id="${p.id}" ${ready ? '' : 'disabled'}>Send Answer</button>
-      ${p.ordered ? `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Dismiss</button>` : ''}
+      ${p.ordered && !p.noDismiss ? `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Dismiss</button>` : ''}
       <span class="none" style="align-self:center">${ready ? 'The terminal is asking too; whichever you answer first decides.' : `Answer ${qs.length === 1 ? 'the question' : 'each question'}${p.ordered && qs.some(q => q.custom) ? ' using the options or your own text.' : '. To type something else, answer in the terminal.'}`}</span></div>`;
   }
   if (qs) return questionBox(qs) + inTerminal;
@@ -3052,9 +3093,9 @@ function promptBox(s) {
   if (!p.answerable) return `${what}<div class="none">Answer this one in the session's terminal.</div>`;
   return `${what}<div class="replies">
       <button class="btn go" data-act="livePermit" data-id="${p.id}" data-behavior="allow">Allow Once</button>
-      <button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Deny</button>
-      <span class="none" style="align-self:center">The terminal is asking too; whichever you answer first decides.</span></div>
-    <textarea data-keep="deny-${p.id}" placeholder="If you deny, you can tell it why…" style="display:block;width:100%;min-height:44px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);resize:vertical"></textarea>`;
+      ${p.noDeny ? '' : `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">${esc(p.denyLabel || 'Deny')}</button>`}
+      <span class="none" style="align-self:center">${p.noDeny ? 'To deny it, answer in the terminal. ' : ''}The terminal is asking too; whichever you answer first decides.</span></div>
+    ${p.noDenyNote ? '' : `<textarea data-keep="deny-${p.id}" placeholder="If you deny, you can tell it why…" style="display:block;width:100%;min-height:44px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);resize:vertical"></textarea>`}`;
 }
 
 /* What a session's row says under its name: what it waits on, else the model's line on it, else what the user last said. */
@@ -3155,6 +3196,7 @@ async function launchSession(path, body, done) {
     const err = new Error(`Request failed (${res.status}): ${message}`);
     if (typeof result?.sessionId === 'string' && result.sessionId.trim()) err.sessionId = result.sessionId;
     if (['pending', 'unknown'].includes(result?.outcome)) err.outcome = result.outcome;
+    if (typeof result?.code === 'string') err.code = result.code;
     throw err;
   }
   const result = text ? JSON.parse(text) : {};
@@ -3162,14 +3204,14 @@ async function launchSession(path, body, done) {
   await refresh(true);
   if (result.sessionId) { state.actSel = result.sessionId; go('sessions'); save(); render(); }
 }
-async function reopenSession(id) {
+async function reopenSession(id, startRuntime = false) {
   const s = archive.find(s => s.id === id);
   if (!s || !lifecycleCap(s.agent, 'resume') || reopening.has(id)) return;
-  const prompt = document.querySelector(`[data-keep="resume-${CSS.escape(id)}"]`)?.value.trim();
+  const prompt = document.querySelector(`[data-keep="resume-${CSS.escape(id)}"]`)?.value.trim() ?? resumeAttempts.get(id)?.body.prompt;
   reopening.add(id); render();
   try {
-    let body = prompt ? { prompt } : {};
-    if (s.agent === 'opencode') {
+    let body = { ...(prompt ? { prompt } : {}), ...(startRuntime ? { startRuntime: true } : {}) };
+    if (s.agent !== 'claude') {
       const previous = resumeAttempts.get(id);
       const attempt = { ...identifiedLaunch(previous, body), endedAt: s.endedAt, liveObserved: previous?.liveObserved || false };
       resumeAttempts.set(id, attempt); body = attempt.body;
@@ -3179,7 +3221,10 @@ async function reopenSession(id) {
       toast('Reopened in the background');
     });
   } catch (err) {
-    if (s.agent === 'opencode' && err.sessionId) {
+    if (err.code === 'runtime_absent') {
+      resumeAttempts.delete(id);
+      toast('Codex is not running. Started from here, Slorp is the first to connect to its app server, so every session on it carries Slorp\'s name until it restarts.', () => reopenSession(id, true), 'Start Codex and Reopen');
+    } else if (s.agent !== 'claude' && err.sessionId) {
       partialResume = { sessionId: err.sessionId, message: err.message, outcome: err.outcome, resume: true, prompt };
       modal = 'resumeError'; modalFocus = true;
     } else toast(`Could not reopen session: ${err.message}. Try again.`);
@@ -3973,7 +4018,8 @@ function profileSays(p) {
   const named = (list, v) => v && list.find(([id]) => id === v)?.[1];
   const e = openEfforts().find(x => x.id === p.effort), r = knowledge.roles.find(x => x.id === p.role), w = p.dir && workspaceAt(p.dir);
   const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`]
-    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant] : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`];
+    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant]
+    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`] : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`];
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -3989,7 +4035,7 @@ function profileEdit(p) {
   return `<div class="pedit">
     ${setting('Name', 'What the profile is called where it is chosen.', `<input data-change="profileSet" ${at} data-key="name" data-keep="profile-${p.id}-name" value="${esc(p.name)}" maxlength="60" required autocomplete="off" aria-label="Profile name">`)}
     ${setting('Default', 'Whether the New Session dialog opens with this profile. Only one profile is the default.', onOff('default', 'Default profile'))}
-    ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['local', local || 'Local Model']], 'What a session runs on'))}
+    ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ...(capabilities.codex ? [['codex', 'Codex']] : []), ['local', local || 'Local Model']], 'What a session runs on'))}
     ${setting('Directory', 'Where a session starts, unless it is started from an effort that has a directory of its own. Left open, it is chosen when the session is started.', knowledge.workspaces.length
       ? `<span class="pick"><select class="btn" data-change="profileSpace" ${at} aria-label="Profile workspace">${workspaceChoices(choice, `<option value="" ${choice ? '' : 'selected'}>Left Open</option>`)}</select>${choice === OTHER_DIR ? typed : ''}</span>` : typed)}
     ${setting('Effort', 'The effort a session is filed under, unless it is started from another.', pick('effort', 'Profile effort', [['', 'No Effort']].concat(openEfforts().map(e => [e.id, e.name]))))}
@@ -3999,6 +4045,8 @@ function profileEdit(p) {
         + setting('Effort Level', 'How hard it thinks. Default leaves it to Claude Code.', pick('effortLevel', 'Profile effort level', START_EFFORTS))
       : p.engine === 'local' ? setting('Thinking', 'Whether the local model thinks before it answers.', onOff('thinking', 'Thinking'))
         + setting('Temperature', 'From 0 to 2. Left empty, it is the model\'s own.', `<input type="number" min="0" max="2" step="0.05" data-change="profileSet" ${at} data-key="temperature" data-keep="profile-${p.id}-temperature" value="${esc(p.temperature ?? '')}" placeholder="The model's own" aria-label="Profile temperature">`)
+      : p.engine === 'codex' ? setting('Codex Model', 'The model the session runs on, as Codex names it. Left empty, Codex chooses.', `<input class="mono" data-change="profileSet" ${at} data-key="codexModel" data-keep="profile-${p.id}-codexModel" value="${esc(p.codexModel || '')}" placeholder="Codex's own" spellcheck="false" autocomplete="off" aria-label="Profile Codex model">`)
+        + setting('Reasoning Effort', 'How hard it thinks. Default leaves it to Codex.', pick('codexEffort', 'Profile reasoning effort', CODEX_EFFORTS))
       : profileOpenCode(p, at)}
   </div>`;
 }
@@ -4213,7 +4261,16 @@ function agentsBody() {
       ${oc?.path ? `<div class="seen mono">${esc(oc.path)}</div>` : ''}
       <div class="seen">${oc?.error ? esc(oc.error) : oc?.source === 'file' ? 'Remove the old single-file plugin from OpenCode before installing this package.' : 'Requires OpenCode 2.x. Configuration reloads automatically; use /reload if needed. No Slorp checkout required.'}</div></div>
       <span class="does">${oc && !oc.error ? `${!oc.installed || oc.needsSetup && oc.source !== 'file' ? ocButton('install', oc.installed ? 'Finish Setup' : 'Install') : ''}${oc.source === 'managed' && oc.updateAvailable ? ocButton('update', 'Update') : ''}${oc.source === 'managed' && oc.installed ? ocButton('uninstall', 'Uninstall') : ''}` : ''}</span></div>`;
-  return claude + opencode;
+  const cx = plugins.codex, cxOpen = open('codex').length;
+  const cxWord = !cx ? 'checking' : !cx.installed ? (cx.error ? 'off' : 'not installed') : !cx.enabled ? 'off' : cx.running ? 'connected' : 'not running';
+  const codex = `<div class="card" data-plugin="codex"><span class="glyph" style="${kindColor('codex')};color:var(--k)">X</span>
+      <div class="body"><div class="nm">Codex <span class="tag ${cx?.running ? 'blocking' : cx?.error ? 'awaiting' : 'whenever'}">${cxWord}</span></div>
+      <div class="why">Slorp connects to the app server Codex's terminal runs on, as one more client of it. Nothing needs installing: sessions are listed, and you can reply to them and answer their permission prompts from here.</div>
+      <div class="meta">${cx?.version ? `<span>Codex ${esc(cx.version)}</span>` : ''}<span>${plural(cxOpen, 'open session')}</span>${cx?.daemon ? `<span>the app server goes by <span class="mono">${esc(cx.daemon)}</span></span>` : ''}</div>
+      ${cx?.daemon === 'slorp' ? '<div class="seen">Slorp was the first to connect to this app server, so every session on it, terminals included, carries Slorp\'s name until it restarts.</div>' : ''}
+      <div class="seen">${cx?.error ? `${esc(cx.error)} ` : ''}Sessions started with <span class="mono">--no-daemon</span> or <span class="mono">codex exec</span> do not run on the app server and are not shown.</div></div>
+      <span class="does">${cx?.installed ? `<button class="btn ${cx.enabled ? '' : 'go'}" data-act="codexSwitch" data-to="${cx.enabled ? 'off' : 'on'}">${cx.enabled ? 'Turn Off' : 'Turn On'}</button>` : ''}</span></div>`;
+  return claude + opencode + codex;
 }
 
 /* How the last health check of the local model went, and whether one is under way. tried is what was typed, when it was that and not what is in use. */
@@ -4657,6 +4714,10 @@ const actions = {
     installing = true;
     ask('/api/plugins/claude', {}, () => toast('Done. Sessions already open pick it up after /reload-plugins or a restart.'), () => { installing = false; });
   },
+  codexSwitch: d => {
+    ask('/api/settings', { codexOff: d.to === 'off' }, () => toast(d.to === 'off' ? 'Slorp no longer connects to Codex.' : 'Slorp connects to Codex whenever it is running.'));
+    return false;
+  },
   opencodePlugin: d => {
     if (opencodeBusy) return false;
     if (d.op === 'uninstall') toast('Uninstall the Slorp plugin from OpenCode?', () => changeOpenCodePlugin('uninstall'), 'Uninstall');
@@ -4794,7 +4855,7 @@ const actions = {
   stop: d => {
     const s = live.find(x => x.id === d.id);
     if (!s || !canStop(s)) return false;
-    toast(`Stop "${clip(s.label, 50)}"? Its conversation is kept.`, () => { ask(`/api/sessions/${encodeURIComponent(d.id)}/stop`, {}, () => toast('Stopped. Reopen it from the closed sessions under Sessions.')); }, 'Stop');
+    toast(s.agent === 'codex' ? `Stop "${clip(s.label, 50)}"? Its turn is interrupted and Slorp lets go of it; a terminal attached to it keeps it open.` : `Stop "${clip(s.label, 50)}"? Its conversation is kept.`, () => stopSession(d.id, s.agent), 'Stop');
     return false;
   },
   reopen: d => { reopenSession(d.id); return false; },
@@ -5028,17 +5089,19 @@ document.addEventListener('submit', e => {
     captureStart();
     if (launching || partialStart || startProblem() || !form.reportValidity()) return;
     const effort = form.dataset.id === 'unsorted' ? '' : form.dataset.id;
-    const local = startWith === 'local', oc = startWith === 'opencode';
-    const opts = local ? { engine: 'local', thinking: startThinking, temperature: f.temperature ?? '' } : oc ? { engine: 'opencode' } : { engine: 'claude', model: f.model || '', effortLevel: f.effortLevel || '' };
-    const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode } : { model: opts.model, effortLevel: opts.effortLevel };
+    const local = startWith === 'local', oc = startWith === 'opencode', cx = startWith === 'codex';
+    const opts = local ? { engine: 'local', thinking: startThinking, temperature: f.temperature ?? '' } : oc ? { engine: 'opencode' } : cx ? { engine: 'codex' } : { engine: 'claude', model: f.model || '', effortLevel: f.effortLevel || '' };
+    const consent = cx && startDraft.codex.startRuntime && !codexRunning();
+    const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode }
+      : cx ? { agent: 'codex', model: startDraft.codex.model, variant: startDraft.codex.variant, ...(consent ? { startRuntime: true } : {}) } : { model: opts.model, effortLevel: opts.effortLevel };
     let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs };
-    if (oc) {
+    if (oc || cx) {
       try { startAttempt = identifiedLaunch(startAttempt, body); body = startAttempt.body; }
       catch (err) { toast(`Could not prepare a safe launch request: ${err.message}`); return; }
     }
     launching = true;
     const from = startDraft.from;
-    const inTerminal = startDraft.terminal && lifecycleCap(oc ? 'opencode' : 'claude', 'attach') && !!terminalApp();
+    const inTerminal = startDraft.terminal && lifecycleCap(oc ? 'opencode' : cx ? 'codex' : 'claude', 'attach') && !!terminalApp();
     launchSession('/api/sessions', body, started => {
       startAttempt = null;
       if (modal === 'start') modal = null;
@@ -5048,7 +5111,10 @@ document.addEventListener('submit', e => {
       const dir = f.dir.trim(), keep = !workspaceAt(dir) && (() => { addWorkspace(dir.replace(/\/+$/, '').split('/').pop() || dir, dir); });
       toast(inTerminal && !started.sessionId ? 'Started. Open it in a terminal from its page once it shows up.' : 'Started. It will show up here in a moment.', keep, 'Save its directory as a workspace');
     }).catch(err => {
-      if (err.sessionId) {
+      if (err.code === 'runtime_absent') {
+        startAttempt = null;
+        toast('Codex is not running. Choose to start its app server, or open Codex in a terminal first.');
+      } else if (err.sessionId) {
         partialStart = { sessionId: err.sessionId, message: err.message, outcome: err.outcome };
         modal = 'start'; modalFocus = true;
       } else toast(`Could not start session: ${err.message}. Try again.`);

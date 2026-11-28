@@ -144,7 +144,7 @@ func (a *Adapter) run(ctx context.Context, within time.Duration, dir string, arg
 		if said == "" {
 			return "", fmt.Errorf("claude %s: %w", args[0], err)
 		}
-		return "", errors.New(Tail(said, 300))
+		return "", errors.New(hub.Tail(said, 300))
 	}
 	return string(out), nil
 }

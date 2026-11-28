@@ -10,6 +10,29 @@ var ErrLifecycleConflict = errors.New("session lifecycle operation conflicts wit
 var ErrLaunchInvalid = errors.New("invalid launch choice")
 var ErrLifecycleUnknown = errors.New("native lifecycle outcome is unknown; do not repeat with a new requestId")
 
+// ErrRuntimeAbsent refuses a Start or Reopen that needs an agent's server
+// started first, when the request did not consent to starting it.
+var ErrRuntimeAbsent = errors.New("the agent's server is not running")
+
+// ErrStopUnconfirmed is a Stop that released the session without
+// confirming that its agent stopped the turn.
+var ErrStopUnconfirmed = errors.New("released, but the interrupt was not confirmed")
+
+type runtimeStartKey struct{}
+
+// WithRuntimeStart consents, for the operation under ctx, to starting the
+// agent's server when it is not running.
+func WithRuntimeStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runtimeStartKey{}, true)
+}
+
+// RuntimeStart reports whether the operation under ctx consents to starting
+// the agent's server.
+func RuntimeStart(ctx context.Context) bool {
+	on, _ := ctx.Value(runtimeStartKey{}).(bool)
+	return on
+}
+
 type checkpointKey struct{}
 type launchJobKey struct{}
 

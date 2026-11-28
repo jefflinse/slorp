@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jefflinse/slorp/internal/claude"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
@@ -1758,21 +1757,21 @@ func TestWholeResponseIsReadFromTheRecord(t *testing.T) {
 		t.Errorf("a short response = %+v after reading %v, want it as kept with nothing read", got, f.record.asked)
 	}
 
-	long := "It starts here. " + strings.Repeat("y", claude.ReplyLimit)
+	long := "It starts here. " + strings.Repeat("y", hub.ReplyLimit)
 	say(long)
-	if kept := f.state().Sessions[0].LastReply; kept != "…"+strings.Repeat("y", claude.ReplyLimit) {
+	if kept := f.state().Sessions[0].LastReply; kept != "…"+strings.Repeat("y", hub.ReplyLimit) {
 		t.Fatalf("kept %d runes of a long response, want only its end", len([]rune(kept)))
 	}
 	f.record.said = long
 	if got := ask(); got.Text != long || !got.Whole || got.Why != "" {
 		t.Errorf("a long response = %d runes, whole %v, %q; want all of it from the record", len([]rune(got.Text)), got.Whole, got.Why)
 	}
-	if want := []string{"s1 ends " + strconv.Itoa(claude.ReplyLimit)}; !reflect.DeepEqual(f.record.asked, want) {
+	if want := []string{"s1 ends " + strconv.Itoa(hub.ReplyLimit)}; !reflect.DeepEqual(f.record.asked, want) {
 		t.Errorf("the record was asked %v, want %v: for what ends as the kept response does, without its mark", f.record.asked, want)
 	}
 
 	f.record.said = "Something else was said since."
-	if got := ask(); got.Text != "…"+strings.Repeat("y", claude.ReplyLimit) || got.Whole || got.Why == "" {
+	if got := ask(); got.Text != "…"+strings.Repeat("y", hub.ReplyLimit) || got.Whole || got.Why == "" {
 		t.Errorf("a response the record lacks = whole %v, %q; want what is kept and why", got.Whole, got.Why)
 	}
 	f.record.said, f.record.err = long, errors.New("the transcript is gone")
@@ -1780,7 +1779,7 @@ func TestWholeResponseIsReadFromTheRecord(t *testing.T) {
 		t.Errorf("a record that cannot be read = whole %v, %q; want why", got.Whole, got.Why)
 	}
 
-	exact := strings.Repeat("y", claude.ReplyLimit)
+	exact := strings.Repeat("y", hub.ReplyLimit)
 	f.record.said, f.record.err = exact, nil
 	say(exact)
 	if got := ask(); got.Text != exact || !got.Whole {

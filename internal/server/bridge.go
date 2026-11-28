@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jefflinse/slorp/internal/claude"
 	"github.com/jefflinse/slorp/internal/hub"
 )
 
@@ -123,9 +122,9 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 	if b.PromptAt > 0 && !time.UnixMilli(b.PromptAt).Before(s.PromptAt) {
 		s.PromptAt, s.LastPrompt = time.UnixMilli(b.PromptAt), first(b.LastPrompt, 8000)
 	}
-	s.LastReply = claude.Tail(b.LastReply, claude.ReplyLimit)
+	s.LastReply = hub.Tail(b.LastReply, hub.ReplyLimit)
 	var dropped int
-	s.Said, dropped = claude.Kept(b.Said)
+	s.Said, dropped = hub.Kept(b.Said)
 	s.SaidEarlier = max(0, b.SaidEarlier) + dropped
 	s.Model, s.Reasoning = first(b.Model, 200), first(b.Reasoning, nameLimit)
 	s.ContextTokens, s.ContextWindow = max(0, b.ContextTokens), max(0, b.ContextWindow)

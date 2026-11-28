@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jefflinse/slorp/internal/claude"
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/enrich"
 	"github.com/jefflinse/slorp/internal/feed"
 	"github.com/jefflinse/slorp/internal/hub"
@@ -95,6 +96,7 @@ func run() (exe string, restart bool) {
 	ui := flag.String("ui", "", "path to a web UI page to serve in place of the one built in, read afresh for each request")
 	claudeBin := flag.String("claude", "claude", "Claude Code executable")
 	opencodeBin := flag.String("opencode", "opencode", "OpenCode executable")
+	codexBin := flag.String("codex", "codex", "Codex executable; empty never connects to Codex")
 	goBin := flag.String("go", "go", "Go command, which looks for newer releases of Slorp and installs them; empty never looks")
 	llm := flag.String("llm", enrich.DefaultURL, "OpenAI-compatible local model server, in place of the one chosen in Settings; empty runs without a model")
 	model := flag.String("model", "", "model to summarize with, in place of the one chosen in Settings (default: whichever one is loaded)")
@@ -167,6 +169,8 @@ func run() (exe string, restart bool) {
 		ConfigDir: filepath.Join(configHome, "opencode"), ExtraConfigDir: os.Getenv("OPENCODE_CONFIG_DIR"), ConfigFile: os.Getenv("OPENCODE_CONFIG")}
 	defer func() { stop(); oc.Shutdown() }()
 	go oc.Run(ctx)
+	cx := &codex.Adapter{Hub: h, Bin: *codexBin, CodexHome: codex.CodexHome(home), Version: release.Installed(), Interval: 2 * time.Second}
+	go cx.Run(ctx)
 	summarizer := &enrich.Enricher{Hub: h, Resolve: started.Config, Offer: tools.Offer}
 	go summarizer.Run(ctx)
 
@@ -200,8 +204,9 @@ func run() (exe string, restart bool) {
 			Reply: func(_ context.Context, id, ends string) (string, error) { return transcripts.Reply(id, ends) },
 		},
 		opencode.Agent: {Exchanges: oc.Exchanges, Reply: oc.Reply},
+		codex.Agent:    {Exchanges: cx.Exchanges, Reply: cx.Reply},
 	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(h, k, tools, poller, history, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
+	srv := &http.Server{Addr: *addr, Handler: server.New(h, k, tools, poller, history, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc, codex.Agent: cx}, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
 	go func() {
 		<-ctx.Done()
 		srv.Close()

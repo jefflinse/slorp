@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/claude"
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/enrich"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
@@ -372,12 +373,15 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				Thinking    bool     `json:"thinking"`
 				Temperature *float64 `json:"temperature"`
 			} `json:"local"`
+			// StartRuntime consents to starting the agent's server when it
+			// is not running. Only Codex has one.
+			StartRuntime bool `json:"startRuntime"`
 		}
 		if !readJSON(w, r, &in) {
 			return
 		}
 		agent := cmp.Or(in.Agent, claude.Agent)
-		if agent == opencode.Agent && in.RequestID != "" {
+		if agent != claude.Agent && in.RequestID != "" {
 			key := in.RequestID
 			in.RequestID = ""
 			var finish func()
@@ -400,14 +404,18 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		case in.EffortLevel != "" && agent != claude.Agent:
 			problem = "effortLevel is only supported for Claude Code"
 		case agent == claude.Agent && (start.AgentName != "" || start.Variant != ""):
-			problem = "agentName and variant are only supported for OpenCode"
+			problem = "agentName and variant are only supported for OpenCode and Codex"
+		case agent == codex.Agent && start.AgentName != "":
+			problem = "agentName is only supported for OpenCode"
+		case in.StartRuntime && agent != codex.Agent:
+			problem = "startRuntime is only supported for Codex"
 		case in.Local != nil && in.Local.Temperature != nil && (*in.Local.Temperature < 0 || *in.Local.Temperature > maxTemperature):
 			problem = "temperature must be between 0 and 2"
 		case agent == claude.Agent && in.Local == nil && start.Model != "" && !modelName.MatchString(start.Model):
 			problem = "that is not the name of a model"
 		case in.Local == nil && start.Effort != "" && !slices.Contains(claude.Efforts, start.Effort):
 			problem = "no such effort level"
-		case prompt == "" && agent == claude.Agent:
+		case prompt == "" && (agent == claude.Agent || agent == codex.Agent):
 			problem = "prompt is required"
 		case len(prompt) > startLimit:
 			problem = "prompt is too long"
@@ -442,6 +450,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				createdID, createdJob = id, job
 			}
 		})
+		if in.StartRuntime {
+			launchCtx = hub.WithRuntimeStart(launchCtx)
+		}
 		id, err := launcher.Start(launchCtx, start)
 		if err != nil {
 			lifecycleError(w, err, id)
@@ -453,7 +464,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			err = k.File(id, in.Effort, in.Role)
 		}
 		if err != nil {
-			if agent == opencode.Agent {
+			if agent != claude.Agent {
 				if createdID == id && createdJob != "" {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					stopErr := launcher.Stop(ctx, createdJob)
@@ -490,6 +501,10 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			return
 		}
 		if err := launcher.Stop(r.Context(), s.Job); err != nil {
+			if errors.Is(err, hub.ErrStopUnconfirmed) {
+				writeJSON(w, http.StatusOK, map[string]any{"outcome": "released", "interrupted": false})
+				return
+			}
 			lifecycleError(w, err, "")
 			return
 		}
@@ -500,8 +515,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 	// something in it.
 	mux.HandleFunc("POST /api/archive/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			RequestID string `json:"requestId"`
-			Prompt    string `json:"prompt"`
+			RequestID    string `json:"requestId"`
+			Prompt       string `json:"prompt"`
+			StartRuntime bool   `json:"startRuntime"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -535,14 +551,18 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			return
 		}
 		if !ok {
-			if agent == opencode.Agent {
+			if agent != "" && agent != claude.Agent {
 				lifecycleError(w, hub.ErrLifecycleConflict, r.PathValue("id"))
 				return
 			}
 			http.Error(w, "no such closed session", http.StatusNotFound)
 			return
 		}
-		if a.Agent == opencode.Agent && key != "" {
+		if in.StartRuntime && a.Agent != codex.Agent {
+			http.Error(w, "startRuntime is only supported for Codex", http.StatusBadRequest)
+			return
+		}
+		if a.Agent != claude.Agent && key != "" {
 			var finish func()
 			w, r, finish, ok = journalLifecycle(h, w, r, key, fingerprint, a.ID)
 			if !ok {
@@ -564,7 +584,11 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := launcher.Resume(r.Context(), a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
+		ctx := r.Context()
+		if in.StartRuntime {
+			ctx = hub.WithRuntimeStart(ctx)
+		}
+		if err := launcher.Resume(ctx, a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
 			lifecycleError(w, err, a.ID)
 			return
 		}
@@ -1299,10 +1323,10 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			case "turn.complete":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
 				if in.Text != "" {
-					s.LastReply = claude.Tail(in.Text, claude.ReplyLimit)
+					s.LastReply = hub.Tail(in.Text, hub.ReplyLimit)
 					if len(s.Said) == 0 || s.Said[len(s.Said)-1] != s.LastReply {
 						var dropped int
-						s.Said, dropped = claude.Kept(append(slices.Clone(s.Said), s.LastReply))
+						s.Said, dropped = hub.Kept(append(slices.Clone(s.Said), s.LastReply))
 						s.SaidEarlier += dropped
 					}
 				}
@@ -1563,10 +1587,10 @@ func localOnly(next http.Handler) http.Handler {
 }
 
 // replyCut reports whether a session's last message, as Slorp keeps it, may
-// be only the end of what was said: a bridge sends at most claude.ReplyLimit
+// be only the end of what was said: a bridge sends at most hub.ReplyLimit
 // UTF-16 units of it, and a transcript gives that many runes.
 func replyCut(kept string) bool {
-	return len(utf16.Encode([]rune(kept))) >= claude.ReplyLimit
+	return len(utf16.Encode([]rune(kept))) >= hub.ReplyLimit
 }
 
 // editFailed is the status for an edit to the knowledge base or settings

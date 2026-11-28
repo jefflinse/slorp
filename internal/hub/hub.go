@@ -171,6 +171,11 @@ type Plugin struct {
 	NeedsSetup      bool   `json:"needsSetup,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
 	Error           string `json:"error,omitempty"`
+	// Running is true for an agent Slorp follows through a server of its
+	// own that Slorp is connected to, and Daemon is the name that server
+	// carries.
+	Running bool   `json:"running,omitempty"`
+	Daemon  string `json:"daemon,omitempty"`
 }
 
 // Tokens counts what a session's responses took, by how each is charged.
@@ -577,6 +582,14 @@ type Pending struct {
 	// AgentID is the subagent that asks, empty when the session itself does.
 	AgentID string    `json:"agentId,omitempty"`
 	At      time.Time `json:"at"`
+	// NoDeny is set when the prompt cannot be denied from Slorp, NoDismiss
+	// when a question cannot be dismissed, and NoDenyNote when a deny
+	// carries no message to the session. DenyLabel, when set, is what
+	// denying it is called.
+	NoDeny     bool   `json:"noDeny,omitempty"`
+	NoDismiss  bool   `json:"noDismiss,omitempty"`
+	NoDenyNote bool   `json:"noDenyNote,omitempty"`
+	DenyLabel  string `json:"denyLabel,omitempty"`
 
 	// questions is what a question asks, read from its input.
 	questions []asked
@@ -663,6 +676,8 @@ type Settings struct {
 	// Rewritten counts, by task, the times the model has been asked to
 	// write again what it wrote for it.
 	Rewritten map[string]int `json:"rewritten"`
+	// CodexOff keeps Slorp from connecting to Codex's app server.
+	CodexOff bool `json:"codexOff,omitempty"`
 }
 
 // Whether what the model wrote is written again when its instructions
@@ -1261,6 +1276,18 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	return !ok
 }
 
+// Left drops a session of agent that Slorp does not run, as Retire drops a
+// silent one, for an agent that has said the session closed.
+func (h *Hub) Left(agent, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.sessions[id]; s != nil && s.Agent == agent && s.run == "" {
+		h.leave(s)
+		delete(h.sessions, id)
+		h.changed()
+	}
+}
+
 // Retire drops the sessions of an agent whose bridge has reported nothing
 // for longer than silence. It stands in for a roster where a session's
 // bridge is the only witness that the session is still open.
@@ -1383,12 +1410,21 @@ func (h *Hub) asking(requestID string) bool {
 }
 
 // Decide allows or denies a request from Slorp, and reports whether it took.
-// It does not when the request is no longer waiting, or is a question being
-// allowed: Answer answers those.
+// It does not when the request is no longer waiting, is a question being
+// allowed (Answer answers those), or is being denied where it cannot be. A
+// deny's message is dropped where the prompt takes none.
 func (h *Hub) Decide(requestID string, dec Decision) bool {
 	dec.Answers = nil
 	dec.Selections = nil
-	return h.decide(requestID, func(p *Pending) (Decision, bool) { return dec, !(p.Question && dec.Behavior == Allow) })
+	return h.decide(requestID, func(p *Pending) (Decision, bool) {
+		if dec.Behavior == Deny && (p.NoDeny || (p.Question && p.NoDismiss)) {
+			return Decision{}, false
+		}
+		if p.NoDenyNote {
+			dec.Message = ""
+		}
+		return dec, !(p.Question && dec.Behavior == Allow)
+	})
 }
 
 // Answer answers a question from Slorp with what the user picked, by label,

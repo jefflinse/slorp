@@ -104,6 +104,9 @@ func lifecycleError(w http.ResponseWriter, err error, id string) {
 		code = http.StatusBadRequest
 	case errors.Is(err, hub.ErrLifecycleConflict):
 		code = http.StatusConflict
+	case errors.Is(err, hub.ErrRuntimeAbsent):
+		writeJSON(w, http.StatusConflict, map[string]string{"sessionId": id, "error": "Codex is not running", "code": "runtime_absent"})
+		return
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout
 	}

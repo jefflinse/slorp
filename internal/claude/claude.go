@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/hub"
 )
@@ -31,18 +30,12 @@ const (
 	// background is the kind of a session Claude Code runs without a terminal.
 	background = "background"
 
-	// ReplyLimit is how much of a session's last message is kept, in runes.
-	ReplyLimit = 30000
-	// SaidLimit is how many of the things an agent said in answer to one
-	// prompt are kept.
-	SaidLimit = 40
-
 	maxFirstRead = 64 << 20
 	// originRead is how much of a transcript is read for where it began.
 	originRead  = 16 << 20
 	promptLimit = 8000
 	// exchangeReply is how much of an answer Exchanges keeps, in runes.
-	exchangeReply = ReplyLimit
+	exchangeReply = hub.ReplyLimit
 )
 
 type Adapter struct {
@@ -409,9 +402,9 @@ func (t *tail) apply(line []byte) {
 		}
 	case "assistant":
 		if text := assistantText(e.Message.Content); text != "" {
-			t.lastReply = Tail(text, ReplyLimit)
+			t.lastReply = hub.Tail(text, hub.ReplyLimit)
 			var dropped int
-			t.said, dropped = Kept(append(t.said, text))
+			t.said, dropped = hub.Kept(append(t.said, text))
 			t.saidEarlier += dropped
 		}
 		// A notice the harness wrote in the model's place reports no tokens.
@@ -495,7 +488,7 @@ func (a *Adapter) Exchanges(sessionID string, limit int) ([]hub.Exchange, error)
 			asked = len(out) - 1
 		} else if e.Type == "assistant" && !e.IsSidechain && asked >= 0 {
 			if text := assistantText(e.Message.Content); text != "" {
-				out[asked].Reply = Tail(text, exchangeReply)
+				out[asked].Reply = hub.Tail(text, exchangeReply)
 			}
 		}
 	}
@@ -597,33 +590,4 @@ func head(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
-}
-
-// Kept returns the latest of what an agent said in answer to one prompt,
-// oldest first and each cut as Tail cuts a reply: at most SaidLimit of them
-// and, the last aside, at most ReplyLimit runes of them. dropped is how many
-// earlier ones are left out; one that says nothing is neither.
-func Kept(said []string) (kept []string, dropped int) {
-	var all []string
-	for _, text := range said {
-		if text = Tail(text, ReplyLimit); text != "" {
-			all = append(all, text)
-		}
-	}
-	from, room := len(all)-1, ReplyLimit
-	for ; from > 0 && len(all)-from < SaidLimit; from-- {
-		if room -= utf8.RuneCountInString(all[from-1]); room < 0 {
-			break
-		}
-	}
-	return slices.Clone(all[max(from, 0):]), max(from, 0)
-}
-
-// Tail returns the last n runes of s, marked when it was cut.
-func Tail(s string, n int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= n {
-		return string(r)
-	}
-	return "…" + string(r[len(r)-n:])
 }
