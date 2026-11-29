@@ -4520,6 +4520,53 @@ function render() {
   try { draw(); } finally { drawing = false; }
   if (drawAgain) { drawAgain = false; render(); }
 }
+/* Makes region hold html by changing only the nodes that differ, so that what stays the same keeps its focus,
+   scroll, open list and caret. A child is matched by its id, data-keep, data-scroll or data-id before its place;
+   a box being typed in keeps what is typed, and every other box, list and check takes what it is drawn with. */
+function redraw(region, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  patchChildren(region, t.content);
+}
+const keyOf = n => {
+  if (n.nodeType !== 1) return '';
+  const k = n.id || n.dataset.keep || n.dataset.scroll || (n.dataset.id != null ? `${n.dataset.act || ''}|${n.dataset.id}` : '');
+  return k && `${n.tagName}#${k}`;
+};
+function patchChildren(from, to) {
+  const keyed = new Map();
+  for (const c of from.childNodes) { const k = keyOf(c); if (k) { if (!keyed.has(k)) keyed.set(k, []); keyed.get(k).push(c); } }
+  let cur = from.firstChild;
+  for (const n of [...to.childNodes]) {
+    const k = keyOf(n);
+    const match = k ? keyed.get(k)?.shift()
+      : cur && !keyOf(cur) && cur.nodeType === n.nodeType && cur.nodeName === n.nodeName ? cur : null;
+    if (!match) { from.insertBefore(n, cur); continue; }
+    if (match === cur) cur = cur.nextSibling; else from.insertBefore(match, cur);
+    patchNode(match, n);
+  }
+  while (cur) { const next = cur.nextSibling; from.removeChild(cur); cur = next; }
+}
+function patchNode(from, to) {
+  if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
+  for (const { name } of [...from.attributes]) if (!to.hasAttribute(name)) from.removeAttribute(name);
+  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  patchChildren(from, to);
+  const typing = from === document.activeElement;
+  if (from.tagName === 'INPUT' && from.type !== 'file') {
+    if (from.checked !== to.defaultChecked) from.checked = to.defaultChecked;
+    if (!typing && from.value !== to.defaultValue) from.value = to.defaultValue;
+  } else if (from.tagName === 'TEXTAREA') {
+    if (!typing && from.value !== from.defaultValue) from.value = from.defaultValue;
+  } else if (from.tagName === 'SELECT') {
+    const options = [...from.options];
+    if (from.multiple) options.forEach(o => { if (o.selected !== o.defaultSelected) o.selected = o.defaultSelected; });
+    else {
+      const at = options.findLastIndex(o => o.defaultSelected), want = at >= 0 ? at : options.findIndex(o => !o.disabled);
+      if (from.selectedIndex !== want) from.selectedIndex = want;
+    }
+  }
+}
 function draw() {
   if (dragged || filing) return;  // a card or a session's row is held: the page is drawn again when it is let go
   if (morph) {
@@ -4527,6 +4574,7 @@ function draw() {
     if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) { document.startViewTransition(render); return; }
   }
   if (!live) { const order = state.effortOrder || SEED_ORDER; EFFORTS.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); }
+  const had = document.activeElement;
   const card = document.activeElement?.matches?.('.ecard[data-id]') ? document.activeElement.dataset.id : null;
   const scrolls = {};
   document.querySelectorAll('[data-scroll]').forEach(el => { scrolls[el.dataset.scroll] = el.scrollTop; });
@@ -4545,9 +4593,9 @@ function draw() {
   if (state.view === 'pulls' && pullsOff()) { state.view = 'home'; history.replaceState(place(), '', '#home'); }
   const main = RENDER[state.view]();  // first: it may settle the selection
   const n = activeItems().length;
-  $('#nav').innerHTML = nav().map(v => `<button class="${state.view === v ? 'on' : ''}" data-act="view" data-view="${v}">${VIEW_NAMES[v] || cap(v)}${v === 'home' && n ? `<span class="count">${n}</span>` : ''}</button>`).join('');
+  redraw($('#nav'), nav().map(v => `<button class="${state.view === v ? 'on' : ''}" data-act="view" data-view="${v}">${VIEW_NAMES[v] || cap(v)}${v === 'home' && n ? `<span class="count">${n}</span>` : ''}</button>`).join(''));
   const limitsScroll = $('#provider-limits')?.scrollLeft || 0, busy = live && !isOffline && !modelless() && summarizer.doing || '';
-  $('#tools').innerHTML = `
+  redraw($('#tools'), `
     ${workedMenu(workedOpen, `<span class="dot ${live && isOffline ? 'error' : modelless() ? 'idle' : busy ? 'running' : 'ready'}"></span>${live ? (isOffline ? 'service offline' : `live · ${summarizer.model ? summarizer.model.split('/').pop() : 'no local model'}${busy ? ` · <span class="busy">${spark}${MODEL_DOING[busy.split(' ')[0]] || 'working'}</span>` : ''}`) : 'qwen3:14b · local · caught up'}`,
       modelless() ? modelWhy(true) : busy ? `The local model is at work: ${busy}` : '')}${live ? usageTotal() + limitMeters() + `<span id="provider-limits" class="provider-limits" role="group" aria-label="Provider usage limits">${providerLimitMeters()}</span>` : ''}
     <span class="seg" role="group" aria-label="Voice" title="Fluent shows what the model wrote. Raw shows what the sources said. (r)">
@@ -4559,13 +4607,14 @@ function draw() {
     ${live ? '' : `<details class="menu" id="menu" ${menuOpen ? 'open' : ''}><summary class="icon" title="Demo controls" aria-label="Demo controls">⋯</summary>
       <div class="pop"><p>Demo Controls</p>
         <button data-act="simulate">Simulate an Incoming Item</button>
-        <button data-act="reset">Reset the Demo</button></div></details>`}`;
+        <button data-act="reset">Reset the Demo</button></div></details>`}`);
   $('#provider-limits')?.scrollTo(limitsScroll, 0);
   const notices = [modNotice(), modelNotice(), releaseNotice()].filter(Boolean);
   document.documentElement.style.setProperty('--notice', `${44 * notices.length}px`);
-  $('#notice').innerHTML = notices.join('');
-  $('#main').innerHTML = main;
-  $('#modal').innerHTML = modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : '';
+  redraw($('#notice'), notices.join(''));
+  redraw($('#main'), main);
+  redraw($('#modal'), modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : '');
+  if (had !== document.activeElement && had?.isConnected && had !== document.body) had.focus({ preventScroll: true });
   if (modalFocus) { modalFocus = false; $('#q, #modal [data-first]')?.focus(); }
   // The toggle shows only where there is more of what the user said to see.
   document.querySelectorAll('.said').forEach(el => {
@@ -4573,10 +4622,10 @@ function draw() {
     el.querySelector('button').hidden = !el.classList.contains('open') && tx.scrollHeight <= tx.clientHeight + 1;
   });
 
-  document.querySelectorAll('[data-scroll]').forEach(el => { if (scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll]; });
+  document.querySelectorAll('[data-scroll]').forEach(el => { if (scrolls[el.dataset.scroll] && el.scrollTop !== scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll]; });
   document.querySelectorAll('[data-keep]').forEach(el => {
-    if (!el.closest('[data-form="start"]') && el.dataset.keep in drafts) el.value = drafts[el.dataset.keep];
-    if (el.dataset.keep === focused) { el.focus(); if (el.setSelectionRange && caret[0] != null) el.setSelectionRange(caret[0], caret[1]); }
+    if (!el.closest('[data-form="start"]') && el.dataset.keep in drafts && el.value !== drafts[el.dataset.keep]) el.value = drafts[el.dataset.keep];
+    if (el.dataset.keep === focused && el !== document.activeElement) { el.focus(); if (el.setSelectionRange && caret[0] != null) el.setSelectionRange(caret[0], caret[1]); }
   });
   if (modal === 'start') syncStartSubmit();
   if (renameFocus) { renameFocus = false; $('.rename input')?.focus(); $('.rename input')?.select(); }

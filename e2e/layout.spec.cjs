@@ -59,8 +59,46 @@ async function world(t, hash, extra = {}, replies = {}) {
   await page.goto(`http://127.0.0.1:${server.address().port}/#${hash}`)
   page.posts = posts
   page.reads = reads
+  page.data = data
   return page
 }
+
+test('a change from the service redraws the page without taking focus, an open menu or a scroll from the user', async t => {
+  const page = await world(t, 'sessions')
+  const list = page.locator('.pane.list'), menu = page.locator('#acts')
+  await menu.locator('summary.icon').click()
+  await list.evaluate(el => { el.scrollTop = 120; el.firstElementChild.held = true })
+  const busy = page.data.sessions.find(s => s.id === 'busy')
+  for (let i = 1; i <= 3; i++) {
+    Object.assign(busy, { contextTokens: 50000 + i * 1000, activeAt: new Date().toISOString() })
+    await page.evaluate(() => refresh(true))
+  }
+  assert.equal(await menu.evaluate(el => el.open && el.querySelector('summary.icon') === document.activeElement), true)
+  assert.equal(await list.evaluate(el => el.scrollTop), 120)
+  assert.equal(await list.evaluate(el => el.firstElementChild.held), true)
+})
+
+test('a redraw leaves what is typed in the box in use, and sets every other box, list and check as drawn', async t => {
+  const page = await world(t, 'sessions')
+  await page.locator('.pane.list').waitFor()
+  const after = await page.evaluate(() => {
+    const at = document.body.appendChild(document.createElement('div'))
+    const html = '<select><option value="">Move To…</option><option value="a">A</option></select><input type="checkbox"><input class="in-use"><input class="other">'
+    redraw(at, html)
+    const [list, check, used, other] = at.children
+    list.focus(); list.value = 'a'
+    check.checked = true
+    redraw(at, html)
+    const listed = [list.isConnected, list.value, check.checked]
+    check.focus(); check.checked = true
+    redraw(at, html)
+    const checked = check.checked
+    used.focus(); used.value = 'typed'; other.value = 'left'
+    redraw(at, html)
+    return [...listed, checked, used.value, other.value, document.activeElement === used]
+  })
+  assert.deepEqual(after, [true, '', false, false, 'typed', '', true])
+})
 
 test('an effort card lists what needs you and then every other open session', async t => {
   const page = await world(t, 'efforts')
