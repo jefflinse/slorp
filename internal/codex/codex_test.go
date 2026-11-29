@@ -25,7 +25,7 @@ func TestASessionAppearsFollowsItsTurnAndLeaves(t *testing.T) {
 	_, h := adapter(t, f)
 	p := f.accept()
 	p.connect(th(threadA, "name", "Fix the build"))
-	p.reply(p.expect("account/rateLimits/read"), map[string]any{"rateLimits": map[string]any{"primary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1795900000}}})
+	p.reply(p.expect("account/rateLimits/read"), map[string]any{"rateLimits": map[string]any{"primary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": time.Now().Add(24 * time.Hour).Unix()}}})
 	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{
 		map[string]any{"turnId": turn1, "item": agentItem("m1", "All fixed.", "final_answer", 1795844300000)},
 		map[string]any{"turnId": turn1, "item": userItem("u1", "fix the build", 1795844299500)},
