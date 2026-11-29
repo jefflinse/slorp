@@ -95,14 +95,21 @@ func TestAScanDecidesNothingForAThreadSomethingHappenedTo(t *testing.T) {
 
 func TestReconnectingToAnEmptyReplacementLetsSessionsGo(t *testing.T) {
 	f := newFake(t)
-	_, h := adapter(t, f)
+	a, h := adapter(t, f)
 	p := f.accept()
 	p.connect(th(threadA))
 	session(t, h, threadA, "listed", func(hub.Session) bool { return true })
+	ready(t, a)
+	start, _ := starts(t, a, context.Background())
+	start()
+	p.reply(p.expect("thread/start"), map[string]any{"thread": th(threadB)})
+	p.reply(p.expect("turn/start"), map[string]any{"turn": map[string]any{"id": turn1, "status": "inProgress", "items": []any{}}})
+	session(t, h, threadB, "Slorp's own", func(s hub.Session) bool { return s.Job != "" })
 	p.ws.CloseNow()
 	q := f.accept()
 	q.connect()
 	absent(t, h, threadA, "after a replacement with nothing loaded")
+	absent(t, h, threadB, "Slorp's own, after a replacement with nothing loaded")
 	q.quiet("thread/resume", 200*time.Millisecond)
 }
 
@@ -110,21 +117,9 @@ func TestAPromptIsAnsweredFromThePage(t *testing.T) {
 	f := newFake(t)
 	_, h := adapter(t, f)
 	p := f.accept()
-	p.connect(th(threadA, "status", active()))
-	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{}, "nextCursor": nil})
-	p.reply(p.expect("thread/resume"), map[string]any{"thread": th(threadA, "status", active())})
-	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{}, "nextCursor": nil})
-	approval := func(item string, extra ...any) map[string]any {
-		params := map[string]any{"threadId": threadA, "turnId": turn1, "itemId": item, "kind": "command", "command": "/bin/zsh -lc 'ls'", "cwd": "/work",
-			"reason": "to look", "availableDecisions": []any{"accept", map[string]any{"acceptWithExecpolicyAmendment": map[string]any{}}, "cancel"},
-			"environmentId": "local", "proposedExecpolicyAmendment": []string{"ls"}}
-		for i := 0; i+1 < len(extra); i += 2 {
-			params[extra[i].(string)] = extra[i+1]
-		}
-		return params
-	}
-	first := p.ask("item/commandExecution/requestApproval", approval("call_1"))
-	second := p.ask("item/commandExecution/requestApproval", approval("call_2", "availableDecisions", []any{"accept", "decline", "cancel"}))
+	p.working(threadA)
+	first := p.ask(commandApproval, approval("call_1"))
+	second := p.ask(commandApproval, approval("call_2", "availableDecisions", []any{"accept", "decline", "cancel"}))
 	s := session(t, h, threadA, "asked", func(s hub.Session) bool { return s.Pending != nil })
 	if !s.Pending.Answerable || s.Pending.Tool != "Bash" || !strings.Contains(s.Pending.Input, "ls") || s.Pending.DenyLabel != "Deny and stop the turn" || !s.Pending.NoDenyNote {
 		t.Fatalf("first prompt shown as %+v", s.Pending)
@@ -139,14 +134,15 @@ func TestAPromptIsAnsweredFromThePage(t *testing.T) {
 	p.notify("serverRequest/resolved", map[string]any{"threadId": threadA, "requestId": second})
 	session(t, h, threadA, "answered in the terminal", func(s hub.Session) bool { return s.Pending == nil })
 
-	third := p.ask("item/commandExecution/requestApproval", approval("call_3", "networkApprovalContext", map[string]any{"host": "example.com", "protocol": "https"}))
-	fourth := p.ask("item/commandExecution/requestApproval", approval("call_4", "somethingNew", true))
+	third := p.ask(commandApproval, approval("call_3", "networkApprovalContext", map[string]any{"host": "example.com", "protocol": "https"}))
+	fourth := p.ask(commandApproval, approval("call_4", "somethingNew", true))
 	s = session(t, h, threadA, "a network prompt", func(s hub.Session) bool { return s.Pending != nil })
 	if s.Pending.Answerable {
 		t.Errorf("a network approval was answerable: %+v", s.Pending)
 	}
+	network := s.Pending.ID
 	p.notify("serverRequest/resolved", map[string]any{"threadId": threadA, "requestId": third})
-	s = session(t, h, threadA, "a prompt with an unknown field", func(s hub.Session) bool { return s.Pending != nil && strings.Contains(s.Pending.Input, "ls") })
+	s = session(t, h, threadA, "a prompt with an unknown field", func(s hub.Session) bool { return s.Pending != nil && s.Pending.ID != network })
 	if s.Pending.Answerable {
 		t.Errorf("a prompt with a field Slorp does not know was answerable")
 	}
@@ -368,7 +364,10 @@ func TestReopenIsRefusedWhileReleasedAndAbandonedWhenContested(t *testing.T) {
 
 	go func() { reopened <- a.Resume(ctx, threadB, "/work", "") }()
 	p.reply(p.expectFor("thread/read", threadB), map[string]any{"thread": th(threadB, "status", map[string]any{"type": "notLoaded"})})
-	p.reply(p.expectFor("thread/resume", threadB), map[string]any{"thread": th(threadB)})
+	resume = p.expectFor("thread/resume", threadB)
+	p.notify("thread/status/changed", map[string]any{"threadId": threadB, "status": map[string]any{"type": "idle"}})
+	never(t, h, threadB, 100*time.Millisecond, "a thread whose Reopen waits on its resume")
+	p.reply(resume, map[string]any{"thread": th(threadB)})
 	if err := <-reopened; err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -138,6 +139,16 @@ func (p *peer) connect(threads ...map[string]any) {
 	}
 }
 
+// working answers the adapter's first roster with id as a working thread,
+// and its catch-up reads and subscription with nothing new.
+func (p *peer) working(id string) {
+	p.t.Helper()
+	p.connect(th(id, "status", active()))
+	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{}, "nextCursor": nil})
+	p.reply(p.expect("thread/resume"), map[string]any{"thread": th(id, "status", active())})
+	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{}, "nextCursor": nil})
+}
+
 // expect waits for the next message of method from the adapter, leaving
 // any other for later.
 func (p *peer) expect(method string) message {
@@ -232,6 +243,30 @@ func (p *peer) response(id int) message {
 	}
 }
 
+// unanswered asserts the adapter answers none of the server requests ids
+// for d.
+func (p *peer) unanswered(d time.Duration, ids ...int) {
+	p.t.Helper()
+	deadline := time.After(d)
+	for {
+		p.mu.Lock()
+		for _, m := range p.got {
+			for _, id := range ids {
+				if m.isResponse() && string(m.ID) == fmt.Sprint(id) {
+					p.mu.Unlock()
+					p.t.Fatalf("the adapter answered request %d: %s", id, m.Result)
+				}
+			}
+		}
+		p.mu.Unlock()
+		select {
+		case <-p.more:
+		case <-deadline:
+			return
+		}
+	}
+}
+
 func (p *peer) send(v any) {
 	p.t.Helper()
 	b, _ := json.Marshal(v)
@@ -279,6 +314,36 @@ func th(id string, fields ...any) map[string]any {
 		th[fields[i].(string)] = fields[i+1]
 	}
 	return th
+}
+
+const commandApproval = "item/commandExecution/requestApproval"
+
+// approval is a command approval of threadA as Codex 0.172.0 asks one,
+// changed by set's kv.
+func approval(item string, kv ...any) map[string]any {
+	return set(map[string]any{
+		"threadId": threadA, "turnId": turn1, "itemId": item, "startedAtMs": 1795844305441, "kind": "command",
+		"command": "/bin/zsh -lc 'ls'", "cwd": "/work", "reason": "to look", "environmentId": "local",
+		"availableDecisions":          []any{"accept", map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": []string{"ls"}}}, "cancel"},
+		"commandActions":              []any{map[string]any{"command": "ls", "type": "unknown"}},
+		"proposedExecpolicyAmendment": []string{"ls"},
+	}, kv...)
+}
+
+// unset, as a value given to set, removes the member.
+type unset struct{}
+
+// set returns a copy of params with each key of kv given the value after it.
+func set(params map[string]any, kv ...any) map[string]any {
+	out := maps.Clone(params)
+	for i := 0; i+1 < len(kv); i += 2 {
+		if _, ok := kv[i+1].(unset); ok {
+			delete(out, kv[i].(string))
+		} else {
+			out[kv[i].(string)] = kv[i+1]
+		}
+	}
+	return out
 }
 
 func active(flags ...string) map[string]any {
@@ -355,6 +420,20 @@ func never(t *testing.T, h *hub.Hub, id string, d time.Duration, what string) {
 		for _, s := range h.Sessions() {
 			if s.ID == id {
 				t.Fatalf("%s: session %s is open: %+v", what, id, s)
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// steady asserts the hub's session id satisfies ok throughout d.
+func steady(t *testing.T, h *hub.Hub, id string, d time.Duration, what string, ok func(hub.Session) bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		for _, s := range h.Sessions() {
+			if s.ID == id && !ok(s) {
+				t.Fatalf("%s: session %s is %+v", what, id, s)
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
