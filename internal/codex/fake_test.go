@@ -358,6 +358,14 @@ func adapter(t *testing.T, f *fake, with ...func(*Adapter)) (*Adapter, *hub.Hub)
 	t.Helper()
 	st := testdb.Open(t)
 	h := hub.New(testdb.KB(t, st), st)
+	a, _ := slorp(t, f, h, with...)
+	return a, h
+}
+
+// slorp runs an adapter against f for h until the function it returns is
+// called or the test ends.
+func slorp(t *testing.T, f *fake, h *hub.Hub, with ...func(*Adapter)) (*Adapter, func()) {
+	t.Helper()
 	h.SetSettings(hub.Settings{AnswerPermissions: true})
 	a := &Adapter{Hub: h, Bin: "codex", CodexHome: t.TempDir(), socket: f.path, Interval: 20 * time.Millisecond,
 		Settle: time.Millisecond, Linger: 50 * time.Millisecond, Silence: 300 * time.Millisecond, Unload: 200 * time.Millisecond, CallTimeout: 2 * time.Second}
@@ -367,8 +375,9 @@ func adapter(t *testing.T, f *fake, with ...func(*Adapter)) (*Adapter, *hub.Hub)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return a, h
+	exit := sync.OnceFunc(func() { cancel(); <-done })
+	t.Cleanup(exit)
+	return a, exit
 }
 
 // session waits until the hub's session id satisfies ok, and returns it.
