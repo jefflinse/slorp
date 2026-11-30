@@ -1,6 +1,6 @@
 # Streaming a response as it is written — design
 
-Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page) is built; the other phases are not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
+Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page) and Phase 2 (Codex) are built; the other phases are not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
 
 Markers: **[probed]** was observed in a probe, **[read]** comes from an installed type definition or Slorp's own code, **[unverified]** is believed and not yet checked.
 
@@ -147,13 +147,14 @@ Selecting text inside a block that is growing is lost at each step. Selecting an
 
 - only for a root thread Slorp shows; a child thread's is dropped (subagents, §3);
 - only for an agent message whose `item/started` arrived on the current connection and which is unfinished. The `entry` records the connection generation it was heard on and keeps what it has been told so far. A message joined half-way has no head (§2), so it is not streamed and shows when complete;
-- the delta goes to `Hub.Say(Agent, thread, itemID, n, delta)`, with `n` the entry's count. On `ErrNotHeld` the adapter sends what it has kept, with `n` zero, once; on a second refusal or `ErrTooLong` it stops streaming that item.
+- the delta goes to `Hub.Say(Agent, thread, itemID, n, delta)`, with `n` the entry's count. On `ErrNotHeld` the adapter sends what it has kept, with `n` zero; if that is refused too, the next delta sends the whole again. On `ErrTooLong` it stops streaming that item.
+- what an entry has been told begins with the text of its `item/started`, which is empty for a message that streams and whole for one sent whole **[probed]**. A message sent whole has no deltas, so it is never a block.
 
 A delta does not count as something happening to the thread for the roster scan, and does not `touch` it: a turn's own traffic never has.
 
 `transcript` gains the set of keys still unsaid: agent messages of the turn in progress, unfinished, heard from their start on this connection. `fill` filters `s.Saying` by it. A turn that completes, fails or is interrupted has none, and after a reconnect none carries over.
 
-Slorp is usually subscribed before a turn's first message starts, because it subscribes on the `active` broadcast and the model's first token comes later; for a reply delivered from the page it is subscribed before `turn/start`. How often a terminal's turn loses its first message's stream is **[unverified]**, and the cost when it does is today's behaviour for that one message.
+Slorp is usually subscribed before a turn's first message starts, because it subscribes on the `active` broadcast and the model's first token comes later; for a reply delivered from the page it is subscribed before `turn/start`. Over 12 turns typed into a terminal, a client that sent `thread/resume` on the `active` broadcast was answered 1.5 to 2.6 ms later, and the first message's `item/started` came 4.9 to 12.8 ms after the broadcast, with a model that answers at once: it was in time 12 times of 12 **[probed]**. The cost when it is not is today's behaviour for that one message.
 
 ### 4.7 The bridge route
 
@@ -265,7 +266,7 @@ Phase 1 owns every shared file. Phases 2 to 4 each stay inside one integration a
 | U3 | `turn.complete` fires for an interrupted turn | Blocks of an interrupted turn stay, unseen, until the next `turn.start`; harmless, and worth knowing |
 | U4 | A prompt that joins a running turn resets the transcript's `said` in a way the rule's "began again" clause covers | That clause is adjusted to what is seen |
 | U5 | `session.text.delta` reaches the plugin's `ctx.event.subscribe` | The plugin reads `/api/event` itself for open sessions, or OpenCode waits |
-| U6 | A terminal-started Codex turn rarely loses its first message's stream | Slorp could hold its subscription a little longer after a turn; not designed here |
+| U6 | A terminal-started Codex turn rarely loses its first message's stream. **Answered: so, 12 times of 12 (§4.6)** | Slorp could hold its subscription a little longer after a turn; not designed here |
 
 ## 9. Decisions for Jeff
 

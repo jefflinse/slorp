@@ -416,11 +416,15 @@ class Model:
                 if stream:
                     self.send_header('transfer-encoding', 'chunked')
                     self.end_headers()
-                    for event in events:
-                        self.chunk(event)
-                    outer.stream(self.chunk, *stream)
-                    self.chunk(done)
-                    self.wfile.write(b'0\r\n\r\n')
+                    # A turn interrupted half-way closes the connection under the answer.
+                    try:
+                        for event in events:
+                            self.chunk(event)
+                        outer.stream(self.chunk, *stream)
+                        self.chunk(done)
+                        self.wfile.write(b'0\r\n\r\n')
+                    except (BrokenPipeError, ConnectionResetError):
+                        self.close_connection = True
                     return
                 payload = ''.join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events + [done]).encode()
                 self.send_header('content-length', str(len(payload)))

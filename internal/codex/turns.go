@@ -29,6 +29,45 @@ type entry struct {
 	item item
 	// seen is when the item first arrived live, zero for one only read.
 	seen time.Time
+	// heard is the connection an agent message's start arrived on, zero for
+	// one not heard from its start. told is its text as its start and the
+	// pieces since have told of it, writes how many writes of it the hub has
+	// taken, and mute is set once no more of it is sent.
+	heard  int
+	told   string
+	writes int
+	mute   bool
+}
+
+// begun notes that an agent message's start arrived on connection gen.
+func (t *transcript) begun(turnID string, it item, gen int) {
+	if ts := t.turnAt(turnID); ts != nil {
+		for _, e := range ts.items {
+			if e.item.ID == it.ID && it.Type == itemAgent && !e.item.finished() {
+				e.heard, e.told, e.writes, e.mute = gen, it.Text, 0, false
+			}
+		}
+	}
+}
+
+// telling returns the agent messages still being written that were heard
+// from their start on connection gen: the unfinished ones of the latest
+// turn, while it is in progress.
+func (t *transcript) telling(gen int) []*entry {
+	if len(t.turns) == 0 {
+		return nil
+	}
+	ts := t.turns[len(t.turns)-1]
+	if ts.status != "" && ts.status != "inProgress" {
+		return nil
+	}
+	var out []*entry
+	for _, e := range ts.items {
+		if e.item.Type == itemAgent && !e.item.finished() && e.heard == gen {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // turnAt returns the turn with id, adding it in order when new, and nil for
@@ -118,6 +157,9 @@ func (t *transcript) live(turnID string, it item, now time.Time) {
 		if e.item.ID == it.ID {
 			if !e.item.finished() {
 				e.item = it
+			}
+			if e.item.finished() {
+				e.told = ""
 			}
 			return
 		}

@@ -468,9 +468,17 @@ func (a *Adapter) notification(m message) {
 			return
 		}
 		r.tx.live(ev.TurnID, ev.Item, now)
+		if m.Method == "item/started" {
+			r.tx.begun(ev.TurnID, ev.Item, a.gen)
+		}
 		a.subagentItem(r, ev.Item)
 		a.itemSeen(r, ev.Item)
 		a.update(r)
+	case "item/agentMessage/delta":
+		var ev deltaEvent
+		if json.Unmarshal(m.Params, &ev) == nil {
+			a.told(ev)
+		}
 	case "thread/tokenUsage/updated":
 		var ev usageEvent
 		if json.Unmarshal(m.Params, &ev) != nil {
@@ -495,6 +503,41 @@ func (a *Adapter) notification(m message) {
 		if json.Unmarshal(m.Params, &ev) == nil {
 			a.resolved(ev)
 		}
+	}
+}
+
+// told passes a piece of an agent message on to the hub as it is written,
+// for a session on the page and a message heard from its start on this
+// connection. What the hub does not hold is sent whole, and a message grown
+// longer than the hub holds is sent no more.
+func (a *Adapter) told(ev deltaEvent) {
+	r := a.threads[ev.ThreadID]
+	if r == nil || !r.own.shown() || r.refreshed != a.gen || a.c == nil {
+		return
+	}
+	var e *entry
+	for _, being := range r.tx.telling(a.gen) {
+		if being.item.ID == ev.ItemID {
+			e = being
+		}
+	}
+	if e == nil || e.mute {
+		return
+	}
+	e.told += ev.Delta
+	err := hub.ErrNotHeld
+	if e.writes > 0 {
+		err = a.Hub.Say(Agent, r.id, e.item.ID, e.writes, ev.Delta)
+	}
+	if errors.Is(err, hub.ErrNotHeld) {
+		e.writes = 0
+		err = a.Hub.Say(Agent, r.id, e.item.ID, 0, e.told)
+	}
+	switch {
+	case err == nil:
+		e.writes++
+	case errors.Is(err, hub.ErrTooLong):
+		e.mute, e.told = true, ""
 	}
 }
 
@@ -586,6 +629,10 @@ func (a *Adapter) fill(r *record, s *hub.Session) {
 		s.SaidEarlier = dropped
 		s.LastReply = hub.Tail(v.reply, hub.ReplyLimit)
 	}
+	telling := r.tx.telling(a.gen)
+	s.Saying = slices.DeleteFunc(s.Saying, func(b hub.Saying) bool {
+		return !slices.ContainsFunc(telling, func(e *entry) bool { return e.item.ID == b.Key })
+	})
 	s.Model, s.Reasoning = th.Model, str(th.ReasoningEffort)
 	if r.usage != nil {
 		s.ContextTokens = r.usage.Last.TotalTokens

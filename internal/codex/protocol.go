@@ -202,6 +202,14 @@ type itemEvent struct {
 	Item     item   `json:"item"`
 }
 
+// deltaEvent is a piece of an agent message, as it is written.
+type deltaEvent struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	ItemID   string `json:"itemId"`
+	Delta    string `json:"delta"`
+}
+
 type turnEvent struct {
 	ThreadID string `json:"threadId"`
 	Turn     turn   `json:"turn"`
