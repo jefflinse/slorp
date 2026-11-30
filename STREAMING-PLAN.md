@@ -1,6 +1,6 @@
 # Streaming a response as it is written — design
 
-Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page), Phase 2 (Codex) and Phase 4 (Claude Code) are built; Phase 3 (OpenCode) is not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
+Status: built. D1 to D5 were accepted as written, and all five phases are done: the hub, server and page, then Codex, OpenCode and Claude Code, each checked end to end by its own smoke. Where what was built departs from what was first proposed, the section says what was built. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
 
 Markers: **[probed]** was observed in a probe, **[read]** comes from an installed type definition or Slorp's own code, **[unverified]** is believed and not yet checked.
 
@@ -168,7 +168,7 @@ Slorp is usually subscribed before a turn's first message starts, because it sub
 | 400 | no session, no key, a key over 200 bytes or a negative `n`: a fault in the writer |
 | 404 or 405 | this Slorp is older than the plugin: stop for as long as the plugin is loaded |
 
-Both plugins follow the same discipline: at most one request in flight for a session; no flush sooner than 100 ms after the last, with whatever has gathered since; and the last of a block always sent.
+Both plugins follow the same discipline: at most one request in flight for a session; no flush sooner than 100 ms after the last, with whatever has gathered since; and the last of a block sent unless its text has reached `Said` first, as OpenCode's usually has by the read that follows a part's end.
 
 ### 4.8 OpenCode
 
@@ -177,7 +177,11 @@ In `slorp.ts`, for a root session that is open:
 - `session.text.started` begins a block keyed `<assistantMessageID>:<ordinal>`; `session.text.delta` adds to it; `session.text.ended` sets it to the event's `text`, which is authoritative, and marks it ended.
 - Deltas are taken ahead of the event-id ring and never queue a hydrate: they are ephemeral, are not redelivered, and would push durable ids out of the ring.
 - Flushes go through `inOrder`, at most one queued per session, so a snapshot and a write reach Slorp in the order they were made.
-- A block is dropped once a hydrate that began after it ended has finished: `said` then holds its text. The snapshot posted after that hydrate lists the keys that remain, so the entry arrives and the block leaves in one `Apply`.
+- A block is dropped in the step in which a transcript read gives that part's text and puts it into `said`. The snapshot posted after lists the keys that remain, so the entry arrives and the block leaves in one `Apply`. It is by what the read holds, and not by when the read began: a read can return a part's finished text before the plugin has taken its `ended`, and a read that is not a refresh can reuse a part cached while it was empty.
+- The plugin remembers which parts of the current exchange the transcript has given, and a late event does not begin one of them again.
+- A new prompt lets go of the blocks begun before it. A turn's end lets go of those it left unended, once its transcript has been read: OpenCode keeps what was written of an interrupted part as its text, so that half is said once.
+- A write of more than `SayingLimit` is never sent, and a 400 stops its block as a 413 does. A block Slorp refused is left out of `saying`, so Slorp lets go of what it holds of it.
+- A session Slorp does not show yet keeps its blocks and sends each whole after its first poll, so the first turn of a session new to Slorp can begin to be shown up to 2 s late.
 - `snapshot()` carries `saying: [keys]`. A plugin that sends none has no blocks.
 
 What the gate on OpenCode 2.4.1 showed **[probed]**:
@@ -186,7 +190,7 @@ What the gate on OpenCode 2.4.1 showed **[probed]**:
 - OpenCode itself gathers deltas for about 100 ms, so 40 pieces 20 ms apart arrive as 8 deltas. With the plugin's own 100 ms the page is at worst about 200 ms behind the model.
 - A transcript read of a part still being written holds `text: ""`, never part of it.
 - With a model that sends two text parts in one message, ordinal 0 starts and ends before ordinal 1 starts. With chat-completions models, text after a tool call is a new assistant message at ordinal 0.
-- A `Said` entry is each of a message's text parts trimmed and joined by a blank line. A block with space at either end, or one part of a two-part message, therefore never equals an entry, and the hub's own rule (§4.3) does not retire it: for OpenCode only the snapshot's `saying` keys do. Whether `ordinal` and the index in the plugin's own part ids always agree was not probed, so a block's key is not matched against a part's id.
+- A `Said` entry is each of a message's text parts trimmed and joined by a blank line. A block with space at either end, or one part of a two-part message, therefore never equals an entry, and the hub's own rule (§4.3) does not retire it: for OpenCode only the snapshot's `saying` keys do. `ordinal` counts a message's text parts alone, where the plugin's own part ids count every part, so the two do not agree: a block is matched to the text part of the same place among the message's text parts.
 
 A message of two text parts is one `Said` entry, joined, as today. While its second part is being written the page shows the first as that entry and the second as a block; when the second ends the entry becomes both and the block leaves.
 
@@ -235,7 +239,8 @@ Sessions without the plugin, or with one older than 0.1.7, are unchanged.
 | `internal/server/bridge.go` | `bridgeSnapshot.Saying` and its `apply` |
 | `index.html` | §4.5: the `say` listener, the carry in `refresh()`, the blocks in `detailTabs` |
 | `internal/codex/protocol.go`, `threads.go`, `turns.go` | the delta event, its case, what an `entry` keeps, the unsaid keys, the filter in `fill` |
-| `integrations/opencode/slorp.ts`, `package.json` | §4.8; version 0.8.0 |
+| `integrations/opencode/slorp.ts`, `slorp.test.ts`, `package.json` | §4.8; version 0.8.0 |
+| `integrations/opencode/text-smoke.py`, `stream-smoke.py`, and the integration's move to OpenCode 2.4.1 | the gate that answered U5, and a smoke of Slorp with real OpenCode sessions on loopback models |
 | `integrations/claude-code/hooks/register.ts`, `tests/saying.test.ts`, its `.claude-plugin/plugin.json`, the root `.claude-plugin/marketplace.json` | §4.9; version 0.1.7 |
 | `integrations/codex/fixture.py`, `protocol-gate.py`, `internal/codex/testdata/` | a model that streams, the gate's checks, the recorded delta frames |
 | `integrations/claude-code/stream-gate.py`, `fixture.py`, `slorp-smoke.py` | the gate that answered U1 to U4 on the account Claude Code is signed in to, and a smoke of Slorp with real Claude Code sessions on a loopback model in a home of its own |
