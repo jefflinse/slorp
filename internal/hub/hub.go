@@ -2520,9 +2520,11 @@ var (
 
 // Say writes to the block key of what a session of agent is saying. With n
 // zero, text is the whole of the block, which begins or begins again;
-// otherwise text is added to a block that has taken n writes. It refuses a
-// session it does not hold and an n that is not the block's with ErrNotHeld,
-// and a block grown past SayingLimit, which it drops, with ErrTooLong.
+// otherwise text is added to a block that has taken n writes. A block that
+// would begin as the whole of the last thing said has been said, and is not
+// held. Say refuses a session it does not hold and an n that is not the
+// block's with ErrNotHeld, and a block grown past SayingLimit, which it
+// drops, with ErrTooLong.
 func (h *Hub) Say(agent, id, key string, n int, text string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2533,6 +2535,9 @@ func (h *Hub) Say(agent, id, key string, n int, text string) error {
 	i := slices.IndexFunc(s.Saying, func(b Saying) bool { return b.Key == key })
 	if n != 0 && (i < 0 || s.Saying[i].writes != n) {
 		return ErrNotHeld
+	}
+	if i < 0 && len(s.Said) > 0 && s.Said[len(s.Said)-1] == Tail(text, ReplyLimit) {
+		return nil
 	}
 	b := Saying{Key: key, after: s.SaidEarlier + len(s.Said)}
 	if i >= 0 {

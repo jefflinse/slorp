@@ -171,6 +171,24 @@ func TestAWriteThatFollowsItsEntryLeavesNoBlock(t *testing.T) {
 	}
 }
 
+func TestWhatWasLastSaidDoesNotBeginABlock(t *testing.T) {
+	h, _, _ := newHub(t)
+	h.SetRoster(agent, []Session{{ID: "s1", Agent: agent, Status: Working, LastPrompt: "Fix it", Said: []string{"Looking.", "It is fixed."}}})
+
+	must(t, h.Say(agent, "s1", "a", 0, " It is fixed.\n"))
+	if got := saying(t, h, "s1"); len(got) != 0 {
+		t.Fatalf("the whole of the last thing said began a block: %q", got)
+	}
+	if err := h.Say(agent, "s1", "a", 1, " And tested."); !errors.Is(err, ErrNotHeld) {
+		t.Errorf("more of it: error = %v, want ErrNotHeld", err)
+	}
+	must(t, h.Say(agent, "s1", "a", 0, "It is fixed. And tested."))
+	must(t, h.Say(agent, "s1", "b", 0, "Looking."))
+	if got := saying(t, h, "s1"); !slices.Equal(got, []string{"a=It is fixed. And tested.", "b=Looking."}) {
+		t.Errorf("saying = %q, want what goes on from the last thing said and what an earlier thing said begins", got)
+	}
+}
+
 func TestGrowthAloneIsNotAChange(t *testing.T) {
 	h, _, _ := newHub(t)
 	h.SetRoster(agent, []Session{{ID: "s1", Agent: agent, Status: Working}})
