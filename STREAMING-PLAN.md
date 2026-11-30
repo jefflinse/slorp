@@ -8,7 +8,7 @@ Markers: **[probed]** was observed in a probe, **[read]** comes from an installe
 
 Today a session's page shows each thing its agent says once that thing is complete. This plan shows the text while it is being written, on the session's page, for Claude Code, OpenCode and Codex.
 
-Every agent already exposes the text as it is generated (§2). What Slorp lacks is a way to carry it: every change today goes hub → bare `change` tick on `/api/events` → the page reads all of `/api/sessions` again and redraws everything. That path stays as it is and stays the authority. Beside it:
+Every agent already exposes the text as it is generated (§2). What Slorp lacks is a way to carry it: every change today goes hub → bare `change` tick on `/api/events` → the page reads all of `/api/sessions` again and draws everything again. That path stays as it is and stays the authority. Beside it:
 
 - a session gains **`Saying`**: the text its agent is saying, or has said, that `Said` does not hold yet, as keyed blocks;
 - a block's text grows through a **cheap write** that does not go through `Apply` and `changed()`;
@@ -35,7 +35,7 @@ OpenCode ── session.text.delta ── POST /api/bridge/say ─────�
 | Claude Code | elsewhere | Nothing else carries partial text: the transcript gains an assistant entry only once a content block is complete, and `claude logs` prints terminal output **[read]** |
 | OpenCode | `session.text.delta {sessionID, assistantMessageID, ordinal, delta}` | The server's `/api/event` stream carried 36 of them for 40 pieces sent (OpenCode gathers them for about 100 ms), live, concatenating to the `text` of `session.text.ended`. They have no `durable` member **[probed, on the HTTP stream]** |
 | OpenCode | the plugin's `ctx.event.subscribe` | Carries the same events, live: with the model held half-way the plugin had heard exactly the first half **[probed, on 2.4.1]**. The plugin already acts on `session.tool.progress`, which is ephemeral in the same way **[read]** |
-| Slorp | hub to page | `/api/events` sends `data: change` with no payload; the page then reads `/api/sessions` (55 KB on the running instance) and sets `innerHTML` for the whole page **[read]** |
+| Slorp | hub to page | `/api/events` sends `data: change` with no payload; the page then reads `/api/sessions` (55 KB on the running instance) and draws the whole page again, which since `73ac8a6` changes only the nodes that differ **[read]** |
 | Slorp | Claude Code's `Said` | Comes only from the transcript tail, on a 5 s poll that nothing wakes mid-turn, so a message can be five seconds old before the page has it **[read]** |
 | Slorp | Markdown | `md()` renders text cut off mid-block; an unclosed fence runs to the end **[read]** |
 
