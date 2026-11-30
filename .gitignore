@@ -1,2 +1,3 @@
 /slorp
 *.swp
+__pycache__/
