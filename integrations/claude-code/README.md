@@ -43,6 +43,23 @@ claude --plugin-dir ./integrations/claude-code
 
 The folder is watched, so saving `hooks/register.ts` reloads the plugin in that session. `claude plugin validate ./integrations/claude-code` checks the manifest and the hooks module.
 
+## Slorp smoke
+
+```sh
+python3 -B integrations/claude-code/slorp-smoke.py
+```
+
+The smoke needs Python 3, Go and Claude Code 2.1.332 on macOS or Linux. It uses no account: Claude Code runs with a home of its own under the temporary directory and a loopback model that answers from directions written in the prompt, so nothing leaves this machine and the real home's settings, sessions and plugins play no part. Set `SLORP_SMOKE_KEEP=1` to keep a run's files, among them Slorp's log, every request the model was sent and what each terminal showed, and `TMPDIR` to choose their parent. Claude Code reads a `CLAUDE.md` in any folder above the one it works in, so keep `TMPDIR` out from under one.
+
+It builds Slorp from this checkout, runs it in that home, and drives real sessions that carry this checkout's plugin by `--plugin-dir`, asserting everything through Slorp's HTTP API:
+
+- an answer typed for in a terminal, and one of a session started from the page, are shown as far as they are written and said once when they end;
+- a message ahead of a tool call is said once while the answer after it is still being written;
+- an interrupted answer leaves nothing being said;
+- a subagent's answer is never shown as its session's;
+- a session without the plugin is read from its transcript as before, with nothing shown as it is written;
+- the transcript holds what the model sent, byte for byte, with the plugin as without.
+
 ## Stream gate
 
 ```sh
