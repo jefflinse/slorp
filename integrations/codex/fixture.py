@@ -350,6 +350,9 @@ def stop(proc, seconds=10):
     end(relatives - {proc.pid})
 
 
+PACE = 0.05
+
+
 class Model:
     """A loopback Responses API that answers from directions written in the prompt.
 
@@ -364,6 +367,8 @@ class Model:
       spawn TASK          spawn a subagent whose prompt is TASK
       wait                wait for the spawned agents
       hold N              answer after N seconds
+      stream N [NAME]     final answer of N pieces, each sent PACE seconds after the last; with NAME, the second
+                          half waits for release(NAME)
     A 'gate NAME' step ahead of one of those keeps that response back until release(NAME).
     Which response is sent is the count of tool outputs since the last user
     message. A prompt with no known step is answered 'fixture answer'.
@@ -399,19 +404,33 @@ class Model:
                     self.send_header('content-length', '0')
                     self.end_headers()
                     return
-                delay, items, gate = outer.respond(body)
+                delay, items, gate, stream = outer.respond(body)
                 time.sleep(delay)
                 if gate:
                     outer.wait(gate)
                 events = [{'type': 'response.created', 'response': {'id': 'resp_fixture'}}]
                 events += [{'type': 'response.output_item.done', 'item': item} for item in items]
-                events.append({'type': 'response.completed', 'response': {'id': 'resp_fixture', 'usage': USAGE}})
-                payload = ''.join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+                done = {'type': 'response.completed', 'response': {'id': 'resp_fixture', 'usage': USAGE}}
                 self.send_response(200)
                 self.send_header('content-type', 'text/event-stream')
+                if stream:
+                    self.send_header('transfer-encoding', 'chunked')
+                    self.end_headers()
+                    for event in events:
+                        self.chunk(event)
+                    outer.stream(self.chunk, *stream)
+                    self.chunk(done)
+                    self.wfile.write(b'0\r\n\r\n')
+                    return
+                payload = ''.join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events + [done]).encode()
                 self.send_header('content-length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def chunk(self, event):
+                data = f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+                self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+                self.wfile.flush()
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
@@ -451,6 +470,24 @@ class Model:
         self.server.shutdown()
         self.server.server_close()
 
+    @staticmethod
+    def pieces(count):
+        """The pieces a 'stream COUNT' step answers in."""
+        return [f'piece{n:02d} ' for n in range(count)]
+
+    def stream(self, send, pieces, pause):
+        """Send one assistant message as it would be generated: opened empty, a delta for each piece, then whole."""
+        item = self.message('')
+        send({'type': 'response.output_item.added', 'output_index': 0, 'item': dict(item, content=[])})
+        for index, piece in enumerate(pieces):
+            if pause and index == len(pieces) // 2:
+                self.wait(pause)
+            time.sleep(PACE)
+            send({'type': 'response.output_text.delta', 'item_id': item['id'], 'output_index': 0,
+                  'content_index': 0, 'delta': piece})
+        item['content'][0]['text'] = ''.join(pieces)
+        send({'type': 'response.output_item.done', 'output_index': 0, 'item': item})
+
     def respond(self, body):
         prompt, outputs = '', 0
         for item in body.get('input', []):
@@ -467,14 +504,14 @@ class Model:
                 notes.append(rest)
             elif verb == 'gate':
                 gate = rest
-            elif verb in ('say', 'big', 'run', 'escalate', 'patch', 'ask', 'spawn', 'wait', 'hold'):
+            elif verb in ('say', 'big', 'run', 'escalate', 'patch', 'ask', 'spawn', 'wait', 'hold', 'stream'):
                 responses.append((notes, verb, rest, gate))
                 notes, gate = [], None
         if not responses:
-            return 0, [self.message('fixture answer')], None
+            return 0, [self.message('fixture answer')], None, None
         notes, verb, rest, gate = responses[min(outputs, len(responses) - 1)]
-        if outputs >= len(responses) and verb not in ('say', 'big'):
-            return 0, [self.message('done')], None
+        if outputs >= len(responses) and verb not in ('say', 'big', 'stream'):
+            return 0, [self.message('done')], None, None
         items = [self.message(note, 'commentary') for note in notes]
         call = f'call_{len(self.captured())}'
         if verb == 'say':
@@ -482,7 +519,10 @@ class Model:
         elif verb == 'big':
             items.append(self.message('x' * int(rest)))
         elif verb == 'hold':
-            return float(rest), items + [self.message('held')], gate
+            return float(rest), items + [self.message('held')], gate, None
+        elif verb == 'stream':
+            count, _, pause = rest.partition(' ')
+            return 0, items, gate, (self.pieces(int(count)), pause.strip())
         elif verb == 'run':
             items.append(self.call(call, 'exec_command', {'cmd': rest}))
         elif verb == 'escalate':
@@ -503,7 +543,7 @@ class Model:
                        if i.get('type') == 'function_call_output' and 'agent_id' in str(i.get('output'))]
             items.append(self.call(call, 'wait_agent', {'targets': [t for t in targets if t], 'timeout_ms': 30000},
                                    'multi_agent_v1'))
-        return 0, items, gate
+        return 0, items, gate, None
 
     @staticmethod
     def message(text, phase='final_answer'):

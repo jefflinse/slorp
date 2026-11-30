@@ -426,6 +426,82 @@ def goals(gate, slorp, peer, thread):
     passed('subscribing and unsubscribing leave a thread\'s goal exactly as it was')
 
 
+def streaming(gate, slorp, peer, thread):
+    """An answer as it is written: to a subscriber, to one who joins half-way, to one who opted out, and a subagent's.
+
+    Returns what the subscriber received for the thread in the first of its turns, from start to end.
+    """
+    pieces = Model.pieces(8)
+    early, rest = pieces[:4], pieces[4:]
+    deltas = lambda client, mark: [f['params'] for f in client.seen(mark, 'item/agentMessage/delta', thread)]
+    messages = lambda client, mark, event: items(client, thread, mark, 'agentMessage', event)
+    quiet = Client(gate.socket, 'quiet', capabilities={'optOutNotificationMethods': ['item/agentMessage/delta']})
+    before = slorp.mark()
+    for client in (slorp, quiet):
+        client.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
+    wait_for(lambda: len(slorp.seen(before, 'thread/goal/cleared', thread)) == 2, what='both goal echoes')
+    marks = {client: client.mark() for client in (slorp, quiet, peer)}
+    _, turn = run(peer, thread, 'stream 8 half')
+    wait_for(lambda: gate.model.held('half'), what='the model to stop half-way')
+    wait_for(lambda: len(deltas(slorp, marks[slorp])) == len(early), what='the first half of the answer')
+    opened, = messages(slorp, marks[slorp], 'item/started')
+    assert (opened['text'], opened['phase']) == ('', 'final_answer'), opened
+    assert deltas(slorp, marks[slorp]) == [{'threadId': thread, 'turnId': turn, 'itemId': opened['id'], 'delta': piece}
+                                           for piece in early], deltas(slorp, marks[slorp])
+    assert not messages(slorp, marks[slorp], 'item/completed')
+    received = [f for f in slorp.seen(marks[slorp], thread=thread)
+                if f['method'] == 'item/agentMessage/delta' or f['params'].get('item') == opened]
+    assert received[0]['method'] == 'item/started', received[0]
+    passed('a subscriber that asked for nothing receives an answer as it is written: the message opens empty, '
+           'then each piece arrives on its own while the rest is still to come')
+
+    late = Client(gate.socket, 'late')
+    marks[late] = late.mark()
+    resumed = late.call('thread/resume', {'threadId': thread})
+    running = resumed['thread']['turns'][-1]
+    assert (running['id'], running['status']) == (turn, 'inProgress'), running
+    assert not [i for i in running['items'] if i['type'] == 'agentMessage'], running
+    gate.model.release('half')
+    for client in (slorp, quiet, peer, late):
+        assert finish(client, thread, marks[client])['status'] == 'completed'
+    whole, = messages(slorp, marks[slorp], 'item/completed')
+    assert (whole['id'], whole['text']) == (opened['id'], ''.join(pieces)), whole
+    for client in (slorp, peer):
+        assert [d['delta'] for d in deltas(client, marks[client])] == pieces, deltas(client, marks[client])
+    passed('the pieces, joined, are the completed message\'s text; the client that started the turn receives '
+           'them as well')
+
+    assert deltas(late, marks[late]) == [{'threadId': thread, 'turnId': turn, 'itemId': opened['id'], 'delta': piece}
+                                         for piece in rest], deltas(late, marks[late])
+    assert not messages(late, marks[late], 'item/started')
+    assert messages(late, marks[late], 'item/completed') == [whole]
+    passed('a client that subscribes half-way receives only the pieces from then on: what came before is not '
+           'replayed, is not in its resume result, and the message is never opened for it; it does receive the '
+           'message whole at its end')
+
+    assert not deltas(quiet, marks[quiet])
+    assert messages(quiet, marks[quiet], 'item/started') == [opened]
+    assert messages(quiet, marks[quiet], 'item/completed') == [whole]
+    passed('a client that opts out of item/agentMessage/delta receives none, and still the message\'s start and end')
+    for client in (quiet, late):
+        client.close()
+    turned = slorp.seen(marks[slorp], thread=thread)
+
+    mark = slorp.mark()
+    run(peer, thread, 'spawn stream 3 ;; wait ;; say spawned')
+    finish(slorp, thread, mark)
+    child, = items(slorp, thread, mark, 'collabAgentToolCall')[0]['receiverThreadIds']
+    report, = items(slorp, child, mark, 'agentMessage', 'item/started')
+    assert [(f['params']['threadId'], f['params']['itemId'], f['params']['delta'])
+            for f in slorp.seen(mark, 'item/agentMessage/delta')] == [(child, report['id'], piece)
+                                                                      for piece in Model.pieces(3)]
+    assert [i['text'] for i in messages(slorp, mark, 'item/started')] == ['spawned']
+    passed('a subagent\'s answer reaches the parent\'s subscriber piece by piece under the child\'s thread id; '
+           'a message the model sends whole opens with its text and has no pieces')
+    slorp.call('thread/unsubscribe', {'threadId': thread})
+    return turned[:next(i for i, f in enumerate(turned) if f['method'] == 'turn/completed') + 1]
+
+
 def large(gate, slorp, peer):
     """Reads bigger than one frame, beside a session whose approval must stay answerable."""
     healthy, _ = start(slorp, gate.work)
@@ -477,7 +553,7 @@ class Gate:
         self.work = root/'work'
 
 
-def protocol(codex, record):
+def protocol(codex, record, record_stream):
     with workspace() as root:
         env = environment(root)
         version(codex, env)
@@ -500,11 +576,14 @@ def protocol(codex, record):
                 subagents(gate, peer, worked)
                 compaction(gate, peer, worked)
                 goals(gate, slorp, peer, worked)
+                streamed = streaming(gate, slorp, peer, worked)
                 quit_terminal(gate, slorp, terminal, session)
                 recorded, Client.recording = Client.recording, None
                 large(gate, slorp, peer)
                 if record:
                     save(recorded, root, record)
+                if record_stream:
+                    save_stream(streamed, root, record_stream)
         except BaseException:
             (root/'model-requests.json').write_text(json.dumps(model.captured()[-5:], indent=1))
             print('=== app server log ===\n' + (root/'app.log').read_text()[-3000:], flush=True)
@@ -574,6 +653,10 @@ def launch_policy(codex):
            'terminal\'s session never does')
 
 
+def shape_of(message):
+    return message['method'] + ':' + str(((message.get('params') or {}).get('item') or {}).get('type', ''))
+
+
 def save(recorded, root, target):
     """Write a few frames of every shape seen, with this machine's details replaced."""
     kept, counts = [], {}
@@ -583,7 +666,7 @@ def save(recorded, root, target):
         if entry['direction'] == 'send' and 'method' in message and 'id' in message:
             names[(entry['client'], message['id'])] = message['method']
         if 'method' in message:
-            shape = message['method'] + ':' + str(((message.get('params') or {}).get('item') or {}).get('type', ''))
+            shape = shape_of(message)
         elif entry['direction'] == 'send':
             shape = 'response:server-request'
         else:
@@ -592,6 +675,18 @@ def save(recorded, root, target):
         counts[shape] = counts.get(shape, 0) + 1
         if counts[shape] <= 2:
             kept.append({'shape': shape, 'message': message})
+    lines = write(kept, root, target)
+    passed(f'recorded {lines} frames of {len(counts)} shapes to {target}')
+
+
+def save_stream(frames, root, target):
+    """Write every frame of one streamed turn as its subscriber received them, in order, details replaced."""
+    lines = write([{'shape': 'recv ' + shape_of(frame), 'message': frame} for frame in frames], root, target)
+    passed(f'recorded the {lines} frames of a streamed turn to {target}')
+
+
+def write(kept, root, target):
+    """Write frames one to a line with this machine's details replaced, and return how many."""
     home = os.path.realpath(root)
     text = '\n'.join(json.dumps(entry, sort_keys=True) for entry in kept) + '\n'
     for private, public in ((home, '/gate'), (home.removeprefix('/private'), '/gate')):
@@ -603,7 +698,7 @@ def save(recorded, root, target):
         lines.append(json.dumps(entry, sort_keys=True))
     Path(target).parent.mkdir(parents=True, exist_ok=True)
     Path(target).write_text('\n'.join(lines) + '\n')
-    passed(f'recorded {len(lines)} frames of {len(counts)} shapes to {target}')
+    return len(lines)
 
 
 def scrub(value):
@@ -626,12 +721,14 @@ def scrub(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--record', metavar='PATH', help='write representative frames, scrubbed, to PATH')
+    parser.add_argument('--record-stream', metavar='PATH',
+                        help='write every frame of one streamed turn, scrubbed, to PATH')
     parser.add_argument('--only', choices=('protocol', 'policy'), help='run one half of the gate')
     args = parser.parse_args()
     codex = shutil.which('codex')
     assert codex, 'codex is not on PATH'
     if args.only != 'policy':
-        protocol(codex, args.record)
+        protocol(codex, args.record, args.record_stream)
     if args.only != 'protocol':
         launch_policy(codex)
 
