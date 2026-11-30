@@ -162,6 +162,7 @@ python3 -B integrations/opencode/native-smoke.py
 python3 -B integrations/opencode/native-smoke.py --integration
 python3 -B integrations/opencode/native-smoke.py --integration --attach
 python3 -B integrations/opencode/text-smoke.py
+python3 -B integrations/opencode/stream-smoke.py
 python3 -B integrations/opencode/smoke.py --exercise
 python3 -B integrations/opencode/smoke.py --shared --exercise
 python3 -B integrations/opencode/history-smoke.py
@@ -178,6 +179,8 @@ SLORP_NATIVE_TEST=1 go test -race ./internal/opencode -run Native -count=1
 Run these from the repository root. The native contract gate checks real prompt admission, loopback SSE, transcript/token reads, export, permissions, and supported forms. `--integration` answers permissions/forms through the bundled Slorp plugin; `--attach` uses an authenticated TUI with a dynamically allocated server port instead of an explicit headless plugin URL.
 
 The text gate loads a probe plugin into an isolated server and checks what a plugin's own event subscription hears while loopback models write in pieces: a text part starting, growing while its model is held half-way, and ending with the joined text; text after a tool call arriving as a new assistant message; and a message of two text parts as ordinals 0 and 1. It also checks that a transcript read of an unfinished part holds no text.
+
+The stream smoke runs a Slorp built from the checkout against the text gate's models and reads everything from Slorp's `/api/sessions`: a terminal's session and one Slorp started show half an answer while its model is held and say it once at its end, with no reading holding it twice or not at all; a message of two text parts is shown part by part; a plugin reloaded mid-message leaves nothing behind, nor does an answer interrupted half-way; and a Slorp without the route is asked once.
 
 The terminal smoke builds Slorp, installs its bundled plugin into native V2 configuration, verifies JSONC comments and nested plugin-object options are preserved, and opens two idle conversations in pseudoterminals. It checks discovery, restart recovery, and retirement. `--exercise` adds a loopback prompt/reply and transcript/usage checks. `--shared` uses normal shared-service discovery and verifies another reply after both TUIs exit; the default tests standalone TUI transport. Neither injects an OpenCode URL.
 
