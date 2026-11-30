@@ -3,6 +3,7 @@
 A Claude Code plugin that connects each session to the local [Slorp](../../) service.
 
 - Reports each turn as it starts and ends, so Slorp can show what the session is doing and what it last said.
+- Sends on the text of each response as the model writes it, so the session's page in Slorp shows the response while it is being written. For this the plugin sits in the path of every response of the session's own loop: it reads each piece and passes it on exactly as it came. A subagent's responses are passed through unread.
 - Delivers replies written in Slorp to the session as your own prompts.
 - Reports how the session's subagents stand: which are running, waiting or have failed, what each says it is doing, and its latest token readings and cost.
 - Offers each permission prompt, a subagent's included, to Slorp as well as the terminal. Whichever you answer first decides it. Slorp can allow or deny a single call; questions and plan approvals are shown in Slorp but answered in the terminal.

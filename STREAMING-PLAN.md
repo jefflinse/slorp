@@ -1,6 +1,6 @@
 # Streaming a response as it is written — design
 
-Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page) and Phase 2 (Codex) are built; the other phases are not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
+Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page), Phase 2 (Codex) and Phase 4 (Claude Code) are built; Phase 3 (OpenCode) is not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
 
 Markers: **[probed]** was observed in a probe, **[read]** comes from an installed type definition or Slorp's own code, **[unverified]** is believed and not yet checked.
 
@@ -87,7 +87,7 @@ Two invariants carry the design:
 func (h *Hub) Say(agent, id, key string, n int, text string) error
 ```
 
-- `n == 0` creates the block at the end, or replaces its text. Creating one changes the snapshot's shape, so it calls `changed()`.
+- `n == 0` creates the block at the end, or replaces its text. Creating one changes the snapshot's shape, so it calls `changed()`. A block that would begin as the whole of the last entry of `Said` is not created, and the write is taken: a writer that sends a block whole again, after the hub let it go, may do so once the text is already said, and such a block would never be retired.
 - `n == writes` appends. This is the common case and does not call `changed()`: it stamps `Rev` and signals those subscribed to saying.
 - anything else is `ErrNotHeld`. The writer answers by sending the whole text again with `n` zero. This one rule mends every loss: a request that never arrived, a Slorp restart, a block the hub dropped, a session not yet in the roster.
 - past `SayingLimit` is `ErrTooLong`: the hub drops the block, so that message shows when it is complete, and the writer stops sending it.
@@ -189,19 +189,28 @@ In `register.ts`:
 ```ts
 on('turn.step', async function* ($, e, next) {
   if (e.agentId !== undefined) return yield* next(e)
+  const step = `${e.turnId}:${e.index}:`
   const stream = next(e)
-  for await (const chunk of stream) {
-    if (chunk.kind === 'text') note($, e, chunk)   // never throws
-    yield chunk
+  try {
+    for await (const chunk of stream) {
+      if (chunk.kind === 'text') note($, step + chunk.index, chunk.text)   // never throws
+      yield chunk
+    }
+  } finally {
+    ended($, step)                                                        // never throws
   }
   return await stream.result
-}).catch(async function* ($, e, next) { return yield* next(e) })
+})
 ```
 
-- A block is keyed `<turnId>:<step index>:<content block index>`.
+- A block is keyed `<turnId>:<step index>:<content block index>`. All three are on the hook's event and chunks, and a `turn.start`, every `turn.step` and the `turn.complete` of one turn carry the same `turnId` **[probed]**. Thinking and tool blocks take indexes too, so a response's text blocks are not numbered densely.
 - `note` only adds to a buffer and may start a flush; it awaits nothing, and everything in it is caught. Each chunk is yielded as it was received, so the engine's handle on it is kept and what is shown and recorded is unchanged.
-- The plugin sends no end of a block. The transcript puts the text in `Said` within a poll, and the hub's rule (§4.3) retires the block then. Until then the block shows the complete text, which looks the same.
-- The server's `turn.start` and `turn.complete` handlers clear `Saying`. `turn.complete` already puts the final answer into `Said`, in the same `Apply`.
+- The hook has no `.catch`. One that called `next(e)` again would make a second model request, and the contract already leaves a hook that fails mid-stream out, the rest coming from beneath it.
+- A block's chunks, joined, are byte for byte the text of one transcript entry, which Claude Code writes when the block ends **[probed, 22 blocks of 22]**. The transcript puts that text in `Said` within a poll, and the hub's rule (§4.3) retires the block then. The plugin sends no end of a block; until the entry lands the block shows the complete text, which looks the same.
+- The server's `turn.start` and `turn.complete` handlers clear `Saying`. `turn.complete` already puts the final answer into `Said`, in the same `Apply`. It fires for an interrupted turn too, 7 to 15 ms after the interrupt, with the text written so far as its answer **[probed]**.
+- At `turn.start` and `turn.complete` the plugin lets go of every block it holds, and reports the event only once the write it has with Slorp has been answered. A write that reached Slorp after the event would begin a block again that nothing retires until the next turn.
+- When Slorp does not hold the session, fails or is not running, the plugin lets go of the blocks that have ended and sends nothing until a poll has reached Slorp; what is still being written then goes whole. A block that ended meanwhile shows when the transcript has it, as today.
+- A prompt typed while a turn runs either joins the turn, with no `turn.start` and no user entry in the transcript, so `Said` goes on growing; or waits for the turn to end and begins a new one in the ordinary way **[probed]**. Neither needs anything of §4.3 beyond what the other cases do.
 
 This is the one place the plan changes what the plugin *is*: it has only observed until now, and with this hook every model response of every session passes through it. §2 gives the contract that bounds the risk, and D1 asks for the decision.
 
@@ -218,7 +227,7 @@ Sessions without the plugin, or with one older than 0.1.7, are unchanged.
 | `index.html` | §4.5: the `say` listener, the carry in `refresh()`, the blocks in `detailTabs` |
 | `internal/codex/protocol.go`, `threads.go`, `turns.go` | the delta event, its case, what an `entry` keeps, the unsaid keys, the filter in `fill` |
 | `integrations/opencode/slorp.ts`, `package.json` | §4.8; version 0.8.0 |
-| `integrations/claude-code/hooks/register.ts`, its `.claude-plugin/plugin.json`, the root `.claude-plugin/marketplace.json` | §4.9; version 0.1.7 |
+| `integrations/claude-code/hooks/register.ts`, `tests/saying.test.ts`, its `.claude-plugin/plugin.json`, the root `.claude-plugin/marketplace.json` | §4.9; version 0.1.7 |
 | `integrations/codex/fixture.py`, `protocol-gate.py`, `internal/codex/testdata/` | a model that streams, the gate's checks, the recorded delta frames |
 | `README.md`, the three integration READMEs, `e2e/README.md` | what a turn as it happens now shows |
 
@@ -261,10 +270,10 @@ Phase 1 owns every shared file. Phases 2 to 4 each stay inside one integration a
 
 | | What | If it is not so |
 |---|---|---|
-| U1 | `turn.step` hooks run in interactive and `--bg` sessions as they do under `-p` | Claude Code streams only where they run; Phase 4 shrinks or stops |
-| U2 | A content block's chunks, joined, equal its transcript entry's text | §4.3's rule cannot retire Claude's blocks by text; the plugin must then report each block's end and the hub retire by count |
-| U3 | `turn.complete` fires for an interrupted turn | Blocks of an interrupted turn stay, unseen, until the next `turn.start`; harmless, and worth knowing |
-| U4 | A prompt that joins a running turn resets the transcript's `said` in a way the rule's "began again" clause covers | That clause is adjusted to what is seen |
+| U1 | `turn.step` hooks run in interactive and `--bg` sessions as they do under `-p`. **Answered: they do, about 21 ms a chunk in both** | Claude Code streams only where they run; Phase 4 shrinks or stops |
+| U2 | A content block's chunks, joined, equal its transcript entry's text. **Answered: byte for byte, 22 of 22** | §4.3's rule cannot retire Claude's blocks by text; the plugin must then report each block's end and the hub retire by count |
+| U3 | `turn.complete` fires for an interrupted turn. **Answered: it does, with the partial text as its answer** | Blocks of an interrupted turn stay, unseen, until the next `turn.start`; harmless, and worth knowing |
+| U4 | A prompt that joins a running turn resets the transcript's `said` in a way the rule's "began again" clause covers. **Answered: it resets nothing (§4.9)** | That clause is adjusted to what is seen |
 | U5 | `session.text.delta` reaches the plugin's `ctx.event.subscribe` | The plugin reads `/api/event` itself for open sessions, or OpenCode waits |
 | U6 | A terminal-started Codex turn rarely loses its first message's stream. **Answered: so, 12 times of 12 (§4.6)** | Slorp could hold its subscription a little longer after a turn; not designed here |
 

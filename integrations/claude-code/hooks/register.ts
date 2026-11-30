@@ -13,6 +13,8 @@ const DOING_LIMIT = 300
 const REFUSED_FOR_NOW = new Set([408, 429])
 /** Tools whose prompt only the terminal's own dialog can answer. */
 const NEEDS_PERSON = new Set(['ExitPlanMode'])
+/** How long what a response says is gathered before it is sent on. */
+const SAY_MS = 100
 
 type Reply = { id: string; text: string }
 
@@ -48,6 +50,124 @@ function report($: EngineInterface, type: string, fields: object = {}) {
     .id()
     .then(sessionId => post($, '/api/bridge/event', { agent: AGENT, sessionId, type, ...fields }))
     .catch(() => {})
+}
+
+/**
+ * A block of text a response is writing: all of it heard so far, how much of
+ * that Slorp has taken and in how many writes, and whether the response has
+ * ended or Slorp will take no more of it.
+ */
+type Block = { text: string; taken: number; writes: number; isEnded: boolean; isRefused: boolean }
+
+/** The blocks not yet all sent on, by key, in the order they began. */
+const blocks = new Map<string, Block>()
+/** Whether a send of them is waiting for its time, or under way. */
+let isSaying = false
+/** The send under way, settled when none is. */
+let said: Promise<void> = Promise.resolve()
+/** Set for good once Slorp answers that it has no such route. */
+let isSayingOff = false
+/** Set while Slorp does not hold the session, until a poll reaches it. */
+let isUnheld = false
+
+/**
+ * Notes a piece of the text a response is writing, to be sent on within
+ * SAY_MS. Never throws.
+ */
+function note($: EngineInterface, key: string, text: string) {
+  try {
+    if (isSayingOff) return
+    const block = blocks.get(key) ?? { text: '', taken: 0, writes: 0, isEnded: false, isRefused: false }
+    if (block.isRefused) return
+    block.text += text
+    blocks.set(key, block)
+    wake($)
+  } catch {
+    // What is written is shown when it is complete.
+  }
+}
+
+/** Marks the blocks of one response as ended, the last of each still to be sent. Never throws. */
+function ended($: EngineInterface, step: string) {
+  try {
+    for (const [key, block] of blocks) {
+      if (!key.startsWith(step)) continue
+      block.isEnded = true
+      if (block.isRefused || isUnheld || block.taken === block.text.length) blocks.delete(key)
+    }
+    wake($)
+  } catch {
+    // As above.
+  }
+}
+
+/** Forgets every block, as a turn begins or ends. */
+function forget() {
+  blocks.clear()
+}
+
+/** Sees that what is waiting to be sent goes within SAY_MS, unless a send is already due or under way. */
+function wake($: EngineInterface) {
+  const isWaiting = [...blocks.values()].some(block => !block.isRefused && block.text.length > block.taken)
+  if (isSaying || isSayingOff || isUnheld || !isWaiting) return
+  $.clock.after(SAY_MS, () => {
+    said = say($).then(() => {
+      isSaying = false
+      wake($)
+    })
+  })
+  isSaying = true
+}
+
+/**
+ * Sends Slorp what each block has gained since it last took some, one request
+ * at a time: all of a block Slorp holds none of, and otherwise what was added.
+ * A block Slorp no longer holds is sent whole the next time, one grown too
+ * long is sent no more, and when Slorp does not hold the session nothing is
+ * sent until a poll has reached it.
+ */
+async function say($: EngineInterface) {
+  try {
+    const sessionId = await $.session.id()
+    for (const [key, block] of [...blocks]) {
+      if (blocks.get(key) !== block) continue
+      const upTo = block.text.length
+      if (upTo > block.taken && !block.isRefused) {
+        const whole = block.writes === 0
+        const res = await send($, '/api/bridge/say', { agent: AGENT, sessionId, key, n: block.writes, text: whole ? block.text : block.text.slice(block.taken) })
+        if (blocks.get(key) !== block) continue
+        if (res.status === 404 || res.status === 405) {
+          isSayingOff = true
+          forget()
+          return
+        }
+        if (res.ok) {
+          block.taken = upTo
+          block.writes++
+        } else if (res.status === 413) {
+          block.isRefused = true
+        } else if (res.status === 409 && !whole) {
+          block.taken = 0
+          block.writes = 0
+        } else {
+          throw new Error(`Slorp answered ${res.status}`)
+        }
+      }
+      if (block.isEnded && (block.isRefused || block.taken === block.text.length)) blocks.delete(key)
+    }
+  } catch {
+    unheld()
+  }
+}
+
+/** Slorp is not running or does not hold the session: what has ended is let go, and the rest is sent whole once a poll reaches Slorp. */
+function unheld() {
+  isUnheld = true
+  for (const [key, block] of blocks) {
+    if (block.isEnded) blocks.delete(key)
+    block.taken = 0
+    block.writes = 0
+  }
 }
 
 function measured(usage: { context: { window: number }; cost?: { usd: number }; rateLimits: object[] }, at: number) {
@@ -116,6 +236,10 @@ async function poll($: EngineInterface) {
     const sessionId = await $.session.id()
     const agents = await subagents($)
     const claimed = await post($, '/api/bridge/poll', { agent: AGENT, sessionId, cwd, contextWindow, costUsd, rateLimits, measuredAt, agents })
+    if (claimed && isUnheld) {
+      isUnheld = false
+      wake($)
+    }
     for (const reply of (claimed?.replies ?? []) as Reply[]) {
       void deliver($, reply).catch(() => {})
     }
@@ -167,7 +291,9 @@ async function askSlorp($: EngineInterface, tool: string, input: unknown, agentI
  * or at SLORP_URL when that is set. Every POLL_MS it
  * claims replies queued for this session and submits each as the user's own
  * prompt, telling Slorp how each went until Slorp takes it, and never
- * submitting one again; alongside, it reports turn events. A permission prompt, a
+ * submitting one again; alongside, it reports turn events, and the text of
+ * each response of the session's own loop as it is written, passing every
+ * piece of the response on as it came. A permission prompt, a
  * subagent's included, is offered
  * to Slorp as well as the terminal's own dialog, and whichever the user
  * answers first decides it; a question is answered there with the options
@@ -193,13 +319,34 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined) report($, 'turn.start', { text: e.text })
+    if (e.agentId === undefined) {
+      forget()
+      void said.catch(() => {}).then(() => report($, 'turn.start', { text: e.text }))
+    }
     return next(e)
   })
 
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined) report($, 'turn.complete', { text: e.answer })
+    if (e.agentId === undefined) {
+      forget()
+      void said.catch(() => {}).then(() => report($, 'turn.complete', { text: e.answer }))
+    }
     return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined) return yield* next(e)
+    const step = `${e.turnId}:${e.index}:`
+    const stream = next(e)
+    try {
+      for await (const chunk of stream) {
+        if (chunk.kind === 'text') note($, step + chunk.index, chunk.text)
+        yield chunk
+      }
+    } finally {
+      ended($, step)
+    }
+    return await stream.result
   })
 
   on('classic.PermissionRequest', async ($, e, next) => {
