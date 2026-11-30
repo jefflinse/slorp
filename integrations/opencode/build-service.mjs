@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const directory = fileURLToPath(new URL('.', import.meta.url))
 const manifest = JSON.parse(readFileSync(new URL('node_modules/@opencode/client/package.json', import.meta.url), 'utf8'))
-if (manifest.version !== '2.3.2') throw new Error('Revalidate service discovery before changing the OpenCode client version')
+if (manifest.version !== '2.4.1') throw new Error('Revalidate service discovery before changing the OpenCode client version')
 const license = readFileSync(new URL('service.LICENSE', import.meta.url), 'utf8')
 
 execFileSync('npm', [

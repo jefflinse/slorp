@@ -90,7 +90,7 @@ async function world(t: TestContext, managed?: { file: string; run: string }, co
   const queue: any[] = []
   let wake = () => {}
   const ctx = {
-    app: { version: '2.3.2' }, options: { url: 'http://bridge', revision: 'revision', opencodeURL: managed ? undefined : 'http://127.0.0.1:4096' },
+    app: { version: '2.4.1' }, options: { url: 'http://bridge', revision: 'revision', opencodeURL: managed ? undefined : 'http://127.0.0.1:4096' },
     location: { directory: DIR, project: { id: 'project' } },
     session: {
       get: async ({ sessionID }: any) => { const result = structuredClone(w.infos[sessionID]); await w.reads[`info:${sessionID}`]?.(); if (!result) throw new Error('not found'); return result },
@@ -540,7 +540,7 @@ test('V2 background subagent completion is retained as a handed report', async t
     w.infos.sesChild = info('sesChild', { parentID: SID, outcome: 'succeeded' })
     w.messages.sesChild = [user('msgChildUser', 'inspect'), assistant('msgChildAnswer', 'child final')]
     w.messages[SID]!.push({
-      id: 'msgReport', type: 'synthetic', time: { created: 500 }, text: '<subagent sessionID="sesChild" state="completed" description="Inspect">\nHanded result\n</subagent>',
+      id: 'msgReport', type: 'synthetic', time: { created: 500 }, text: '<background-result kind="subagent" sessionID="sesChild" state="completed" description="Inspect">\nHanded result\n</background-result>',
       metadata: { source: 'subagent', childID: 'sesChild', state: 'completed' },
     })
   })

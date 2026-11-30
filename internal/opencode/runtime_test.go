@@ -25,7 +25,7 @@ func TestNativeHelper(t *testing.T) {
 		return
 	}
 	if slices.Contains(os.Args, "--version") {
-		fmt.Println("opencode v2.3.2")
+		fmt.Println("opencode v2.4.1")
 		os.Exit(0)
 	}
 	if !slices.Contains(os.Args, "serve") || !slices.Contains(os.Args, "127.0.0.1") || !slices.Contains(os.Args, "0") {

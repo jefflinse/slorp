@@ -1,4 +1,4 @@
-"""OpenCode 2.3.2 native contract gate, independent of the Slorp build."""
+"""OpenCode 2.4.1 native contract gate, independent of the Slorp build."""
 
 import importlib.util
 import argparse

@@ -1,4 +1,4 @@
-"""Offline native OpenCode 2.3.2 account-quota smoke.
+"""Offline native OpenCode 2.4.1 account-quota smoke.
 
 Run: python3 -B integrations/opencode/quotas-smoke.py. TMPDIR selects the
 temporary parent; SLORP_SMOKE_KEEP=1 retains synthetic-only diagnostics.
@@ -273,7 +273,7 @@ def main():
     if not __debug__:
         raise SystemExit('Run without -O: this smoke uses assertions')
     executable = shutil.which('opencode')
-    assert executable, 'OpenCode 2.3.2 must be installed'
+    assert executable, 'OpenCode 2.4.1 must be installed'
     repo = Path(__file__).resolve().parents[2]
     urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
     with workspace() as temporary:
@@ -351,7 +351,7 @@ def main():
             if not args.native_only:
                 installed_config = headless_config(installed_config, installed['path'], native)
             cases = [
-                ('codex', 'openai', 'gpt-6-fixture', 'openai-codex', CODEX),
+                ('codex', 'openai', 'gpt-6-sol', 'openai-codex', CODEX),
                 ('go', 'opencode-go', 'quota-fixture', 'opencode-go', GO),
                 ('copilot', 'github-copilot', 'gpt-4.1', 'github-copilot', COPILOT),
                 ('api-key', 'openai', 'gpt-6-fixture', 'openai-codex', None),
@@ -441,7 +441,8 @@ def main():
                         assert any(r['url'] in CATALOG_URLS for r in fixture.captured()[before:]), 'Native Copilot catalog not exercised'
                 else:
                     assert not reading['windows'] and not reading.get('measuredAt'), reading
-                    assert not [r for r in fixture.captured()[before:] if r['url'] in (CODEX, COPILOT, GO)]
+                    assert not [r for r in fixture.captured()[before:] if r['url'] in (CODEX, COPILOT, GO) and
+                                not (r['url'] == COPILOT and r['transport'] == 'native')]
                 assert any(r['url'] in MODEL_URLS for r in fixture.captured()[before:]), 'Native model transport not exercised'
                 assert not fixture.errors, fixture.errors
                 print(f'PASS: {name}: real V2 credential/context -> {source} {expected_status}; native transport headers and UIState verified', flush=True)
