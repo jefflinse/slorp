@@ -93,7 +93,7 @@ function ended($: EngineInterface, step: string) {
     for (const [key, block] of blocks) {
       if (!key.startsWith(step)) continue
       block.isEnded = true
-      if (block.isRefused || isUnheld || block.taken === block.text.length) blocks.delete(key)
+      if (block.isRefused || block.taken === block.text.length) blocks.delete(key)
     }
     wake($)
   } catch {
@@ -111,10 +111,12 @@ function wake($: EngineInterface) {
   const isWaiting = [...blocks.values()].some(block => !block.isRefused && block.text.length > block.taken)
   if (isSaying || isSayingOff || isUnheld || !isWaiting) return
   $.clock.after(SAY_MS, () => {
-    said = say($).then(() => {
-      isSaying = false
-      wake($)
-    })
+    said = say($)
+      .then(() => {
+        isSaying = false
+        wake($)
+      })
+      .catch(() => {})
   })
   isSaying = true
 }
@@ -123,18 +125,19 @@ function wake($: EngineInterface) {
  * Sends Slorp what each block has gained since it last took some, one request
  * at a time: all of a block Slorp holds none of, and otherwise what was added.
  * A block Slorp no longer holds is sent whole the next time, one grown too
- * long is sent no more, and when Slorp does not hold the session nothing is
- * sent until a poll has reached it.
+ * long is sent no more, and when Slorp does not hold the session or does not
+ * answer, nothing is sent until a poll has reached it.
  */
 async function say($: EngineInterface) {
   try {
     const sessionId = await $.session.id()
     for (const [key, block] of [...blocks]) {
       if (blocks.get(key) !== block) continue
-      const upTo = block.text.length
+      // A pair of code units cut in two would reach Slorp as another character.
+      const upTo = block.text.length - (!block.isEnded && /[\ud800-\udbff]$/.test(block.text) ? 1 : 0)
       if (upTo > block.taken && !block.isRefused) {
         const whole = block.writes === 0
-        const res = await send($, '/api/bridge/say', { agent: AGENT, sessionId, key, n: block.writes, text: whole ? block.text : block.text.slice(block.taken) })
+        const res = await send($, '/api/bridge/say', { agent: AGENT, sessionId, key, n: block.writes, text: block.text.slice(whole ? 0 : block.taken, upTo) })
         if (blocks.get(key) !== block) continue
         if (res.status === 404 || res.status === 405) {
           isSayingOff = true
@@ -160,11 +163,13 @@ async function say($: EngineInterface) {
   }
 }
 
-/** Slorp is not running or does not hold the session: what has ended is let go, and the rest is sent whole once a poll reaches Slorp. */
+/**
+ * Slorp is not running or does not hold the session: it may hold some of any
+ * block or none, so each is sent whole once a poll reaches Slorp.
+ */
 function unheld() {
   isUnheld = true
-  for (const [key, block] of blocks) {
-    if (block.isEnded) blocks.delete(key)
+  for (const block of blocks.values()) {
     block.taken = 0
     block.writes = 0
   }

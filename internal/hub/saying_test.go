@@ -171,21 +171,43 @@ func TestAWriteThatFollowsItsEntryLeavesNoBlock(t *testing.T) {
 	}
 }
 
-func TestWhatWasLastSaidDoesNotBeginABlock(t *testing.T) {
+func TestWhatWasSaidDoesNotBeginABlock(t *testing.T) {
 	h, _, _ := newHub(t)
 	h.SetRoster(agent, []Session{{ID: "s1", Agent: agent, Status: Working, LastPrompt: "Fix it", Said: []string{"Looking.", "It is fixed."}}})
 
-	must(t, h.Say(agent, "s1", "a", 0, " It is fixed.\n"))
-	if got := saying(t, h, "s1"); len(got) != 0 {
-		t.Fatalf("the whole of the last thing said began a block: %q", got)
+	for key, text := range map[string]string{"a": " It is fixed.\n", "b": "Looking."} {
+		must(t, h.Say(agent, "s1", key, 0, text))
+		if got := saying(t, h, "s1"); len(got) != 0 {
+			t.Fatalf("the whole of something said began a block: %q", got)
+		}
 	}
 	if err := h.Say(agent, "s1", "a", 1, " And tested."); !errors.Is(err, ErrNotHeld) {
 		t.Errorf("more of it: error = %v, want ErrNotHeld", err)
 	}
 	must(t, h.Say(agent, "s1", "a", 0, "It is fixed. And tested."))
-	must(t, h.Say(agent, "s1", "b", 0, "Looking."))
-	if got := saying(t, h, "s1"); !slices.Equal(got, []string{"a=It is fixed. And tested.", "b=Looking."}) {
-		t.Errorf("saying = %q, want what goes on from the last thing said and what an earlier thing said begins", got)
+	if got := saying(t, h, "s1"); !slices.Equal(got, []string{"a=It is fixed. And tested."}) {
+		t.Errorf("saying = %q, want what goes on from something said", got)
+	}
+}
+
+func TestWhatTheModelIsHandedOfASessionLeavesOutWhatItIsSaying(t *testing.T) {
+	h, k, _ := newHub(t)
+	effort(t, k, "A")
+	role(t, k, "A", "")
+	h.SetRoster(agent, []Session{{ID: "s1", Agent: agent, Status: Idle, Cwd: "/w", LastPrompt: "Fix it", LastReply: "Fixed."}})
+	must(t, h.Say(agent, "s1", "a", 0, "Something half said."))
+	quieten(h, "s1")
+	undescribed := h.Undescribed()
+	if len(undescribed) != 1 || undescribed[0].Session.Saying != nil {
+		t.Fatalf("to describe: %d sessions, saying %v", len(undescribed), undescribed)
+	}
+	describe(h, "s1", KindReview)
+	unrouted, unroled := h.Unrouted(), h.Unroled()
+	if len(unrouted) != 1 || unrouted[0].Session.Saying != nil {
+		t.Errorf("to file: %d sessions, the first saying %+v", len(unrouted), unrouted)
+	}
+	if len(unroled) != 1 || unroled[0].Session.Saying != nil {
+		t.Errorf("to give a role: %d sessions, the first saying %+v", len(unroled), unroled)
 	}
 }
 

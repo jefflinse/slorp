@@ -2084,7 +2084,7 @@ func (h *Hub) Unrouted() []Unrouted {
 		if _, _, ok := h.kb.Resolve(s.ID, s.Cwd); !ok {
 			know := h.kb.Knowledge()
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Unrouted{Session: c, Key: h.routeKey(s), Efforts: efforts, Hints: append(texts(know.Context), texts(know.Routing)...)})
 		}
 	}
@@ -2119,7 +2119,7 @@ func (h *Hub) Unroled() []Unroled {
 		}
 		if _, ok := h.kb.RoleOf(s.ID); !ok {
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Unroled{Session: c, Key: key, Roles: roles})
 		}
 	}
@@ -2190,7 +2190,7 @@ func (h *Hub) Undescribed() []Undescribed {
 			(s.Insight != nil && len(s.Insight.Lookups) > 0 && time.Since(s.insightAt) > lookupTTL)
 		if hasContent && outdated && time.Since(s.keySince) >= quiet && (s.Status != Working || s.Pending != nil) {
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Undescribed{Session: c, Key: s.key, Context: texts(h.kb.Knowledge().Context)})
 		}
 	}
@@ -2521,7 +2521,7 @@ var (
 // Say writes to the block key of what a session of agent is saying. With n
 // zero, text is the whole of the block, which begins or begins again;
 // otherwise text is added to a block that has taken n writes. A block that
-// would begin as the whole of the last thing said has been said, and is not
+// would begin as the whole of something said has been said, and is not
 // held. Say refuses a session it does not hold and an n that is not the
 // block's with ErrNotHeld, and a block grown past SayingLimit, which it
 // drops, with ErrTooLong.
@@ -2536,7 +2536,7 @@ func (h *Hub) Say(agent, id, key string, n int, text string) error {
 	if n != 0 && (i < 0 || s.Saying[i].writes != n) {
 		return ErrNotHeld
 	}
-	if i < 0 && len(s.Said) > 0 && s.Said[len(s.Said)-1] == Tail(text, ReplyLimit) {
+	if i < 0 && slices.Contains(s.Said, Tail(text, ReplyLimit)) {
 		return nil
 	}
 	b := Saying{Key: key, after: s.SaidEarlier + len(s.Said)}

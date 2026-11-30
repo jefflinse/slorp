@@ -87,7 +87,7 @@ Two invariants carry the design:
 func (h *Hub) Say(agent, id, key string, n int, text string) error
 ```
 
-- `n == 0` creates the block at the end, or replaces its text. Creating one changes the snapshot's shape, so it calls `changed()`. A block that would begin as the whole of the last entry of `Said` is not created, and the write is taken: a writer that sends a block whole again, after the hub let it go, may do so once the text is already said, and such a block would never be retired.
+- `n == 0` creates the block at the end, or replaces its text. Creating one changes the snapshot's shape, so it calls `changed()`. A block that would begin as the whole of an entry of `Said` is not created, and the write is taken: a writer that sends a block whole again, after the hub let it go, may do so once the text is already said, and such a block would never be retired.
 - `n == writes` appends. This is the common case and does not call `changed()`: it stamps `Rev` and signals those subscribed to saying.
 - anything else is `ErrNotHeld`. The writer answers by sending the whole text again with `n` zero. This one rule mends every loss: a request that never arrived, a Slorp restart, a block the hub dropped, a session not yet in the roster.
 - past `SayingLimit` is `ErrTooLong`: the hub drops the block, so that message shows when it is complete, and the writer stops sending it.
@@ -209,7 +209,8 @@ on('turn.step', async function* ($, e, next) {
 - A block's chunks, joined, are byte for byte the text of one transcript entry, which Claude Code writes when the block ends **[probed, 22 blocks of 22]**. The transcript puts that text in `Said` within a poll, and the hub's rule (§4.3) retires the block then. The plugin sends no end of a block; until the entry lands the block shows the complete text, which looks the same.
 - The server's `turn.start` and `turn.complete` handlers clear `Saying`. `turn.complete` already puts the final answer into `Said`, in the same `Apply`. It fires for an interrupted turn too, 7 to 15 ms after the interrupt, with the text written so far as its answer **[probed]**.
 - At `turn.start` and `turn.complete` the plugin lets go of every block it holds, and reports the event only once the write it has with Slorp has been answered. A write that reached Slorp after the event would begin a block again that nothing retires until the next turn.
-- When Slorp does not hold the session, fails or is not running, the plugin lets go of the blocks that have ended and sends nothing until a poll has reached Slorp; what is still being written then goes whole. A block that ended meanwhile shows when the transcript has it, as today.
+- When Slorp does not hold the session, fails or is not running, the plugin sends nothing until a poll has reached Slorp, and then sends each block it holds whole: Slorp may hold some of a block or none. One whose text the transcript has put in `Said` by then is not begun again (§4.2).
+- A write never ends on half of a character that arrived in two chunks.
 - A prompt typed while a turn runs either joins the turn, with no `turn.start` and no user entry in the transcript, so `Said` goes on growing; or waits for the turn to end and begins a new one in the ordinary way **[probed]**. Neither needs anything of §4.3 beyond what the other cases do.
 
 This is the one place the plan changes what the plugin *is*: it has only observed until now, and with this hook every model response of every session passes through it. §2 gives the contract that bounds the risk, and D1 asks for the decision.

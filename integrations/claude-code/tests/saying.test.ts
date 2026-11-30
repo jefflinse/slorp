@@ -201,6 +201,23 @@ describe('a response as it is written', () => {
     expect(says).toHaveLength(4)
   })
 
+  test('does not send half of a character that arrived in two pieces', async ($, on) => {
+    const clock = mock.clock(on)
+    mock.env(on, {})
+    const { says } = slorp(on)
+    const model = response(on)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    const stream = $.turn.step(step())
+    await model.write(stream, text(0, 'Done \ud83c', 1))
+    await clock.advance(100)
+    await model.write(stream, text(0, '\udf89 and', 2))
+    await clock.advance(100)
+    await model.write(stream, text(0, ' out \ud83c', 3))
+    await model.end(stream, result(0, 'Done \ud83c\udf89 and out \ud83c'))
+    await clock.advance(100)
+    expect(says.map(s => [s.n, s.text])).toEqual([[0, 'Done '], [1, '\ud83c\udf89 and'], [2, ' out \ud83c']])
+  })
+
   test('sends no more of a block Slorp finds too long, and goes on with the next', async ($, on) => {
     const clock = mock.clock(on)
     mock.env(on, {})
@@ -242,7 +259,7 @@ describe('a response as it is written', () => {
     ['does not hold the session', () => 409],
     ['fails', () => 503],
     ['is not running', () => { throw new Error('connection refused') }],
-  ] as [string, () => number][]) test(`waits for a poll to reach a Slorp that ${why}, then sends what is still being written whole`, async ($, on) => {
+  ] as [string, () => number][]) test(`waits for a poll to reach a Slorp that ${why}, then sends each block it holds whole`, async ($, on) => {
     const clock = mock.clock(on)
     mock.env(on, {})
     let isUp = false
@@ -264,7 +281,10 @@ describe('a response as it is written', () => {
     await model.write(second, text(0, 'being written', 4))
     await clock.advance(1000)
     expect(paths).toContain('/api/bridge/poll')
-    expect(says.slice(1)).toEqual([{ agent: 'claude', sessionId: 'ses_1', key: 't1:1:0', n: 0, text: 'Still being written' }])
+    expect(says.slice(1)).toEqual([
+      { agent: 'claude', sessionId: 'ses_1', key: 't1:0:0', n: 0, text: 'Ended meanwhile.' },
+      { agent: 'claude', sessionId: 'ses_1', key: 't1:1:0', n: 0, text: 'Still being written' },
+    ])
   })
 
   for (const event of ['turn.complete', 'turn.start'] as const) test(`lets go of what was not sent at ${event}, which Slorp hears of after the write under way`, async ($, on) => {

@@ -36,7 +36,11 @@ func Kept(said []string) (kept []string, dropped int) {
 
 // Tail returns the last n runes of s, marked when it was cut.
 func Tail(s string, n int) string {
-	r := []rune(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if len(s) <= n && utf8.ValidString(s) {
+		return s
+	}
+	r := []rune(s)
 	if len(r) <= n {
 		return string(r)
 	}
