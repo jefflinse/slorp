@@ -152,7 +152,7 @@ test('V2 definition, idle presence discovery and retained snapshot contract', as
   await o.open()
   await o.tick()
   const poll = o.to('/api/bridge/poll').at(-1)
-  assert.equal(poll.pluginVersion, '0.7.0')
+  assert.equal(poll.pluginVersion, '0.8.0')
   assert.equal(poll.pluginRevision, 'revision')
   assert.equal(poll.pluginTui, true)
   assert.equal(poll.branch, 'main')
@@ -588,4 +588,318 @@ test('everything said in answer to a prompt is passed on as it is said, and begi
   await o.say('another', 'msgNext')
   await o.tick()
   assert.deepEqual(o.snapshot().said, [])
+})
+
+const HISTORY = `/api/session/${SID}/message`
+const texts = (id: string, parts: string[], at: number) => assistant(id, '', at, { content: parts.map(text => ({ type: 'text', text })) })
+/** Tells of a text part of a message as OpenCode does: its start, a piece of it, or its end. */
+const part = (o: Awaited<ReturnType<typeof world>>, kind: 'started' | 'delta' | 'ended', message: string, ordinal: number, text?: string) =>
+  o.emit(`session.text.${kind}`, { sessionID: SID, assistantMessageID: message, ordinal, ...(kind === 'delta' ? { delta: text } : kind === 'ended' ? { text } : {}) })
+const writes = (o: Awaited<ReturnType<typeof world>>) => o.to('/api/bridge/say').map(w => [w.sessionId, w.key, w.n, w.text])
+/** Every snapshot sent so far, as what it says has been said and the keys it lists as still being said. */
+const shots = (o: Awaited<ReturnType<typeof world>>): [string[], string[]][] => o.w.posts.filter(p => p.body?.snapshot).map(p => [p.body.snapshot.said, p.body.snapshot.saying])
+/** Whether each snapshot from the one numbered `from` holds text in what was said or lists key as being said, and never both. */
+const once = (o: Awaited<ReturnType<typeof world>>, from: number, key: string, text: string) =>
+  shots(o).length > from && shots(o).slice(from).every(([said, saying]) => said.some(entry => entry.includes(text)) !== saying.includes(key))
+
+test('a message goes to Slorp as it is written, and its block is listed until the transcript gives its text', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  const began = shots(o).length
+  await part(o, 'started', 'msgA', 0)
+  o.w.messages[SID]!.push(texts('msgA', [''], Date.now() + 1))
+  await part(o, 'delta', 'msgA', 0, 'Hello ')
+  assert.deepEqual(writes(o), [])
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'Hello ']])
+  await part(o, 'delta', 'msgA', 0, 'wor')
+  await part(o, 'delta', 'msgA', 0, 'ld')
+  await o.tick(100)
+  assert.deepEqual(writes(o).at(-1), [SID, 'msgA:0', 1, 'world'])
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1), [[], ['msgA:0']])
+
+  let release = () => {}
+  o.w.reads[HISTORY] = () => new Promise<void>(resolve => { release = resolve })
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' })
+  delete o.w.reads[HISTORY]
+  o.w.messages[SID]!.splice(-1, 1, texts('msgA', ['Hello world!'], Date.now() + 1))
+  await part(o, 'ended', 'msgA', 0, 'Hello world!')
+  await o.tick(100)
+  assert.deepEqual(writes(o).at(-1), [SID, 'msgA:0', 2, '!'])
+  const before = shots(o).length
+  release()
+  await settle()
+  assert.deepEqual(shots(o).slice(before), [[[], ['msgA:0']], [['Hello world!'], []]])
+  assert.ok(once(o, began, 'msgA:0', 'Hello world!'))
+  await part(o, 'delta', 'msgA', 0, ' late')
+  await o.tick()
+  assert.equal(writes(o).length, 3)
+  assert.deepEqual(shots(o).at(-1), [['Hello world!'], []])
+})
+
+test('a message of two text parts is never said twice nor left out, whichever of its end and the transcript comes first', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('two parts')
+  const at = Date.now() + 1, began = shots(o).length
+  await part(o, 'started', 'msgB', 0)
+  await part(o, 'delta', 'msgB', 0, ' first ')
+  await o.tick(100)
+  o.w.messages[SID]!.push(texts('msgB', [' first '], at))
+  await part(o, 'ended', 'msgB', 0, ' first ')
+  assert.deepEqual(shots(o).at(-1), [['first'], []])
+  const next = shots(o).length
+  await part(o, 'started', 'msgB', 1)
+  o.w.messages[SID]!.splice(-1, 1, texts('msgB', [' first ', ''], at))
+  await part(o, 'delta', 'msgB', 1, 'sec')
+  await o.tick(100)
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' })
+  assert.deepEqual(shots(o).at(-1), [['first'], ['msgB:1']])
+  o.w.messages[SID]!.splice(-1, 1, texts('msgB', [' first ', 'second'], at))
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' })
+  assert.deepEqual(shots(o).at(-1), [['first\n\nsecond'], []])
+  await part(o, 'delta', 'msgB', 1, 'ond')
+  await part(o, 'ended', 'msgB', 1, 'second')
+  await part(o, 'started', 'msgB', 1)
+  await part(o, 'delta', 'msgB', 1, 'second')
+  await o.tick(100)
+  await o.tick()
+  assert.deepEqual(writes(o), [[SID, 'msgB:0', 0, ' first '], [SID, 'msgB:1', 0, 'sec']])
+  assert.deepEqual(shots(o).at(-1), [['first\n\nsecond'], []])
+  assert.ok(once(o, began, 'msgB:0', 'first') && once(o, next, 'msgB:1', 'second'))
+})
+
+test('what is written after a tool call is a message of its own', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('use a tool')
+  const began = shots(o).length
+  await part(o, 'started', 'msgC', 0)
+  await part(o, 'delta', 'msgC', 0, 'Let me look.')
+  await o.tick(100)
+  o.w.messages[SID]!.push(assistant('msgC', '', Date.now() + 1, { content: [{ type: 'text', text: 'Let me look.' },
+    { type: 'tool', id: 'call1', name: 'glob', time: { created: 1, completed: 2 }, state: { status: 'completed', input: {}, content: [] } }] }))
+  await part(o, 'ended', 'msgC', 0, 'Let me look.')
+  const next = shots(o).length
+  await part(o, 'started', 'msgD', 0)
+  await part(o, 'delta', 'msgD', 0, 'Found it.')
+  await o.tick(100)
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1), [['Let me look.'], ['msgD:0']])
+  o.w.messages[SID]!.push(texts('msgD', ['Found it.'], Date.now() + 2))
+  await part(o, 'ended', 'msgD', 0, 'Found it.')
+  assert.deepEqual(shots(o).at(-1), [['Let me look.', 'Found it.'], []])
+  assert.deepEqual(writes(o), [[SID, 'msgC:0', 0, 'Let me look.'], [SID, 'msgD:0', 0, 'Found it.']])
+  assert.ok(once(o, began, 'msgC:0', 'Let me look.') && once(o, next, 'msgD:0', 'Found it.'))
+})
+
+test('one write is with Slorp at a time, the next carries all that gathered, and a snapshot keeps its place among them', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  let release = () => {}
+  o.w.replies['/api/bridge/say'] = () => new Promise<void>(resolve => { release = resolve })
+  await part(o, 'started', 'msgA', 0)
+  await part(o, 'delta', 'msgA', 0, 'one ')
+  await o.tick(100)
+  const sent = o.w.posts.length
+  for (const piece of ['two ', 'three ', 'four ']) {
+    await part(o, 'delta', 'msgA', 0, piece)
+    await o.tick(100)
+  }
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' })
+  assert.equal(o.w.posts.length, sent)
+  delete o.w.replies['/api/bridge/say']
+  release()
+  await settle()
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'one '], [SID, 'msgA:0', 1, 'two three four ']])
+  assert.deepEqual(o.w.posts.slice(sent - 1).map(p => p.body.type ?? p.path), ['/api/bridge/say', 'snapshot', '/api/bridge/say'])
+})
+
+test('a block Slorp no longer holds is sent whole the next time, and half of a character waits for the rest', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  let refused = false
+  o.w.replies['/api/bridge/say'] = body => body.n === 1 && !refused ? (refused = true, new Response(null, { status: 409 })) : undefined
+  await part(o, 'started', 'msgA', 0)
+  await part(o, 'delta', 'msgA', 0, 'a\ud83d')
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 0, '\ude00b')
+  await o.tick(100)
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 0, 'c')
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'a'], [SID, 'msgA:0', 1, '😀b'], [SID, 'msgA:0', 0, 'a😀b'], [SID, 'msgA:0', 1, 'c']])
+})
+
+test('when Slorp does not hold the session or does not answer, every block waits for a poll and is then sent whole', async t => {
+  const refusals = { 'not held': () => new Response(null, { status: 409 }), failing: () => new Response(null, { status: 503 }), unreachable: () => { throw new Error('unreachable') } }
+  for (const [name, refusal] of Object.entries(refusals)) {
+    await t.test(name, async t => {
+      const o = await world(t)
+      await o.open()
+      await o.say('write')
+      await part(o, 'started', 'msgA', 0)
+      await part(o, 'delta', 'msgA', 0, 'one ')
+      await o.tick(100)
+      await part(o, 'started', 'msgA', 1)
+      await part(o, 'delta', 'msgA', 1, 'other')
+      await o.tick(100)
+      o.w.replies['/api/bridge/say'] = body => body.n === 0 || name !== 'not held' ? refusal() : new Response(null, { status: 409 })
+      for (let i = 0; i < 5; i++) {
+        await part(o, 'delta', 'msgA', 0, 'more ')
+        await o.tick(100)
+      }
+      const refused = name === 'not held' ? [[SID, 'msgA:0', 1, 'more '], [SID, 'msgA:0', 0, 'one more more ']] : [[SID, 'msgA:0', 1, 'more ']]
+      assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'one '], [SID, 'msgA:1', 0, 'other'], ...refused])
+      delete o.w.replies['/api/bridge/say']
+      await o.tick(2000 - 100 * 7)
+      await o.tick(100)
+      assert.deepEqual(writes(o).slice(2 + refused.length), [[SID, 'msgA:0', 0, 'one more more more more more '], [SID, 'msgA:1', 0, 'other']])
+      assert.deepEqual(shots(o).at(-1)![1], ['msgA:0', 'msgA:1'])
+    })
+  }
+})
+
+test('no more is sent of a block Slorp finds too long, while the next goes on', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  o.w.replies['/api/bridge/say'] = body => body.key === 'msgA:0' && body.n === 1 ? new Response(null, { status: 413 })
+    : body.key === 'msgA:3' ? new Response(null, { status: 400 }) : undefined
+  await part(o, 'started', 'msgA', 0)
+  await part(o, 'delta', 'msgA', 0, 'long ')
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 0, 'longer ')
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 0, 'longest ')
+  await part(o, 'started', 'msgA', 1)
+  await part(o, 'delta', 'msgA', 1, 'next')
+  await o.tick(100)
+  await part(o, 'ended', 'msgA', 0, 'long longer longest ')
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'long '], [SID, 'msgA:0', 1, 'longer '], [SID, 'msgA:1', 0, 'next']])
+  await part(o, 'started', 'msgA', 2)
+  await part(o, 'delta', 'msgA', 2, 'x'.repeat((256 << 10) + 1))
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 2, 'y')
+  await o.tick(100)
+  assert.equal(writes(o).length, 3)
+  await part(o, 'started', 'msgA', 3)
+  await part(o, 'delta', 'msgA', 3, 'faulty')
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 3, ' as Slorp sees it')
+  await o.tick(100)
+  assert.deepEqual(writes(o).slice(3), [[SID, 'msgA:3', 0, 'faulty']])
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1)![1], ['msgA:1'])
+})
+
+test('a Slorp without the route is sent nothing more of what is written', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  o.w.replies['/api/bridge/say'] = () => new Response(null, { status: 404 })
+  await part(o, 'started', 'msgA', 0)
+  await part(o, 'delta', 'msgA', 0, 'one ')
+  await o.tick(100)
+  await part(o, 'delta', 'msgA', 0, 'two ')
+  await part(o, 'started', 'msgE', 0)
+  await part(o, 'delta', 'msgE', 0, 'another message')
+  await o.tick(100)
+  await o.tick()
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'one ']])
+  assert.deepEqual(shots(o).at(-1)![1], [])
+})
+
+test('the end of a part gives its text whole, and what Slorp took of another text is replaced', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  let release = () => {}
+  o.w.reads[HISTORY] = () => new Promise<void>(resolve => { release = resolve })
+  await part(o, 'started', 'msgA', 0)
+  await part(o, 'delta', 'msgA', 0, 'Helo')
+  await o.tick(100)
+  await part(o, 'ended', 'msgA', 0, 'Hello there')
+  await o.tick(100)
+  await part(o, 'started', 'msgA', 1)
+  await part(o, 'delta', 'msgA', 1, 'So')
+  await o.tick(100)
+  await part(o, 'ended', 'msgA', 1, 'So far')
+  await o.tick(100)
+  assert.deepEqual(writes(o), [[SID, 'msgA:0', 0, 'Helo'], [SID, 'msgA:0', 0, 'Hello there'], [SID, 'msgA:1', 0, 'So'], [SID, 'msgA:1', 1, ' far']])
+  release()
+})
+
+test('pieces of a part are taken ahead of everything else and bring no read of the transcript', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  const reads = () => o.w.requests.filter(r => r.path.startsWith(HISTORY + '?')).length
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' }, { id: 'evtKept' })
+  const before = reads()
+  await part(o, 'started', 'msgA', 0)
+  for (let i = 0; i < 4200; i++) await part(o, 'delta', 'msgA', 0, 'x')
+  await o.emit('session.tool.progress', { sessionID: SID, id: 'tool' }, { id: 'evtKept' })
+  assert.equal(reads(), before)
+  await o.tick(100)
+  assert.equal(writes(o).at(-1)![3].length, 4200)
+})
+
+test('a turn that ends, and a prompt that begins another, leave nothing being said', async t => {
+  const o = await world(t)
+  await o.open()
+  await o.say('write')
+  await part(o, 'started', 'msgA', 0)
+  o.w.messages[SID]!.push(texts('msgA', [''], Date.now() + 1))
+  await part(o, 'delta', 'msgA', 0, 'cut sh')
+  await o.tick(100)
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1)![1], ['msgA:0'])
+  await o.emit('session.execution.interrupted', { sessionID: SID })
+  assert.deepEqual(shots(o).at(-1), [[], []])
+  await part(o, 'started', 'msgF', 0)
+  await part(o, 'delta', 'msgF', 0, 'held ')
+  o.w.reads[HISTORY] = () => Promise.reject(new Error('unreachable'))
+  await part(o, 'ended', 'msgF', 0, 'held by a failed read')
+  await o.tick(100)
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1)![1], ['msgF:0'])
+  delete o.w.reads[HISTORY]
+  await o.say('next', 'msgNext')
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1), [[], []])
+  await part(o, 'started', 'msgG', 0)
+  await part(o, 'delta', 'msgG', 0, 'never in the transcript')
+  await part(o, 'ended', 'msgG', 0, 'never in the transcript')
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1), [[], ['msgG:0']])
+  await o.say('again', 'msgAgain')
+  await o.tick()
+  assert.deepEqual(shots(o).at(-1), [[], []])
+})
+
+test('nothing is sent of what a subagent writes, nor of a session Slorp is not shown', async t => {
+  const o = await world(t, undefined, w => {
+    w.infos.sesChild = info('sesChild', { parentID: SID })
+    w.messages.sesChild = [user('msgChildUser', 'inspect')]
+  })
+  await o.open()
+  await o.say('delegate')
+  await o.emit('session.created', { sessionID: 'sesIdle', projectID: 'project', location: { directory: DIR } })
+  for (const [sessionID, extra] of [['sesChild', {}], ['sesIdle', {}], ['sesOther', { location: { directory: '/other' } }]] as const) {
+    await o.emit('session.text.started', { sessionID, assistantMessageID: 'msgS', ordinal: 0 }, extra)
+    await o.emit('session.text.delta', { sessionID, assistantMessageID: 'msgS', ordinal: 0, delta: 'not for the page' }, extra)
+    await o.tick(100)
+  }
+  await o.tick()
+  await o.tick(100)
+  assert.deepEqual(writes(o), [])
+  assert.ok(shots(o).every(([, saying]) => saying.length === 0))
 })

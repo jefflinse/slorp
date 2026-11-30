@@ -4,6 +4,7 @@ An OpenCode 2.x plugin that connects sessions to the local [Slorp](../../) servi
 
 - Reports each active top-level session's turns, title, directory, branch, model and reasoning variant, token usage, estimated cost, and context use. Existing message usage is read when the session is first observed; repeated message updates do not count twice. Context capacity becomes available when OpenCode makes a model request.
 - Shows retries and failures, and marks compactions in the timeline.
+- Shows the text of a top-level session's message as it is written, from plugin **0.8.0** with a Slorp that takes it. A message Slorp could not be sent as it was written shows when it is complete, as before.
 - Shows nested subagents with their task, live status, current tool or wait, timing, model, reasoning variant, tools, token usage and cost. Task prompts and returned reports remain available after the session closes or Slorp restarts.
 - Fills in earlier history on request: the latest forty exchanges and compaction markers from the local OpenCode record, with summaries written by Slorp's local model. Replies are paired with their original prompts; internal summaries, reasoning, tool output, automatic replay turns, and reverted content are excluded.
 - Delivers replies written in Slorp as your own prompts, preserving the selected agent, provider, model and reasoning variant.
