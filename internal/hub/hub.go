@@ -89,6 +89,9 @@ type Session struct {
 	// those, which are not kept.
 	Said        []string `json:"said,omitempty"`
 	SaidEarlier int      `json:"saidEarlier,omitempty"`
+	// Saying is what its agent is saying that Said does not hold yet, the
+	// first begun first. It is never stored.
+	Saying []Saying `json:"saying,omitempty"`
 	// PromptAt is when the user said LastPrompt, zero when its agent did not say.
 	PromptAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
@@ -872,6 +875,9 @@ type Hub struct {
 	origins map[string]string
 	// retained holds durable child records by root and child ID.
 	retained map[string]map[string]subagentRecord
+	// listeners hear of each write to a session's Saying, and rev counts them.
+	listeners map[chan struct{}]struct{}
+	rev       uint64
 }
 
 // unreadReport is which agent last reported a session whose kept record
@@ -890,7 +896,7 @@ type note struct {
 // each continues, the replies or the retained subagents kept cannot all be
 // read, it returns an error, having changed nothing, and no hub.
 func Open(k *kb.Store, c Cache) (*Hub, error) {
-	h := &Hub{sessions: map[string]*Session{}, subs: map[chan struct{}]struct{}{}, kb: k, notes: map[string]note{},
+	h := &Hub{sessions: map[string]*Session{}, subs: map[chan struct{}]struct{}{}, listeners: map[chan struct{}]struct{}{}, kb: k, notes: map[string]note{},
 		cache: c, settings: Settings{AnswerPermissions: true}, waiters: map[string]chan Decision{}, feeds: map[string]*feed{}, wrapups: map[string]Wrapup{},
 		archive: map[string]sessionDoc{}, unsettled: map[string]sessionDoc{}, unread: map[string]unreadReport{}, started: time.Now(), origins: map[string]string{}, plugins: map[string]Plugin{},
 		discussed: map[string]*pullDoc{}, discussFailed: map[string]time.Time{}}
@@ -1160,7 +1166,7 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 			s.key, s.keySince, s.insightKey, s.Insight = old.key, old.keySince, old.insightKey, old.Insight
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
 			s.roleGuess, s.roleKey = old.roleGuess, old.roleKey
-			s.given, s.pinned, s.took, s.Timeline = old.given, old.pinned, old.took, old.Timeline
+			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
 			s.persisted, s.indexed = old.persisted, old.indexed
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
 			// The roster stops saying "waiting" once the terminal's dialog is
@@ -1863,7 +1869,7 @@ func newID() string {
 func (h *Hub) Sessions() []Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.snapshot()
+	return h.voiced(h.snapshot())
 }
 
 // State is everything the web UI draws.
@@ -1901,7 +1907,7 @@ type State struct {
 func (h *Hub) State() State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sessions := h.snapshot()
+	sessions := h.voiced(h.snapshot())
 	feeds := map[string]FeedStatus{}
 	for id, f := range h.feeds {
 		feeds[id] = f.FeedStatus
@@ -2448,12 +2454,18 @@ func items(sessions []Session) []Item {
 	return out
 }
 
+// snapshot returns the sessions ordered by how much each needs the user, with
+// what each is saying by its keys alone.
 func (h *Hub) snapshot() []Session {
 	rank := map[Status]int{Waiting: 0, Failed: 1, Working: 2, Idle: 3, Done: 4}
 	out := make([]Session, 0, len(h.sessions))
 	pulls := h.pulls()
 	for _, s := range h.sessions {
 		c := *s
+		c.Saying = nil
+		for _, b := range s.Saying {
+			c.Saying = append(c.Saying, Saying{Key: b.Key})
+		}
 		c.CanStop = s.CanStop || s.Agent == "claude" && s.Job != ""
 		c.CanReply = time.Since(s.bridgeSeen) < bridgeTTL
 		c.Subagents = h.sessionSubagents(s, c.CanReply)
@@ -2486,6 +2498,114 @@ func (h *Hub) snapshot() []Session {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// voiced gives each session of a snapshot the text of what it is saying, cut
+// as Tail cuts a reply.
+func (h *Hub) voiced(snap []Session) []Session {
+	for i := range snap {
+		for j, b := range h.sessions[snap[i].ID].Saying {
+			snap[i].Saying[j] = Saying{Key: b.Key, Rev: b.Rev, Text: Tail(b.Text, ReplyLimit)}
+		}
+	}
+	return snap
+}
+
+// ErrNotHeld is Say's error for a write the hub has no place for, and
+// ErrTooLong its error for one that would grow a block past SayingLimit.
+var (
+	ErrNotHeld = errors.New("not held")
+	ErrTooLong = errors.New("too long")
+)
+
+// Say writes to the block key of what a session of agent is saying. With n
+// zero, text is the whole of the block, which begins or begins again;
+// otherwise text is added to a block that has taken n writes. It refuses a
+// session it does not hold and an n that is not the block's with ErrNotHeld,
+// and a block grown past SayingLimit, which it drops, with ErrTooLong.
+func (h *Hub) Say(agent, id, key string, n int, text string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[id]
+	if s == nil || s.Agent != agent {
+		return ErrNotHeld
+	}
+	i := slices.IndexFunc(s.Saying, func(b Saying) bool { return b.Key == key })
+	if n != 0 && (i < 0 || s.Saying[i].writes != n) {
+		return ErrNotHeld
+	}
+	b := Saying{Key: key, after: s.SaidEarlier + len(s.Said)}
+	if i >= 0 {
+		b = s.Saying[i]
+	}
+	if n == 0 {
+		b.Text, b.writes = "", 0
+	}
+	if len(b.Text)+len(text) > SayingLimit {
+		if i >= 0 {
+			s.Saying = slices.Delete(s.Saying, i, i+1)
+			h.changed()
+		}
+		return ErrTooLong
+	}
+	h.rev++
+	b.Text, b.writes, b.Rev = b.Text+text, b.writes+1, h.rev
+	held := len(s.Saying)
+	if i >= 0 {
+		s.Saying[i] = b
+	} else {
+		s.Saying = append(s.Saying, b)
+		s.Saying = s.Saying[max(0, len(s.Saying)-SayingBlocks):]
+	}
+	if s.Saying = unsaid(s.Saying, s.Said, s.SaidEarlier); i < 0 || len(s.Saying) != held {
+		h.changed()
+		return nil
+	}
+	for ch := range h.listeners {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// Spoken is a block of what a session is saying, as it leaves the hub.
+type Spoken struct {
+	ID string `json:"id"`
+	Saying
+}
+
+// Spoken returns the blocks written to since the write that stamped rev, in
+// the order of their latest writes and each cut as Tail cuts a reply.
+func (h *Hub) Spoken(rev uint64) []Spoken {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []Spoken
+	for _, s := range h.sessions {
+		for _, b := range s.Saying {
+			if b.Rev > rev {
+				out = append(out, Spoken{ID: s.ID, Saying: Saying{Key: b.Key, Rev: b.Rev, Text: Tail(b.Text, ReplyLimit)}})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Spoken) int { return cmp.Compare(a.Rev, b.Rev) })
+	return out
+}
+
+// Listen returns a channel that receives a tick whenever a block of what a
+// session is saying grows, the Rev of the latest write so far, and a function
+// that ends the subscription.
+func (h *Hub) Listen() (ticks <-chan struct{}, rev uint64, cancel func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listeners[ch] = struct{}{}
+	return ch, h.rev, func() {
+		h.mu.Lock()
+		delete(h.listeners, ch)
+		h.mu.Unlock()
+	}
 }
 
 // ErrNoSuchSession is Enqueue's error for a session the hub does not know.
@@ -2613,6 +2733,9 @@ func (h *Hub) changed() {
 			s.key, s.keySince = k, now
 		}
 		h.track(s, now)
+		if len(s.Saying) > 0 {
+			s.Saying = unsaid(s.Saying, s.Said, s.SaidEarlier)
+		}
 		if s.run != "" || s.indexed != childKey(childIndex(s.Subagents)) {
 			h.remember(s)
 		}

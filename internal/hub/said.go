@@ -42,3 +42,54 @@ func Tail(s string, n int) string {
 	}
 	return "…" + string(r[len(r)-n:])
 }
+
+const (
+	// SayingLimit is how much of one thing an agent is saying is held, in bytes.
+	SayingLimit = 256 << 10
+	// SayingBlocks is how many things a session's agent can be saying at once.
+	SayingBlocks = 16
+)
+
+// Saying is something a session's agent is saying, or has said, in answer to
+// LastPrompt that Said does not hold yet. Key is its feeder's name for it, and
+// Rev rises with every write to any session's Saying.
+type Saying struct {
+	Key  string `json:"key"`
+	Rev  uint64 `json:"rev"`
+	Text string `json:"text"`
+	// writes is how many writes the block has taken, and after how many
+	// things had been said when it began: SaidEarlier + len(Said) then.
+	writes, after int
+}
+
+// unsaid returns those of saying that said, the latest things said after
+// earlier others, does not hold yet. A block is said once an entry is its
+// text as Tail cuts it, at or after the place said had reached when the block
+// began and after the entry an earlier block was said by; it leaves, with
+// every block before it, and those left begin no sooner than its entry. A
+// block that began at a place said no longer reaches leaves too.
+func unsaid(saying []Saying, said []string, earlier int) []Saying {
+	var out []Saying
+	from := 0
+	for _, b := range saying {
+		if b.after > earlier+len(said) {
+			continue
+		}
+		b.after = max(b.after, from)
+		at := -1
+		if text := Tail(b.Text, ReplyLimit); text != "" {
+			for i := max(b.after-earlier, 0); i < len(said); i++ {
+				if said[i] == text {
+					at = earlier + i
+					break
+				}
+			}
+		}
+		if at < 0 {
+			out = append(out, b)
+			continue
+		}
+		out, from = nil, at+1
+	}
+	return out
+}

@@ -14,11 +14,15 @@ async function world(t) {
   const record = [], asks = []
   let onRead = () => {}
   const reading = new Promise(resolve => { onRead = resolve })
+  /* The page's stream of events, and what the next read of the sessions waits for before it answers. */
+  let events = null, gate = null
   const server = createServer(async (req, res) => {
     if (req.url === '/api/events') {
-      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n')
+      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n'); events = res
     } else if (req.url === '/api/sessions') {
-      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(data))
+      const body = JSON.stringify(data)
+      if (gate) { const open = gate; gate = null; await open }
+      res.setHeader('content-type', 'application/json'); res.end(body)
     } else if (req.url === '/api/sessions/ses_history/backfill' && req.method === 'POST') {
       calls++
       await new Promise(resolve => { release = resolve; onRead() })
@@ -50,7 +54,11 @@ async function world(t) {
   await page.goto(`http://127.0.0.1:${server.address().port}/#sessions`)
   const button = () => page.getByRole('button', { name: 'Fill In Earlier History', exact: true })
   await button().first().waitFor()
-  return { page, session, data, button, reading, record, asks, calls: () => calls, release: () => release(), fail: why => { failure = why } }
+  /* say sends the page a say event. hold has the next read of the sessions answer with them as they were when
+     it was asked for, once the function hold returns is called. */
+  const say = block => events.write(`event: say\ndata: ${JSON.stringify(block)}\n\n`)
+  const hold = () => { let open; gate = new Promise(resolve => { open = resolve }); return open }
+  return { page, session, data, button, reading, record, asks, say, hold, calls: () => calls, release: () => release(), fail: why => { failure = why } }
 }
 
 test('history controls follow declared capability for either harness', async t => {
@@ -219,4 +227,73 @@ test('a session at work shows what was just said to it, each thing it has said s
   await show({ said: undefined })
   await page.waitForFunction(() => document.querySelectorAll('.tabbody .out').length === 1)
   assert.deepEqual(await outs.allInnerTexts(), ['The test is in.'])
+})
+
+test('what a session is saying grows in its own block as it is written, and nothing else of the page is drawn again for it', async t => {
+  const o = await world(t), page = o.page, id = o.session.id
+  const body = page.locator('.tabbody'), working = body.locator('.atwork')
+  const show = async more => { Object.assign(o.session, more); await page.evaluate(() => refresh(true)) }
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('.tabbody .out')].filter(el => !el.hidden).map(el => el.innerText))
+  const block = key => body.locator(`[data-saying="${id}:${key}"]`)
+  const says = (key, text) => page.waitForFunction(([at, text]) => document.querySelector(`[data-saying="${at}"]`)?.innerText === text, [`${id}:${key}`, text])
+  const seg = name => page.locator('.tabs .tools').getByRole('button', { name, exact: true })
+
+  await show({ status: 'working', lastPrompt: 'Fix the cache', said: ['Reading the cache code.'],
+    saying: [{ key: 'm1', rev: 5, text: 'The cache' }, { key: 'm2', rev: 4, text: '' }] })
+  await block('m1').waitFor()
+  assert.deepEqual(await shown(), ['Reading the cache code.', 'The cache'])
+  assert.ok(await page.evaluate(() => document.querySelector('.atwork').compareDocumentPosition(document.querySelector('[data-saying]')) & Node.DOCUMENT_POSITION_PRECEDING))
+
+  /* From here every drawing of the whole page is counted. */
+  await page.evaluate(() => { window.drawn = 0; const draw = render; render = () => { window.drawn++; draw() } })
+  const drawn = () => page.evaluate(() => window.drawn)
+
+  o.say({ id, key: 'm1', rev: 6, text: 'The cache is **fixed**.' })
+  await says('m1', 'The cache is fixed.')
+  assert.equal(await block('m1').locator('b').innerText(), 'fixed')
+  assert.deepEqual(await shown(), ['Reading the cache code.', 'The cache is fixed.'])
+
+  /* A block no read has brought, and a text no later than the one held, are passed over. */
+  o.say({ id, key: 'm9', rev: 99, text: 'Never read of.' })
+  o.say({ id: 'ses_other', key: 'm1', rev: 99, text: 'Another session.' })
+  o.say({ id, key: 'm1', rev: 6, text: 'The same revision.' })
+  o.say({ id, key: 'm1', rev: 3, text: 'An earlier revision.' })
+  o.say({ id, key: 'm2', rev: 7, text: 'Then the tests.' })
+  await says('m2', 'Then the tests.')
+  assert.deepEqual(await shown(), ['Reading the cache code.', 'The cache is fixed.', 'Then the tests.'])
+  assert.equal(await drawn(), 0)
+
+  /* A read asked for before a later text came does not put the earlier one back. */
+  const answer = o.hold()
+  await page.evaluate(() => { refresh(true) })
+  o.say({ id, key: 'm1', rev: 8, text: 'The cache is **fixed**. Truly.' })
+  await says('m1', 'The cache is fixed. Truly.')
+  answer()
+  await page.waitForFunction(() => window.drawn === 1)
+  assert.deepEqual(await shown(), ['Reading the cache code.', 'The cache is fixed. Truly.', 'Then the tests.'])
+
+  /* A block is shown as written when the conversation is. */
+  await seg('Raw').click()
+  await says('m1', 'The cache is **fixed**. Truly.')
+  o.say({ id, key: 'm1', rev: 9, text: 'The cache is **fixed**. Truly so.' })
+  await says('m1', 'The cache is **fixed**. Truly so.')
+  await seg('Rendered').click()
+  await says('m1', 'The cache is fixed. Truly so.')
+
+  /* Once a block is something said, it is shown as that and not as a block too. */
+  await show({ said: ['Reading the cache code.', 'The cache is **fixed**. Truly so.'], saying: [{ key: 'm2', rev: 7, text: 'Then the tests.' }] })
+  await page.waitForFunction(() => document.querySelectorAll('[data-saying]').length === 1)
+  assert.deepEqual(await shown(), ['Reading the cache code.', 'The cache is fixed. Truly so.', 'Then the tests.'])
+  await working.waitFor()
+
+  /* Outside a turn nothing being said is shown, whatever is still held. */
+  await show({ status: 'idle', lastReply: 'The cache is fixed. Truly so.' })
+  await page.waitForFunction(() => !document.querySelector('.atwork'))
+  assert.equal(await body.locator('[data-saying]').count(), 0)
+  assert.deepEqual(await shown(), ['The cache is fixed. Truly so.'])
+  const before = await drawn()
+  o.say({ id, key: 'm2', rev: 10, text: 'Then the tests, later.' })
+  await page.waitForFunction(() => live[0].saying[0].text === 'Then the tests, later.')
+  assert.deepEqual(await shown(), ['The cache is fixed. Truly so.'])
+  assert.equal(await drawn(), before)
 })

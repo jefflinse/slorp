@@ -2411,6 +2411,10 @@ async function refresh(force) {
     const data = await res.json();
     if (read <= staleReads || writing) return;
     staleReads = read;
+    for (const s of data.sessions) for (const b of s.saying || []) {
+      const held = sayingBlock(s.id, b.key);
+      if (held?.rev > b.rev) { b.rev = held.rev; b.text = held.text; }
+    }
     live = data.sessions;
     liveEfforts = (data.efforts || []).map(e => ({ ...e, raw: e.dirs.length ? e.dirs.map(tilde).join(', ') : `effort ${e.id}` }));
     liveItems = toItems(data);
@@ -2444,6 +2448,23 @@ async function refresh(force) {
     announce(liveItems);
   } catch (e) { isOffline = live !== null; }
   render();
+}
+
+/* What a session's agent is saying that it has not finished saying, as blocks the service keys and stamps with a
+   revision at every write. A read brings each whole; between reads the service's say events bring one block's
+   text as it grows, which is put into the page's state and into that block of the page alone. An event for a
+   block no read has brought, or at no later a revision than the page holds, is passed over, and a read keeps
+   the text of a block the page holds at a later revision. */
+const sayingBlock = (id, key) => live?.find(s => s.id === id)?.saying?.find(b => b.key === key);
+const sayingAttr = (id, key) => `${id}:${key}`;
+function heardSay(d) {
+  const b = sayingBlock(d.id, d.key);
+  if (!b || !(d.rev > b.rev)) return;
+  b.rev = d.rev; b.text = d.text;
+  for (const el of document.querySelectorAll('[data-saying]')) if (el.dataset.saying === sayingAttr(d.id, d.key)) {
+    el.hidden = !b.text;
+    el.innerHTML = answered(b.text);
+  }
 }
 
 /* Server items take the mock items' shape so Home draws both.
@@ -2935,6 +2956,7 @@ function detailTabs(s) {
     ${before > 0 ? `<button class="label fold" data-act="expand" data-id="${esc(fold)}" aria-expanded="${all}" title="What it said on the way to its answer"><span class="chev ${all ? '' : 'shut'}" aria-hidden="true">▼</span>Earlier in This Response<span class="n">${before}</span></button>` : ''}
     ${all && s.saidEarlier && s.said?.length ? `<div class="none">This response began with ${plural(s.saidEarlier, 'earlier message')} that ${s.saidEarlier === 1 ? 'is' : 'are'} not kept here.</div>` : ''}
     ${(all ? outs : outs.slice(-1)).map(text => `<div class="out">${answered(text)}</div>`).join('')}
+    ${turn ? (s.saying || []).map(b => `<div class="out" data-saying="${esc(sayingAttr(s.id, b.key))}" ${b.text ? '' : 'hidden'}>${answered(b.text)}</div>`).join('') : ''}
     ${turn ? atWork(s) : outs.length ? '' : '<div class="none">No response found for this session.</div>'}
     <div class="none mono" style="margin-top:12px">${esc(rawOf(s))}</div>${earlierBody(s)}`;
   return `<div class="tabs" role="tablist">${tab('source', 'Conversation')}${subs.length ? tab('subs', `Subagents<span class="n">${subs.length}</span>`) : ''}${tab('also', `Also In ${esc(effortById(effort).name)}<span class="n">${others.count}</span>`)}
@@ -3031,6 +3053,7 @@ function connect() {
   refresh(true);
   const events = new EventSource('/api/events');
   events.onmessage = () => refresh(false);
+  events.addEventListener('say', e => heardSay(JSON.parse(e.data)));
   events.onerror = () => { if (live && !isOffline) { isOffline = true; render(); } };
 }
 

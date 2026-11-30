@@ -58,6 +58,11 @@ const (
 	subagentsHeard = 200
 	doingLimit     = 300
 	samplesKept    = 16
+	// sayPace is the least time between two reports, on one stream of
+	// events, of what sessions are saying.
+	sayPace = 100 * time.Millisecond
+	// sayKeyLimit is how long a bridge's key for something being said may be, in bytes.
+	sayKeyLimit = 200
 )
 
 // first returns the first n runes of s.
@@ -312,16 +317,34 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		w.Header().Set("Cache-Control", "no-store")
 		ch, cancel := h.Subscribe()
 		defer cancel()
+		said, rev, unlisten := h.Listen()
+		defer unlisten()
 		fmt.Fprint(w, "data: hello\n\n")
 		w.(http.Flusher).Flush()
 		keepalive := time.NewTicker(20 * time.Second)
 		defer keepalive.Stop()
+		// due is set while what has been said since rev waits for sayPace
+		// to pass since the last of it was sent.
+		var due <-chan time.Time
+		var sent time.Time
 		for {
 			select {
 			case <-r.Context().Done():
 				return
 			case <-ch:
 				fmt.Fprint(w, "data: change\n\n")
+			case <-said:
+				if due == nil {
+					due = time.After(max(0, sayPace-time.Since(sent)))
+				}
+				continue
+			case <-due:
+				due, sent = nil, time.Now()
+				for _, b := range h.Spoken(rev) {
+					line, _ := json.Marshal(b)
+					fmt.Fprintf(w, "event: say\ndata: %s\n\n", line)
+					rev = b.Rev
+				}
 			case <-keepalive.C:
 				fmt.Fprint(w, ": keepalive\n\n")
 			}
@@ -1313,6 +1336,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			switch in.Type {
 			case "turn.start":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
+				s.Saying = nil
 				if in.Text != "" {
 					s.LastPrompt, s.PromptAt = in.Text, now
 					s.Said, s.SaidEarlier = nil, 0
@@ -1322,6 +1346,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				}
 			case "turn.complete":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
+				s.Saying = nil
 				if in.Text != "" {
 					s.LastReply = hub.Tail(in.Text, hub.ReplyLimit)
 					if len(s.Said) == 0 || s.Said[len(s.Said)-1] != s.LastReply {
@@ -1339,6 +1364,38 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			}
 		})
 		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// A bridge writes to what a session is saying: 204 when the write is
+	// taken, 409 when the whole text must be sent again with n zero, and 413
+	// when the block has grown too long to go on with.
+	mux.HandleFunc("POST /api/bridge/say", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent     string `json:"agent"`
+			SessionID string `json:"sessionId"`
+			Key       string `json:"key"`
+			N         int    `json:"n"`
+			Text      string `json:"text"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.SessionID == "" || in.Key == "" || len(in.Key) > sayKeyLimit || in.N < 0 {
+			http.Error(w, "a session, a key and a count are required", http.StatusBadRequest)
+			return
+		}
+		agent, ok := agentOf(w, in.Agent)
+		if !ok {
+			return
+		}
+		switch err := h.Say(agent, in.SessionID, in.Key, in.N, in.Text); {
+		case errors.Is(err, hub.ErrTooLong):
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
 	})
 
 	// A bridge reports a permission prompt and learns whether Slorp may answer it.

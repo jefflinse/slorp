@@ -1,6 +1,6 @@
 # Streaming a response as it is written — design
 
-Status: proposed. Nothing is built. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
+Status: D1 to D5 are accepted as written. Phase 1 (hub, server, page) is built; the other phases are not. The findings in §2 were probed on this machine on 2026-11-29 against `codex-cli 0.172.0`, Claude Code `2.1.332` and `opencode v2.4.1`, with Slorp at `86139ee`. The probes were throwaway scripts; Phase 0 turns them into gates.
 
 Markers: **[probed]** was observed in a probe, **[read]** comes from an installed type definition or Slorp's own code, **[unverified]** is believed and not yet checked.
 
@@ -90,7 +90,7 @@ func (h *Hub) Say(agent, id, key string, n int, text string) error
 - `n == 0` creates the block at the end, or replaces its text. Creating one changes the snapshot's shape, so it calls `changed()`.
 - `n == writes` appends. This is the common case and does not call `changed()`: it stamps `Rev` and signals those subscribed to saying.
 - anything else is `ErrNotHeld`. The writer answers by sending the whole text again with `n` zero. This one rule mends every loss: a request that never arrived, a Slorp restart, a block the hub dropped, a session not yet in the roster.
-- past `SayingLimit` is `ErrTooLong`, and the writer stops sending that block.
+- past `SayingLimit` is `ErrTooLong`: the hub drops the block, so that message shows when it is complete, and the writer stops sending it.
 
 A count of writes, and not an offset, because the writers count in UTF-16 units and the hub in bytes.
 
@@ -106,7 +106,7 @@ Each feeder removes its own blocks, in the same `Apply` that puts the text into 
 
 **The hub's own rule**, run for every session in `changed()` before the snapshot is taken:
 
-> A block is said once an entry of `Said` is the block's text as `Tail` cuts it, at or after the place `Said` had reached when the block began, and after the entry that an earlier block was said by. A said block leaves, and every block before it leaves with it. A block that began at a place `Said` no longer reaches leaves too: the exchange began again.
+> A block is said once an entry of `Said` is the block's text as `Tail` cuts it, at or after the place `Said` had reached when the block began, and after the entry that an earlier block was said by. A said block leaves, and every block before it leaves with it; the blocks left are from then on held to have begun no sooner than that entry, so the entry cannot say a later block of the same text too. A block that began at a place `Said` no longer reaches leaves too: the exchange began again.
 
 `Say` runs it too, for its own session, after a write: the entry can land a moment before the block's last write does, and nothing else would look again until the next change.
 
@@ -136,7 +136,7 @@ The event carries the text whole and not what was added. At 100 ms and at most 3
 - `refresh()` takes `saying` from the snapshot, except that a block the page already holds at a higher `rev` keeps the page's text. A read that was in flight while newer `say` events arrived cannot roll the text back.
 - A `say` event is applied only to a block the page's snapshot holds, and only when its `rev` is higher. One for a block the page has not read of yet is dropped: creating the block ticked, and the read that tick causes brings the block and its text.
 - Applying one sets the block's text in the page's state and the `innerHTML` of that block alone, found by `data-saying="<session>:<key>"`. No `render()`.
-- In `detailTabs`, while `inTurn(s)`, the blocks follow what `saidOf(s)` gives, each as `<div class="out" data-saying=…>` through `answered()`, so Rendered and Raw apply and a block looks exactly like the entry it becomes. The Working bar stays beneath. Blocks whose text is blank are not drawn.
+- In `detailTabs`, while `inTurn(s)`, the blocks follow what `saidOf(s)` gives, each as `<div class="out" data-saying=…>` through `answered()`, so Rendered and Raw apply and a block looks exactly like the entry it becomes. The Working bar stays beneath. A block whose text is blank is drawn hidden, so the event that brings its first text has a block to put it in.
 - Copy and Send To still act on `lastReply`, a complete message.
 
 Selecting text inside a block that is growing is lost at each step. Selecting anywhere else is no longer lost with each thing said, because nothing else is redrawn for it.
@@ -164,6 +164,7 @@ Slorp is usually subscribed before a turn's first message starts, because it sub
 | 204 | taken |
 | 409 | not held: send the whole text with `n` zero next time |
 | 413 | too long: stop sending this block |
+| 400 | no session, no key, a key over 200 bytes or a negative `n`: a fault in the writer |
 | 404 or 405 | this Slorp is older than the plugin: stop for as long as the plugin is loaded |
 
 Both plugins follow the same discipline: at most one request in flight for a session; no flush sooner than 100 ms after the last, with whatever has gathered since; and the last of a block always sent.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,6 +102,9 @@ type bridgeSnapshot struct {
 	// does not tell of them leaves both out.
 	Said        []string `json:"said"`
 	SaidEarlier int      `json:"saidEarlier"`
+	// Saying is the keys of what the agent is saying that Said does not
+	// hold yet. Every other block of the session's leaves.
+	Saying []string `json:"saying"`
 }
 
 func (b *bridgeSnapshot) apply(s *hub.Session) {
@@ -126,6 +130,7 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 	var dropped int
 	s.Said, dropped = hub.Kept(b.Said)
 	s.SaidEarlier = max(0, b.SaidEarlier) + dropped
+	s.Saying = slices.DeleteFunc(s.Saying, func(block hub.Saying) bool { return !slices.Contains(b.Saying, block.Key) })
 	s.Model, s.Reasoning = first(b.Model, 200), first(b.Reasoning, nameLimit)
 	s.ContextTokens, s.ContextWindow = max(0, b.ContextTokens), max(0, b.ContextWindow)
 	if b.Used != nil {
