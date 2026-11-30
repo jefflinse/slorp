@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -182,7 +183,7 @@ func TestAnAgentMessageIsShownAsItIsWritten(t *testing.T) {
 
 func TestOnlyAMessageHeardFromItsStartIsShownAsItIsWritten(t *testing.T) {
 	f := newFake(t)
-	_, h := adapter(t, f)
+	a, h := adapter(t, f)
 	p := f.accept()
 	// The thread's catch-up read tells of a message already being written.
 	p.connect(th(threadA, "status", active()), th(threadC, "parentThreadId", threadA, "status", active()))
@@ -201,6 +202,15 @@ func TestOnlyAMessageHeardFromItsStartIsShownAsItIsWritten(t *testing.T) {
 	if s := settled(t, p, h, threadA); len(s.Saying) != 0 {
 		t.Fatalf("a message not heard from its start, one never opened or a subagent's is being said: %q", saying(s))
 	}
+	a.do(context.Background(), func() {
+		child := a.threads[threadC]
+		if child == nil || len(child.tx.telling(a.gen)) != 1 {
+			t.Fatal("the subagent's message is not known as one being written")
+		}
+		if kept := child.tx.telling(a.gen)[0].told; kept != "" {
+			t.Errorf("%q is kept of a subagent's message, which is never sent on", kept)
+		}
+	})
 	p.completes(threadA, "m0", "All of it, joined half-way")
 	session(t, h, threadA, "said", func(s hub.Session) bool { return slices.Equal(s.Said, []string{"All of it, joined half-way"}) })
 
