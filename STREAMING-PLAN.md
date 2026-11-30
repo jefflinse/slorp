@@ -230,6 +230,7 @@ Sessions without the plugin, or with one older than 0.1.7, are unchanged.
 | `integrations/opencode/slorp.ts`, `package.json` | §4.8; version 0.8.0 |
 | `integrations/claude-code/hooks/register.ts`, `tests/saying.test.ts`, its `.claude-plugin/plugin.json`, the root `.claude-plugin/marketplace.json` | §4.9; version 0.1.7 |
 | `integrations/codex/fixture.py`, `protocol-gate.py`, `internal/codex/testdata/` | a model that streams, the gate's checks, the recorded delta frames |
+| `integrations/claude-code/stream-gate.py`, `fixture.py`, `slorp-smoke.py` | the gate that answered U1 to U4 on the account Claude Code is signed in to, and a smoke of Slorp with real Claude Code sessions on a loopback model in a home of its own |
 | `README.md`, the three integration READMEs, `e2e/README.md` | what a turn as it happens now shows |
 
 ## 6. Phases
