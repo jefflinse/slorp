@@ -33,8 +33,8 @@ OpenCode ── session.text.delta ── POST /api/bridge/say ─────�
 | Claude Code | `turn.step`, a streaming hook of the plugin's hooks module | A hook written as `async function*` received 139 `text` chunks about 21 ms apart for one answer, each `{kind:'text', index, text}`, and they concatenate to the step's `answer` **[probed, in `claude -p` only]**. Posted on with `$.http.fetch` in 100 ms batches, each reached a local listener within 95 ms **[probed]** |
 | Claude Code | the hook's contract | `return yield* next(e)` passes the stream through. A hook that fails mid-stream is left out and the rest comes from beneath it. Its 10 s budget counts only its own code, never a wait at a `yield` **[read: `.claude-plugin/types/claude-code/index.d.ts`]** |
 | Claude Code | elsewhere | Nothing else carries partial text: the transcript gains an assistant entry only once a content block is complete, and `claude logs` prints terminal output **[read]** |
-| OpenCode | `session.text.delta {sessionID, assistantMessageID, ordinal, delta}` | The server's `/api/event` stream carried 36 of them for 40 pieces sent, live, concatenating to the `text` of `session.text.ended`. They have no `durable` member **[probed, on the HTTP stream]** |
-| OpenCode | the plugin's `ctx.event.subscribe` | Typed to carry the same events, and the plugin already acts on `session.tool.progress`, which is ephemeral in the same way **[read]**. That deltas arrive there is **[unverified]** |
+| OpenCode | `session.text.delta {sessionID, assistantMessageID, ordinal, delta}` | The server's `/api/event` stream carried 36 of them for 40 pieces sent (OpenCode gathers them for about 100 ms), live, concatenating to the `text` of `session.text.ended`. They have no `durable` member **[probed, on the HTTP stream]** |
+| OpenCode | the plugin's `ctx.event.subscribe` | Carries the same events, live: with the model held half-way the plugin had heard exactly the first half **[probed, on 2.4.1]**. The plugin already acts on `session.tool.progress`, which is ephemeral in the same way **[read]** |
 | Slorp | hub to page | `/api/events` sends `data: change` with no payload; the page then reads `/api/sessions` (55 KB on the running instance) and sets `innerHTML` for the whole page **[read]** |
 | Slorp | Claude Code's `Said` | Comes only from the transcript tail, on a 5 s poll that nothing wakes mid-turn, so a message can be five seconds old before the page has it **[read]** |
 | Slorp | Markdown | `md()` renders text cut off mid-block; an unclosed fence runs to the end **[read]** |
@@ -180,6 +180,14 @@ In `slorp.ts`, for a root session that is open:
 - A block is dropped once a hydrate that began after it ended has finished: `said` then holds its text. The snapshot posted after that hydrate lists the keys that remain, so the entry arrives and the block leaves in one `Apply`.
 - `snapshot()` carries `saying: [keys]`. A plugin that sends none has no blocks.
 
+What the gate on OpenCode 2.4.1 showed **[probed]**:
+
+- `started`, `delta` and `ended` reach the plugin's own subscription for a root session, in that order for each `(assistantMessageID, ordinal)`. A delta has an `id` of its own and no `durable`; `started` and `ended` are durable. The deltas of a part, joined, are its `ended.text`.
+- OpenCode itself gathers deltas for about 100 ms, so 40 pieces 20 ms apart arrive as 8 deltas. With the plugin's own 100 ms the page is at worst about 200 ms behind the model.
+- A transcript read of a part still being written holds `text: ""`, never part of it.
+- With a model that sends two text parts in one message, ordinal 0 starts and ends before ordinal 1 starts. With chat-completions models, text after a tool call is a new assistant message at ordinal 0.
+- A `Said` entry is each of a message's text parts trimmed and joined by a blank line. A block with space at either end, or one part of a two-part message, therefore never equals an entry, and the hub's own rule (§4.3) does not retire it: for OpenCode only the snapshot's `saying` keys do. Whether `ordinal` and the index in the plugin's own part ids always agree was not probed, so a block's key is not matched against a part's id.
+
 A message of two text parts is one `Said` entry, joined, as today. While its second part is being written the page shows the first as that entry and the second as a block; when the second ends the entry becomes both and the block leaves.
 
 ### 4.9 Claude Code
@@ -239,7 +247,7 @@ Phase 1 owns every shared file. Phases 2 to 4 each stay inside one integration a
 
 **Phase 0 — gates.**
 - *Codex:* a `stream N` step in the fixture's `Model`, and gate checks for the three Codex findings of §2. Record the delta frames for the adapter's tests.
-- *OpenCode:* that `session.text.delta` reaches the plugin's own subscription. The native gates assert `opencode v2.3.2` and this machine has 2.4.1, so the gate is moved to 2.4.1 first, or 2.3.2 is installed for it.
+- *OpenCode:* that `session.text.delta` reaches the plugin's own subscription. The native gates asserted `opencode v2.3.2` and this machine has 2.4.1, so the integration and its gates were moved to 2.4.1 first.
 - *Claude Code:* `turn.step` in an interactive session and in a `--bg` one; that a content block's chunks, joined, are the transcript entry's text as `Tail` cuts it; whether `turn.complete` fires for an interrupted turn; what a prompt that joins a running turn does to `turn.start` and to the transcript's `said`. This one makes a few small real requests on the account.
 
 *Done when:* each **[unverified]** of §8 is answered, and any answer that contradicts §4 has changed §4.
@@ -276,7 +284,7 @@ Phase 1 owns every shared file. Phases 2 to 4 each stay inside one integration a
 | U2 | A content block's chunks, joined, equal its transcript entry's text. **Answered: byte for byte, 22 of 22** | §4.3's rule cannot retire Claude's blocks by text; the plugin must then report each block's end and the hub retire by count |
 | U3 | `turn.complete` fires for an interrupted turn. **Answered: it does, with the partial text as its answer** | Blocks of an interrupted turn stay, unseen, until the next `turn.start`; harmless, and worth knowing |
 | U4 | A prompt that joins a running turn resets the transcript's `said` in a way the rule's "began again" clause covers. **Answered: it resets nothing (§4.9)** | That clause is adjusted to what is seen |
-| U5 | `session.text.delta` reaches the plugin's `ctx.event.subscribe` | The plugin reads `/api/event` itself for open sessions, or OpenCode waits |
+| U5 | `session.text.delta` reaches the plugin's `ctx.event.subscribe`. **Answered: it does, with `started` and `ended`, live (§4.8)** | The plugin reads `/api/event` itself for open sessions, or OpenCode waits |
 | U6 | A terminal-started Codex turn rarely loses its first message's stream. **Answered: so, 12 times of 12 (§4.6)** | Slorp could hold its subscription a little longer after a turn; not designed here |
 
 ## 9. Decisions for Jeff
