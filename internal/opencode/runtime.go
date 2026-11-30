@@ -379,6 +379,29 @@ func (a *Adapter) configured(ctx context.Context, dir string) (*runtime, error) 
 	return r, nil
 }
 
+// loaded waits until OpenCode has loaded r's location, which it shows by
+// listing the location's plugins. Reads made sooner answer in part.
+func (r *runtime) loaded(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var plugins []json.RawMessage
+		if err := r.request(ctx, http.MethodGet, "/api/plugin", nil, &plugins); err != nil {
+			return err
+		}
+		if len(plugins) > 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for OpenCode to load %s: %w", r.dir, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func (r *runtime) pluginsReady(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()

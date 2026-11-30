@@ -63,7 +63,11 @@ func configBaseline(t *testing.T, a *Adapter, dir string) *runtime {
 	})
 	select {
 	case base := <-output.ready:
-		return &runtime{base: base, password: password, dir: dir, cmd: cmd, client: &http.Client{Timeout: 30 * time.Second}}
+		r := &runtime{base: base, password: password, dir: dir, cmd: cmd, client: &http.Client{Timeout: 30 * time.Second}}
+		if err := r.loaded(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return r
 	case <-time.After(30 * time.Second):
 		t.Fatal("native baseline failed to listen")
 		return nil
