@@ -856,11 +856,13 @@ test('a stuck node says why in words, and Use Latest Response is offered only wh
     'no answer': 'Its turn ended without an answer.', 'waiting on the user': 'Its session is waiting on you, with a permission prompt or a question.', 'session failed': 'Its session failed.', 'session closed': 'Its session closed.' }
   const short = { interrupted: 'interrupted', refused: 'refused', failed: 'turn failed', joined: 'joined', 'no answer': 'no answer', 'waiting on the user': 'waiting on you', 'session failed': 'session failed', 'session closed': 'session closed' }
   const keys = Object.keys(reasons)
-  const graph = { ...LOOP, nodes: keys.map((k, i) => node(`s${i}`, `Node ${i}`, 'p1', 40 + (i % 4) * 260, 80 + Math.floor(i / 4) * 200)), edges: [] }
-  const nodes = Object.fromEntries(keys.map((k, i) => [`s${i}`, { state: 'working', session: 'ses_a', entered: 1, stuck: k, ...(i < 2 ? { latest: true } : {}) }]))
+  const graph = { ...LOOP, nodes: keys.map((k, i) => node(`s${i}`, `Node ${i}`, 'p1', 40 + (i % 4) * 260, 80 + Math.floor(i / 4) * 200)), edges: [{ ...LOOP.edges[0], from: 's0', to: 's1' }] }
+  const nodes = Object.fromEntries(keys.map((k, i) => [`s${i}`, { state: 'working', session: 'ses_a', entered: 1, stuck: k, message: { id: `m${i}`, text: '', via: [LOOP.edges[0].id] }, ...(i < 2 ? { latest: true } : {}) }]))
   const o = await runWorld(t, [RUN('r1', { graph, nodes })])
   assert.equal(await o.listed().locator('.wmark.err').count(), 1)
   await openRun(o)
+  assert.equal(await o.page.locator('#wfcanvas .wedge').count(), 1)
+  assert.equal(await o.page.locator('#wfcanvas :is(.wedge, .wchip).via').count(), 0)
   for (const [i, k] of keys.entries()) {
     assert.equal(await o.status(`Node ${i}`).textContent(), `Stuck: ${short[k]}`)
     assert.doesNotMatch(await o.page.locator(`#wfn-s${i}`).getAttribute('class'), /live/)
