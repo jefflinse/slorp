@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,24 +20,54 @@ import (
 	"github.com/jefflinse/slorp/internal/workflow"
 )
 
-// ledger is a store that remembers the last of each run it saved.
+// ledger is a store that remembers the last of each run it saved, and fails
+// a save of runs any of which fail says to.
 type ledger struct {
 	*store.Store
 	mu   sync.Mutex
 	runs map[string][]byte
+	fail func(workflow.Run) bool
 }
 
+var errFailed = errors.New("the disk is full")
+
 func (l *ledger) Put(kind, id string, v any) error {
-	if kind == "run" {
-		b, err := json.Marshal(v)
+	return l.PutAll(store.Doc{Kind: kind, ID: id, Value: v})
+}
+
+func (l *ledger) PutAll(docs ...store.Doc) error {
+	saved := map[string][]byte{}
+	for _, d := range docs {
+		if d.Kind != "run" || d.Delete {
+			continue
+		}
+		b, err := json.Marshal(d.Value)
 		if err != nil {
 			return err
 		}
+		var r workflow.Run
 		l.mu.Lock()
-		l.runs[id] = b
+		fail := l.fail
 		l.mu.Unlock()
+		if fail != nil && json.Unmarshal(b, &r) == nil && fail(r) {
+			return errFailed
+		}
+		saved[d.ID] = b
 	}
-	return l.Store.Put(kind, id, v)
+	if err := l.Store.PutAll(docs...); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	maps.Copy(l.runs, saved)
+	l.mu.Unlock()
+	return nil
+}
+
+// failing has the ledger fail each save of a run fail says to, or none.
+func (l *ledger) failing(fail func(workflow.Run) bool) {
+	l.mu.Lock()
+	l.fail = fail
+	l.mu.Unlock()
 }
 
 // saved returns the run by that ID as it was last saved.

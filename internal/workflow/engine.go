@@ -17,6 +17,7 @@ import (
 
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/store"
 )
 
 const (
@@ -65,7 +66,8 @@ type Knowledge interface {
 
 // Store keeps documents by kind and id.
 type Store interface {
-	Put(kind, id string, v any) error
+	// PutAll stores or deletes each of docs, all of them or none.
+	PutAll(docs ...store.Doc) error
 	Delete(kind, id string) error
 	Each(kind string, fn func(id string, body []byte)) error
 }
@@ -136,10 +138,9 @@ type Engine struct {
 	consent map[string]bool
 	// heldAt is when each thing a running run holds was first held.
 	heldAt map[string]time.Time
-	// launched are the sessions whose launchers have named them, by the
-	// checkpoint each calls before the session is published or by the job it
-	// reports, and whose starts have not yet returned, by run and node.
-	launched map[[2]string]hub.Session
+	// launched are the starts whose launchers have named their sessions, by
+	// run and node, until the run is kept with what came of each.
+	launched map[[2]string]launch
 	reqs     chan func()
 	quit     chan struct{}
 	ctx      context.Context
@@ -159,7 +160,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, launched: map[[2]string]hub.Session{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, launched: map[[2]string]launch{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -275,20 +276,17 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			return nil
 		}
 		id = newID()
-		if from != nil {
-			if err := e.letGo(b); err != nil {
-				return err
-			}
-		}
 		var r Run
 		var acts []Act
+		var gone []Run
 		if from == nil {
 			r = Begin(id, w, k, dir, effort, input, time.Now())
 		} else {
 			r, acts = BeginFrom(id, w, k, dir, effort, input, b, time.Now())
+			gone = e.letGo(b)
 		}
 		e.consent[id] = startRuntime
-		if _, err := e.commit(Run{}, r, acts); err != nil {
+		if _, err := e.commit(Run{}, r, acts, gone...); err != nil {
 			delete(e.consent, id)
 			return err
 		}
@@ -349,26 +347,25 @@ func atWork(s hub.Session, ends []hub.Ended) bool {
 	return len(ends) == 0 || s.PromptAt.IsZero() || ends[len(ends)-1].At.Before(s.PromptAt)
 }
 
-// letGo has every run that is paused or stopped let go of the session b binds,
-// and keeps each.
-func (e *Engine) letGo(b Binding) error {
-	for id, r := range e.runs {
-		if r.State != Paused && r.State != Stopped {
-			continue
-		}
-		if _, err := e.apply(id, func(r Run) (Run, []Act) { return LetGo(r, b.Session, b.Job), nil }); err != nil {
-			return err
+// letGo returns every run that is paused or stopped as it is once it has let
+// go of the session b binds.
+func (e *Engine) letGo(b Binding) []Run {
+	var out []Run
+	for _, r := range e.runs {
+		if r.State == Paused || r.State == Stopped {
+			out = append(out, LetGo(r, b.Session, b.Job))
 		}
 	}
-	return nil
+	return out
 }
 
 // inRun reports whether an open session is a node's of a run that is
 // running, known by its id or, while that is not known, by its job, or one a
-// run's launcher has named while starting it.
+// run's launcher has named while starting it, until the run is kept with what
+// came of that start.
 func (e *Engine) inRun(s hub.Session) bool {
 	for _, l := range e.launched {
-		if l.ID != "" && l.ID == s.ID || l.Job != "" && l.Job == s.Job {
+		if l.named.ID != "" && l.named.ID == s.ID || l.named.Job != "" && l.named.Job == s.Job {
 			return true
 		}
 	}
@@ -547,6 +544,7 @@ func (e *Engine) call(f func() error) error {
 // pass steps each run that may have something to do, and reports whether
 // any changed.
 func (e *Engine) pass() bool {
+	landed := e.land()
 	var due []Run
 	for _, r := range e.sorted() {
 		if r.State == Running || r.State == Stopped && slices.ContainsFunc(r.Graph.Nodes, func(n kb.Node) bool { return r.Nodes[n.ID].State == Starting }) {
@@ -554,10 +552,10 @@ func (e *Engine) pass() bool {
 		}
 	}
 	if len(due) == 0 {
-		return false
+		return landed
 	}
 	open := e.p.Hub.Sessions()
-	changed := false
+	changed := landed
 	for _, r := range due {
 		c, _ := e.apply(r.ID, func(r Run) (Run, []Act) { return Step(r, e.seen(r, open), time.Now()) })
 		changed = changed || c
@@ -611,11 +609,11 @@ func (e *Engine) apply(id string, change func(Run) (Run, []Act)) (bool, error) {
 	return e.commit(was, r, acts)
 }
 
-// commit keeps r, which was was, when it changed, trimming the runs that
-// ended when it has just ended, and only then does acts. It reports whether
-// the run changed.
-func (e *Engine) commit(was, r Run, acts []Act) (bool, error) {
-	changed, err := e.keep(r)
+// commit keeps r, which was was, when it changed, with each of with that
+// changed, all of them or none, trimming the runs that ended when r has just
+// ended, and only then does acts. It reports whether any run changed.
+func (e *Engine) commit(was, r Run, acts []Act, with ...Run) (bool, error) {
+	changed, err := e.keep(append(with, r)...)
 	if err != nil {
 		slog.Error("keeping a run", "run", r.ID, "error", err)
 		return false, err
@@ -630,20 +628,31 @@ func (e *Engine) commit(was, r Run, acts []Act) (bool, error) {
 	return changed, nil
 }
 
-// keep saves r when it differs from what was saved of it, and reports
-// whether it did.
-func (e *Engine) keep(r Run) (bool, error) {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", ErrNotSaved, err)
+// keep saves each of runs that differs from what was saved of it, all of them
+// or none, and reports whether it saved any.
+func (e *Engine) keep(runs ...Run) (bool, error) {
+	var docs []store.Doc
+	bodies := map[string][]byte{}
+	for _, r := range runs {
+		b, err := json.Marshal(r)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrNotSaved, err)
+		}
+		if !bytes.Equal(b, e.saved[r.ID]) {
+			docs, bodies[r.ID] = append(docs, store.Doc{Kind: kind, ID: r.ID, Value: json.RawMessage(b)}), b
+		}
 	}
-	if bytes.Equal(b, e.saved[r.ID]) {
+	if len(docs) == 0 {
 		return false, nil
 	}
-	if err := e.p.Store.Put(kind, r.ID, json.RawMessage(b)); err != nil {
+	if err := e.p.Store.PutAll(docs...); err != nil {
 		return false, fmt.Errorf("%w: %w", ErrNotSaved, err)
 	}
-	e.runs[r.ID], e.saved[r.ID] = r, b
+	for _, r := range runs {
+		if b, ok := bodies[r.ID]; ok {
+			e.runs[r.ID], e.saved[r.ID] = r, b
+		}
+	}
 	return true, nil
 }
 
@@ -664,13 +673,15 @@ func (e *Engine) perform(r Run, acts []Act) {
 				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.hold(key, hub.Session{ID: id, Job: job}) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
-					delete(e.launched, key)
-					e.apply(r.ID, func(r Run) (Run, []Act) {
+					l := e.launched[key]
+					l.then = func(r Run) (Run, []Act) {
 						if err != nil {
 							return StartFailed(r, a.Node, err.Error()), nil
 						}
 						return Started(r, a.Node, id, job, time.Now())
-					})
+					}
+					e.launched[key] = l
+					e.land()
 				}
 			})
 		case DoQueue:
@@ -725,6 +736,31 @@ func (e *Engine) perform(r Run, acts []Act) {
 	}
 }
 
+// launch is what a start's launcher has named of the session it is starting
+// and, once the start has returned, what came of it, to be taken into its run.
+type launch struct {
+	named hub.Session
+	then  func(Run) (Run, []Act)
+}
+
+// land takes into its run what came of each start that has returned, and
+// forgets the start once its run is kept with it or is not kept at all. It
+// reports whether any run changed.
+func (e *Engine) land() bool {
+	changed := false
+	for key, l := range e.launched {
+		if l.then == nil {
+			continue
+		}
+		c, err := e.apply(key[0], l.then)
+		if err == nil || errors.Is(err, ErrNoSuchRun) {
+			delete(e.launched, key)
+		}
+		changed = changed || c
+	}
+	return changed
+}
+
 // hold has the engine's goroutine record what a launcher has named of the
 // session a start by that key is starting, beside what it named before, and
 // reports whether it did.
@@ -732,7 +768,7 @@ func (e *Engine) hold(key [2]string, named hub.Session) bool {
 	select {
 	case e.reqs <- func() {
 		l := e.launched[key]
-		l.ID, l.Job = cmp.Or(named.ID, l.ID), cmp.Or(named.Job, l.Job)
+		l.named.ID, l.named.Job = cmp.Or(named.ID, l.named.ID), cmp.Or(named.Job, l.named.Job)
 		e.launched[key] = l
 	}:
 		return true

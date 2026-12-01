@@ -449,3 +449,55 @@ func (r *rig) bindAtOnce(agent, id string, problems *[]string) {
 	}
 	*problems = got
 }
+
+func TestASessionStaysTheRunsWhileItsStartCannotBeSaved(t *testing.T) {
+	r := newRig(t)
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["one"]; return n != nil && n.Session != "" })
+	id := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	if n := r.node(id, "one"); n.State != workflow.Starting {
+		t.Fatalf("the node is %s, want it still starting", n.State)
+	}
+	var problems []string
+	r.bindAtOnce("opencode", "opencode_1", &problems)
+	equal(t, "problems", problems, []string{"The session is a node of a run that is running."})
+	r.led.failing(nil)
+	r.e.Settle()
+	if n := r.node(id, "one"); n.Session != "opencode_1" || n.State != workflow.Working {
+		t.Errorf("once the run could be saved its node is %s on %q, want it working on the session", n.State, n.Session)
+	}
+}
+
+func TestASessionIsGivenToANewRunAndTakenFromTheOldTogetherOrNotAtAll(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	older, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.answer(older, "rev", "CHANGES REQUIRED")
+	r.take(mine)
+	r.restart()
+	r.mine("Built it again.", nil)
+	r.led.failing(func(run workflow.Run) bool { return run.ID != older })
+	if id, _, err := r.e.Begin(r.loop(1, "oc"), r.dir, "", "", &workflow.From{Node: "impl", Session: mine}, false); err == nil || id != "" {
+		t.Fatalf("Begin = %q, %v; want it to fail", id, err)
+	}
+	r.led.failing(nil)
+	if n := r.node(older, "impl"); n.Session != mine || n.State != workflow.Working {
+		t.Errorf("the older run's implementer is %s on %q, want it as it was", n.State, n.Session)
+	}
+	if saved, _ := r.led.saved(older); saved.Nodes["impl"].Session != mine {
+		t.Errorf("the older run was saved with its implementer on %q", saved.Nodes["impl"].Session)
+	}
+	var kept workflow.Run
+	if _, err := r.st.Get("run", older, &kept); err != nil || kept.Nodes["impl"].Session != mine {
+		t.Errorf("the store keeps the older run's implementer on %q, %v", kept.Nodes["impl"].Session, err)
+	}
+	if err := r.e.Stop(older); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	if saved, _ := r.led.saved(older); saved.Nodes["impl"].Session != mine {
+		t.Errorf("once stopped, the older run was saved with its implementer on %q", saved.Nodes["impl"].Session)
+	}
+}

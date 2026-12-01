@@ -61,12 +61,12 @@ func TestASessionIsInARunByItsIDOrWhileItIsStartingByItsJob(t *testing.T) {
 		t.Error("a session with no job is in a run by a node with none")
 	}
 	for _, l := range []hub.Session{{ID: "s1"}, {Job: "j1"}} {
-		e := &Engine{runs: map[string]Run{"r1": run(Stopped, NodeRun{State: Starting})}, launched: map[[2]string]hub.Session{{"r1", "b"}: l}}
+		e := &Engine{runs: map[string]Run{"r1": run(Stopped, NodeRun{State: Starting})}, launched: map[[2]string]launch{{"r1", "b"}: {named: l}}}
 		if !e.inRun(s) {
 			t.Errorf("a session its launcher named as %+v is not in a run", l)
 		}
 	}
-	if (&Engine{launched: map[[2]string]hub.Session{{"r1", "b"}: {}}}).inRun(hub.Session{ID: "s9"}) {
+	if (&Engine{launched: map[[2]string]launch{{"r1", "b"}: {}}}).inRun(hub.Session{ID: "s9"}) {
 		t.Error("a session with no job is in a run by a launch that named nothing")
 	}
 }
@@ -87,12 +87,16 @@ func TestEveryPausedOrStoppedRunLetsGoOfASessionGivenToAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.letGo(Binding{Session: "s1", Job: "j1"}); err != nil {
-		t.Fatal(err)
+	gone := map[string]NodeRun{}
+	for _, r := range e.letGo(Binding{Session: "s1", Job: "j1"}) {
+		gone[r.ID] = *r.Nodes["a"]
 	}
-	for state, want := range map[string]NodeRun{Paused: {State: Resting}, Stopped: {State: Fresh}, Finished: had[Finished], Running: had[Running]} {
-		if got := *e.runs[state].Nodes["a"]; !reflect.DeepEqual(got, want) {
-			t.Errorf("in the run that is %s the node is %+v, want %+v", state, got, want)
+	if want := (map[string]NodeRun{Paused: {State: Resting}, Stopped: {State: Fresh}}); !reflect.DeepEqual(gone, want) {
+		t.Errorf("the runs that let go are %+v, want %+v", gone, want)
+	}
+	for state, n := range had {
+		if got := *e.runs[state].Nodes["a"]; !reflect.DeepEqual(got, n) {
+			t.Errorf("before it is kept, the run that is %s has its node %+v, want %+v", state, got, n)
 		}
 	}
 }
