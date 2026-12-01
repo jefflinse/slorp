@@ -192,3 +192,52 @@ test('Settings shows how Codex stands and turns it off', async t => {
   await waitUntil(() => o.calls.some(c => c.path === '/api/settings'))
   assert.deepEqual(o.calls.find(c => c.path === '/api/settings').body, { codexOff: true })
 })
+
+test('a Codex start is filled with a profile\'s sandbox and approvals, keeps a sandbox from going without approvals, sends what is set, and shows the service\'s refusal', async t => {
+  const o = await world(t)
+  o.data.plugins.codex.running = true
+  o.data.knowledge.profiles = [{ id: 'p1', name: 'Builds', engine: 'codex', default: true, dir: '/work/project', codexSandbox: 'workspace-write', codexApprovals: 'never' },
+    { id: 'p2', name: 'Plain', engine: 'codex', dir: '/work/project' }]
+  await o.tick()
+  await o.page.locator('#tools').getByRole('button', { name: 'New Session', exact: true }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'New Session' }), field = name => dialog.locator(`[name="${name}"]`)
+  const choices = name => field(name).locator('option').allInnerTexts()
+  const off = name => field(name).locator('option:disabled').allInnerTexts()
+  await dialog.locator('select[name="model"] option[value="gpt-x"]').waitFor({ state: 'attached' })
+  assert.deepEqual([await field('sandbox').inputValue(), await field('approvals').inputValue(), await choices('sandbox'), await choices('approvals'), await off('approvals')],
+    ['workspace-write', 'never', ['As Configured', 'Read Only', 'Workspace Write'], ['As Configured', 'Ask You', 'Auto-review', 'Never Ask'], ['As Configured']])
+  assert.equal(await field('permissionMode').count(), 0)
+  await field('prompt').fill('Do the work')
+  const start = dialog.getByRole('button', { name: 'Start Session', exact: true })
+  await start.click()
+  await waitUntil(() => o.calls.some(c => c.path === '/api/sessions'))
+  const { requestId, ...body } = o.calls.find(c => c.path === '/api/sessions').body
+  assert.match(requestId, uuid)
+  assert.deepEqual(body, { agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '', codexSandbox: 'workspace-write', codexApprovals: 'never' })
+
+  await o.page.locator('#tools').getByRole('button', { name: 'New Session', exact: true }).click()
+  await field('profile').selectOption('p2')
+  assert.deepEqual([await field('sandbox').inputValue(), await field('approvals').inputValue(), await off('approvals')], ['', '', []])
+  await field('sandbox').selectOption('read-only')
+  assert.deepEqual([await field('approvals').inputValue(), await off('approvals')], ['ask', ['As Configured']])
+  await field('approvals').selectOption('auto-review')
+  await field('sandbox').selectOption('')
+  assert.deepEqual([await field('approvals').inputValue(), await off('approvals')], ['auto-review', []])
+  await field('sandbox').selectOption('workspace-write')
+  assert.equal(await field('approvals').inputValue(), 'auto-review')
+
+  o.post = async (url, res) => { res.writeHead(400, { 'content-type': 'text/plain' }).end('codexSandbox needs codexApprovals') }
+  await field('prompt').fill('Do more')
+  await start.click()
+  await o.toast.getByText('Could not start session: Request failed (400): codexSandbox needs codexApprovals. Try again.').waitFor()
+  assert.equal(await dialog.count(), 1)
+  const sent = o.calls.filter(c => c.path === '/api/sessions').at(-1).body
+  assert.deepEqual([sent.codexSandbox, sent.codexApprovals], ['workspace-write', 'auto-review'])
+  await field('sandbox').selectOption('')
+  await field('approvals').selectOption('')
+  o.post = null
+  await start.click()
+  await waitUntil(() => o.calls.filter(c => c.path === '/api/sessions').length === 3)
+  const plain = o.calls.filter(c => c.path === '/api/sessions').at(-1).body
+  assert.deepEqual([Object.hasOwn(plain, 'codexSandbox'), Object.hasOwn(plain, 'codexApprovals')], [false, false])
+})

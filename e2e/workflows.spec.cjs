@@ -2026,3 +2026,31 @@ test('Arrange is for a workflow with two nodes, and is not on a run', async t =>
   assert.equal(await arrangeButton(r).count(), 0)
   assert.deepEqual(await bar(r).getByRole('button').evaluateAll(all => all.map(b => b.getAttribute('aria-label') || b.textContent)), ['Zoom Out', '100%, Back to 100%', 'Zoom In', 'Fit'])
 })
+
+const unasked = o => o.page.locator('#wfcanvas .wmark.unasked')
+const cardsMarked = o => o.page.locator('#wfcanvas .wnode').evaluateAll(els => els.map(el => [el.querySelector('.wl b').textContent, el.querySelector('.wmark.unasked')?.title ?? '']))
+
+test('a node whose profile goes on without asking carries a mark, in the editor from the profiles kept and in a run from the run\'s own copies, and an end or a node with no such profile carries none', async t => {
+  const kept = [{ ...PROFILES[0], permissionMode: 'auto' }, PROFILES[1]]
+  const copies = [PROFILES[0], { id: 'p2', name: 'Critic', engine: 'codex', codexSandbox: 'workspace-write', codexApprovals: 'never' }]
+  const o = await endWorld(t, [ENDED_RUN('r1', { profiles: copies })], { profiles: kept })
+  await o.card('Implementer').waitFor()
+  assert.deepEqual(await cardsMarked(o), [['Implementer', 'Goes on without asking you: Auto Mode'], ['Reviewer', ''], ['Approved', ''], ['Rejected', '']])
+  const mark = o.card('Implementer').getByRole('img', { name: 'Goes on without asking' })
+  assert.deepEqual([await mark.count(), await mark.getAttribute('title')], [1, 'Goes on without asking you: Auto Mode'])
+
+  await openRun(o)
+  assert.deepEqual(await cardsMarked(o), [['Implementer', ''], ['Reviewer', 'Goes on without asking you: Never Ask'], ['Approved', ''], ['Rejected', '']])
+  await o.panel.getByRole('button', { name: /^‹ / }).click()
+  await o.card('Implementer').waitFor()
+  assert.deepEqual(await cardsMarked(o), [['Implementer', 'Goes on without asking you: Auto Mode'], ['Reviewer', ''], ['Approved', ''], ['Rejected', '']])
+})
+
+test('a node of a workflow whose profiles ask, whatever they set, carries no mark, in the editor or in a run', async t => {
+  const asking = [{ ...PROFILES[0], permissionMode: 'acceptEdits' }, { id: 'p2', name: 'Critic', engine: 'codex', codexSandbox: 'read-only', codexApprovals: 'ask' }]
+  const o = await runWorld(t, [RUN('r1', { profiles: structuredClone(asking) })], { profiles: asking })
+  await o.card('Implementer').waitFor()
+  assert.equal(await unasked(o).count(), 0)
+  await openRun(o)
+  assert.equal(await unasked(o).count(), 0)
+})

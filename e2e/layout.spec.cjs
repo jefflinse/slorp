@@ -20,13 +20,22 @@ async function world(t, hash, extra = {}, replies = {}) {
     summarizer: { model: 'fixture' }, capabilities: {}, ...extra,
   }
   const posts = [], reads = []
-  /* Profiles are kept as the service keeps them, so that a change made in Settings is there to be read back. */
+  /* Profiles are kept as the service keeps them, so that a change made in Settings is there to be read back: each
+     permission field absent where empty and kept only for the engines that have it, and a profile it would not keep
+     refused with its reason as plain text, which a reply may be too. */
+  const refusedProfile = p => p.engine === 'local' && p.permissionMode === 'auto' ? "a local profile's permission mode is acceptEdits"
+    : p.engine === 'codex' && p.codexSandbox && !p.codexApprovals ? 'a profile that sets a Codex sandbox sets its Codex approvals too' : ''
   const profiled = (method, id, sent) => {
     const list = (data.knowledge ||= { questions: [], context: [], routing: [], roles: [], workspaces: [] }).profiles ||= []
-    const at = list.findIndex(p => p.id === id), kept = { ...sent, id: id || `p${list.length + 1}` }
+    const at = list.findIndex(p => p.id === id), kept = { ...(id ? list[at] : {}), ...sent, id: id || `p${list.length + 1}` }
     if (method === 'DELETE') { list.splice(at, 1); return {} }
+    const why = refusedProfile(kept)
+    if (why) return { refused: why }
+    for (const key of ['permissionMode', 'codexSandbox', 'codexApprovals']) if (!kept[key]) delete kept[key]
+    if (kept.engine !== 'claude' && kept.engine !== 'local') delete kept.permissionMode
+    if (kept.engine !== 'codex') { delete kept.codexSandbox; delete kept.codexApprovals }
     if (kept.default) list.forEach(p => { p.default = false })
-    if (id) list[at] = { ...list[at], ...kept }; else list.push(kept)
+    if (id) list[at] = kept; else list.push(kept)
     return id ? {} : { id: kept.id }
   }
   const server = createServer((req, res) => {
@@ -37,7 +46,9 @@ async function world(t, hash, extra = {}, replies = {}) {
       req.on('data', chunk => { body += chunk }).on('end', () => {
         const sent = JSON.parse(body || '{}'), profile = req.url.match(/^\/api\/profiles(?:\/(.+))?$/)
         posts.push([req.method === 'POST' ? req.url : `${req.method} ${req.url}`, sent])
-        res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(profile ? profiled(req.method, profile[1], sent) : replies[req.url] || {}))
+        const said = profile ? profiled(req.method, profile[1], sent) : replies[req.url] || {}
+        if (said.refused) { res.writeHead(400, { 'content-type': 'text/plain' }); res.end(said.refused); return }
+        res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(said))
       })
     } else if (req.url === '/api/sessions') {
       res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(data))
@@ -379,6 +390,205 @@ test('an OpenCode profile chooses its agent, model and variant from what OpenCod
   await page.waitForFunction(() => !document.querySelector('.modal.start'))
   const [, body] = page.posts.find(([url]) => url === '/api/sessions')
   assert.deepEqual([body.agent, body.agentName, body.model, body.variant, body.dir], ['opencode', 'review', 'openai/gpt-5', 'low', '/work/pair'])
+})
+
+const CODEX_ON = { capabilities: { codex: { start: true, launchOptions: true } } }
+const edit = async (page, name) => {
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  await page.locator('.card.profile', { hasText: name }).getByRole('button', { name: 'Edit' }).click()
+}
+/* A field of the profile being edited: its box, and the line that says what the choice does. */
+const field = (page, label) => ({ box: page.getByLabel(label, { exact: true }), help: page.locator('.pedit .card.set').filter({ has: page.getByLabel(label, { exact: true }) }).locator('.why') })
+const summary = page => page.locator('.card.profile .why').first()
+const marks = page => page.locator('.card.profile .wmark.unasked')
+const options = box => box.locator('option').allInnerTexts()
+const disabled = box => box.locator('option:disabled').allInnerTexts()
+const last = page => page.posts.at(-1)
+const waitSays = (page, text) => page.waitForFunction(text => document.querySelector('.card.profile .why')?.textContent === text, text)
+
+test('a Claude Code profile sets Permission Mode, which is sent as chosen and cleared by sending nothing, with its help following the choice', async t => {
+  const page = await world(t, 'settings', kept([profile('p1', 'Reviews', { model: 'opus' })]))
+  await edit(page, 'Reviews')
+  const mode = field(page, 'Profile permission mode')
+  assert.deepEqual(await options(mode.box), ['As Configured', 'Accept Edits', 'Auto Mode'])
+  assert.deepEqual([await mode.box.inputValue(), await mode.help.innerText(), await marks(page).count()], ['', "Leaves it to Claude Code's own settings.", 0])
+
+  await mode.box.selectOption('acceptEdits')
+  await waitSays(page, 'Claude Code · Opus · accept edits')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { permissionMode: 'acceptEdits' }])
+  assert.match(await mode.help.innerText(), /Any other command still asks/)
+  assert.equal(await marks(page).count(), 0)
+
+  await mode.box.selectOption('auto')
+  await waitSays(page, 'Claude Code · Opus · auto mode')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { permissionMode: 'auto' }])
+  assert.match(await mode.help.innerText(), /goes back to asking.*needs a model that supports it/)
+  const mark = marks(page)
+  assert.deepEqual([await mark.count(), await mark.getAttribute('role'), await mark.getAttribute('aria-label'), await mark.getAttribute('title')], [1, 'img', 'Goes on without asking', 'Goes on without asking you: Auto Mode'])
+  assert.equal(await page.locator('.card.profile .nm').innerText(), 'Reviews»')
+
+  await mode.box.selectOption('')
+  await waitSays(page, 'Claude Code · Opus')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { permissionMode: '' }])
+  assert.deepEqual([await marks(page).count(), 'permissionMode' in page.data.knowledge.profiles[0], page.posts.length], [0, false, 3])
+})
+
+test('a local profile is offered Accept Edits and not Auto Mode, and is summarized by it', async t => {
+  const page = await world(t, 'settings', kept([profile('p1', 'Thinker', { engine: 'local', thinking: false })]))
+  await edit(page, 'Thinker')
+  const mode = field(page, 'Profile permission mode')
+  assert.deepEqual(await options(mode.box), ['As Configured', 'Accept Edits'])
+  await mode.box.selectOption('acceptEdits')
+  await waitSays(page, 'fixture · no thinking · accept edits')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { permissionMode: 'acceptEdits' }])
+  assert.equal(await marks(page).count(), 0)
+  await mode.box.selectOption('')
+  await waitSays(page, 'fixture · no thinking')
+  assert.deepEqual([last(page), 'permissionMode' in page.data.knowledge.profiles[0]], [['/api/profiles/p1', { permissionMode: '' }], false])
+})
+
+test('a Codex profile sets a sandbox and approvals: a sandbox chosen with approvals as configured sets Ask You in the same save, and keeps As Configured out of the approvals while it stands', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x' })]), ...CODEX_ON })
+  await edit(page, 'Builds')
+  const sandbox = field(page, 'Profile sandbox'), approvals = field(page, 'Profile approvals')
+  assert.deepEqual(await options(sandbox.box), ['As Configured', 'Read Only', 'Workspace Write'])
+  assert.deepEqual(await options(approvals.box), ['As Configured', 'Ask You', 'Auto-review', 'Never Ask'])
+  assert.deepEqual([await disabled(approvals.box), await page.getByLabel('Profile permission mode').count()], [[], 0])
+
+  await approvals.box.selectOption('never')
+  await waitSays(page, 'Codex · gpt-x · never asks')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { codexApprovals: 'never' }])
+  assert.deepEqual([await marks(page).getAttribute('title'), await approvals.help.innerText()], ['Goes on without asking you: Never Ask', 'Nobody is asked: what the sandbox refuses fails back to the model.'])
+  await approvals.box.selectOption('')
+  await waitSays(page, 'Codex · gpt-x')
+  assert.deepEqual([last(page), await marks(page).count()], [['/api/profiles/p1', { codexApprovals: '' }], 0])
+
+  await sandbox.box.selectOption('read-only')
+  await waitSays(page, 'Codex · gpt-x · read only sandbox · asks you')
+  assert.deepEqual(page.posts.slice(2), [['/api/profiles/p1', { codexSandbox: 'read-only', codexApprovals: 'ask' }]])
+  assert.deepEqual([await approvals.box.inputValue(), await disabled(approvals.box), await sandbox.help.innerText()], ['ask', ['As Configured'], 'It can read files and change none.'])
+
+  await approvals.box.selectOption('auto-review')
+  await waitSays(page, 'Codex · gpt-x · read only sandbox · auto-review')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { codexApprovals: 'auto-review' }])
+  assert.deepEqual([await marks(page).getAttribute('title'), await sandbox.box.inputValue()], ['Goes on without asking you: Auto-review', 'read-only'])
+  await sandbox.box.selectOption('workspace-write')
+  await waitSays(page, 'Codex · gpt-x · workspace write sandbox · auto-review')
+  assert.deepEqual(last(page), ['/api/profiles/p1', { codexSandbox: 'workspace-write' }])
+  assert.match(await sandbox.help.innerText(), /temporary directories, with no network/)
+  await approvals.box.selectOption('ask')
+  await waitSays(page, 'Codex · gpt-x · workspace write sandbox · asks you')
+  assert.equal(await marks(page).count(), 0)
+
+  await sandbox.box.selectOption('')
+  await waitSays(page, 'Codex · gpt-x · asks you')
+  assert.deepEqual([last(page), await approvals.box.inputValue(), await disabled(approvals.box)], [['/api/profiles/p1', { codexSandbox: '' }], 'ask', []])
+  assert.deepEqual(page.data.knowledge.profiles[0], { ...profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x' }), codexApprovals: 'ask' })
+})
+
+test('a refusal of a profile is shown, and the profile is as the service has it', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexSandbox: 'read-only' })]), ...CODEX_ON })
+  await edit(page, 'Builds')
+  const approvals = field(page, 'Profile approvals')
+  assert.deepEqual(await disabled(approvals.box), ['As Configured'])
+  await page.getByLabel('Profile Codex model').fill('gpt-y')
+  await page.getByLabel('Profile Codex model').press('Tab')
+  await page.locator('#toast').getByText('That did not work: a profile that sets a Codex sandbox sets its Codex approvals too').waitFor()
+  assert.deepEqual(last(page), ['/api/profiles/p1', { codexModel: 'gpt-y' }])
+  await page.waitForFunction(() => document.querySelector('[aria-label="Profile Codex model"]')?.value === '')
+  assert.equal(await summary(page).innerText(), 'Codex · read only sandbox')
+})
+
+test('a profile changing engine keeps what its new engine has and nothing of the old one is shown, marked or sent', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { permissionMode: 'auto' }), profile('p2', 'Plain', { permissionMode: 'acceptEdits' })]), ...CODEX_ON })
+  await edit(page, 'Reviews')
+  const runsOn = name => page.getByRole('group', { name: 'What a session runs on' }).getByRole('button', { name, exact: true })
+  assert.equal(await marks(page).count(), 1)
+
+  await runsOn('Codex').click()
+  await page.getByLabel('Profile sandbox').waitFor()
+  assert.deepEqual(last(page), ['/api/profiles/p1', { engine: 'codex' }])
+  assert.deepEqual([await page.getByLabel('Profile permission mode').count(), await marks(page).count(), 'permissionMode' in page.data.knowledge.profiles[0]], [0, 0, false])
+  await page.getByLabel('Profile approvals').selectOption('never')
+  await waitSays(page, 'Codex · never asks')
+  assert.equal(await marks(page).count(), 1)
+
+  await runsOn('Claude Code').click()
+  await page.getByLabel('Profile permission mode').waitFor()
+  assert.deepEqual(last(page), ['/api/profiles/p1', { engine: 'claude' }])
+  assert.deepEqual([await page.getByLabel('Profile permission mode').inputValue(), await marks(page).count(), await summary(page).innerText(), Object.keys(page.data.knowledge.profiles[0]).filter(k => k.startsWith('codex'))], ['', 0, 'Claude Code', []])
+
+  await page.getByLabel('Profile permission mode').selectOption('auto')
+  await waitSays(page, 'Claude Code · auto mode')
+  await runsOn('fixture').click()
+  await page.getByLabel('Profile temperature').waitFor()
+  assert.deepEqual(last(page), ['/api/profiles/p1', { engine: 'local', permissionMode: '' }])
+  assert.deepEqual([await options(page.getByLabel('Profile permission mode')), await marks(page).count(), await summary(page).innerText()], [['As Configured', 'Accept Edits'], 0, 'fixture · thinking'])
+
+  await page.locator('.card.profile', { hasText: 'Plain' }).getByRole('button', { name: 'Edit' }).click()
+  await runsOn('fixture').click()
+  await page.waitForFunction(() => document.querySelector('.pedit [aria-label="Profile temperature"]'))
+  assert.deepEqual(last(page), ['/api/profiles/p2', { engine: 'local' }])
+  assert.equal(await page.getByLabel('Profile permission mode').inputValue(), 'acceptEdits')
+})
+
+test('a profile card carries the mark for Auto Mode, Auto-review and Never Ask, and for no other choice, engine or profile', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Auto', { permissionMode: 'auto' }), profile('p2', 'Edits', { permissionMode: 'acceptEdits' }), profile('p3', 'Review', { engine: 'codex', codexSandbox: 'workspace-write', codexApprovals: 'auto-review' }),
+    profile('p4', 'Never', { engine: 'codex', codexApprovals: 'never' }), profile('p5', 'Asks', { engine: 'codex', codexSandbox: 'read-only', codexApprovals: 'ask' }), profile('p6', 'Open', { engine: 'opencode', permissionMode: 'auto' }),
+    profile('p7', 'Stray', { engine: 'codex', permissionMode: 'auto' }), profile('p8', 'Plain')]), ...CODEX_ON })
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  const cards = page.locator('.card.profile')
+  await cards.nth(7).waitFor()
+  assert.deepEqual(await cards.evaluateAll(els => els.map(el => [el.querySelector('.nm').textContent.trim(), el.querySelector('.wmark.unasked')?.title ?? ''])), [
+    ['Auto»', 'Goes on without asking you: Auto Mode'], ['Edits', ''], ['Review»', 'Goes on without asking you: Auto-review'], ['Never»', 'Goes on without asking you: Never Ask'], ['Asks', ''], ['Open', ''], ['Stray', ''], ['Plain', '']])
+  assert.deepEqual(await cards.locator('.why').allInnerTexts(), ['Claude Code · auto mode', 'Claude Code · accept edits', 'Codex · workspace write sandbox · auto-review', 'Codex · never asks', 'Codex · read only sandbox · asks you', 'OpenCode', 'Codex', 'Claude Code'])
+})
+
+test('the New Session dialog is filled with a profile\'s permission mode for the engine it runs on, and sends one only where it is set', async t => {
+  const page = await world(t, 'home', kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' }),
+    profile('p2', 'Thinker', { engine: 'local', dir: '/work/elsewhere', permissionMode: 'acceptEdits' }), profile('p3', 'Plain', { dir: '/work/elsewhere' })]))
+  const dialog = page.getByRole('dialog', { name: 'New Session' }), field = name => dialog.locator(`[name="${name}"]`)
+  const runsOn = name => dialog.getByRole('group', { name: 'What it runs on' }).getByRole('button', { name, exact: true })
+  const started = () => page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body)
+  const start = async prompt => {
+    await field('prompt').fill(prompt)
+    await dialog.getByRole('button', { name: 'Start Session' }).click()
+    await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  }
+  await page.getByRole('button', { name: 'New Session', exact: true }).click()
+  assert.deepEqual([await field('permissionMode').inputValue(), await options(field('permissionMode'))], ['auto', ['As Configured', 'Accept Edits', 'Auto Mode']])
+  await runsOn('fixture').click()
+  assert.deepEqual([await field('permissionMode').inputValue(), await options(field('permissionMode'))], ['', ['As Configured', 'Accept Edits']])
+  assert.equal(await page.evaluate(() => startDraft.local.permissionMode), '')
+  await runsOn('Claude Code').click()
+  assert.equal(await field('permissionMode').inputValue(), 'auto')
+  await start('Review it')
+  assert.deepEqual(started().at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: '', effortLevel: '', permissionMode: 'auto' })
+
+  await page.keyboard.press('n')
+  await field('profile').selectOption('p2')
+  assert.deepEqual([await field('permissionMode').inputValue(), await options(field('permissionMode'))], ['acceptEdits', ['As Configured', 'Accept Edits']])
+  await start('Think it over')
+  assert.deepEqual(started().at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Think it over', role: '', effort: '', local: { thinking: true, temperature: null }, permissionMode: 'acceptEdits' })
+
+  await page.keyboard.press('n')
+  await field('profile').selectOption('p3')
+  assert.equal(await field('permissionMode').inputValue(), '')
+  await start('Plain work')
+  assert.deepEqual(started().at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Plain work', role: '', effort: '', model: '', effortLevel: '' })
+
+  await page.keyboard.press('n')
+  await field('permissionMode').selectOption('acceptEdits')
+  await field('profile').selectOption('p1')
+  assert.equal(await field('permissionMode').inputValue(), 'auto')
+  await field('permissionMode').selectOption('acceptEdits')
+  await start('Edit it')
+  assert.deepEqual([started().length, started().at(-1).permissionMode], [4, 'acceptEdits'])
+})
+
+test('the page offers, sends and names no mode that turns permission checks off', async t => {
+  const source = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+  assert.equal(/bypassPermissions|dontAsk|danger-full-access|dangerously/i.test(source), false)
 })
 
 test('with no default profile the New Session dialog opens with none, and without profiles it does not ask for one', async t => {

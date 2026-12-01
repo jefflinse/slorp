@@ -831,6 +831,8 @@ button.wprob:hover { color: var(--accent); }
 .wcanvas marker.bad path { fill: color-mix(in srgb, var(--err) 65%, var(--ink3)); }
 .wchip.bad { border-color: color-mix(in srgb, var(--err) 55%, var(--line)); color: var(--ink); }
 .wmark.held { background: var(--accent); color: var(--bg); }
+.wmark.unasked { background: var(--ink2); }
+.card.profile .wmark { margin-left: 6px; vertical-align: -3px; }
 .wnode .wn { flex: none; margin-left: auto; color: var(--ink3); font-size: 11px; font-weight: 600; }
 .wnode .wr { display: flex; align-items: center; min-width: 0; margin-top: 1px; color: var(--ink2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wnode .wr.stuck { color: var(--err); font-weight: 600; }
@@ -1774,7 +1776,7 @@ function captureStart() {
   for (const key of ['dir', 'name', 'role', 'prompt']) if (key in f) startDraft[key] = f[key];
   if (form.elements.terminal) startDraft.terminal = form.elements.terminal.checked;
   const opts = startDraft[form.dataset.engine] ||= {};
-  for (const key of ['model', 'effortLevel', 'temperature', 'agentName', 'variant']) if (key in f) opts[key] = f[key];
+  for (const key of ['model', 'effortLevel', 'permissionMode', 'sandbox', 'approvals', 'temperature', 'agentName', 'variant']) if (key in f) opts[key] = f[key];
   if (form.elements.startRuntime) opts.startRuntime = form.elements.startRuntime.checked;
 }
 /* What an agent offers a session started in a directory: its agents, its models with their variants, and
@@ -1877,6 +1879,7 @@ function codexOptions(pick) {
   const efforts = [['', 'Default'], ...startVariants().map(v => [v, esc(v)])];
   if (opts.variant && !efforts.some(([id]) => id === opts.variant)) efforts.push([opts.variant, `${esc(opts.variant)} (unavailable)`]);
   return pick('model', 'Codex Model', models, opts.model) + pick('variant', 'Reasoning Effort', efforts, opts.variant)
+    + pick('sandbox', 'Sandbox', CODEX_SANDBOXES, opts.sandbox) + pick('approvals', 'Approvals', CODEX_APPROVALS, opts.approvals, opts.sandbox ? [''] : [])
     + (codexRunning() ? '' : `<label class="wide tick"><input type="checkbox" name="startRuntime" ${opts.startRuntime ? 'checked' : ''}><span>Start Codex's app server. Codex is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>`)
     + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}</div>`;
 }
@@ -1884,6 +1887,28 @@ const START_ENGINES = ['claude', 'opencode', 'codex', 'local'];
 const CODEX_EFFORTS = [['', 'Default'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High']];
 const START_MODELS = [['', 'Default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 const START_EFFORTS = [['', 'Default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High'], ['max', 'Max']];
+/* What a session may be told of its permissions, each as the service names it, and what each choice does. A local
+   session takes Accept Edits alone. Nothing here turns permission checks off. */
+const PERMISSION_MODES = [['', 'As Configured'], ['acceptEdits', 'Accept Edits'], ['auto', 'Auto Mode']];
+const CODEX_SANDBOXES = [['', 'As Configured'], ['read-only', 'Read Only'], ['workspace-write', 'Workspace Write']];
+const CODEX_APPROVALS = [['', 'As Configured'], ['ask', 'Ask You'], ['auto-review', 'Auto-review'], ['never', 'Never Ask']];
+const permissionModes = engine => engine === 'local' ? PERMISSION_MODES.filter(([v]) => v !== 'auto') : PERMISSION_MODES;
+const PERMISSION_HELP = {
+  permissionMode: { '': "Leaves it to Claude Code's own settings.",
+    acceptEdits: 'Edits, and file commands such as mkdir, mv and rm, go through in its directory. Any other command still asks.',
+    auto: 'A classifier allows or blocks each action, and after repeated blocks it goes back to asking. It needs a model that supports it.' },
+  codexSandbox: { '': "Leaves it to Codex's own configuration.", 'read-only': 'It can read files and change none.',
+    'workspace-write': 'It can write in its directory and the temporary directories, with no network. Its .git stays read-only.' },
+  codexApprovals: { '': "Leaves it to Codex's own configuration.", ask: 'It asks you when it needs to go past what the sandbox allows.',
+    'auto-review': "Codex's own reviewer answers in your place for what would have asked, and after 3 denials in a row interrupts the turn.",
+    never: 'Nobody is asked: what the sandbox refuses fails back to the model.' },
+};
+const PERMISSION_SAYS = { acceptEdits: 'accept edits', auto: 'auto mode', 'read-only': 'read only sandbox', 'workspace-write': 'workspace write sandbox', ask: 'asks you', 'auto-review': 'auto-review', never: 'never asks' };
+/* What a profile sets that goes on without asking, by the name its choice has: Auto Mode, Auto-review or Never Ask,
+   of the fields its own engine has; and the mark that says so. */
+const profileUnasked = p => p.engine === 'codex' ? ['auto-review', 'never'].includes(p.codexApprovals) && CODEX_APPROVALS.find(([v]) => v === p.codexApprovals)[1]
+  : p.engine === 'claude' && p.permissionMode === 'auto' && 'Auto Mode';
+const profileMark = p => { const which = p && profileUnasked(p); return which ? `<i class="wmark unasked" role="img" aria-label="Goes on without asking" title="Goes on without asking you: ${which}">»</i>` : ''; };
 const localName = () => summarizer.model ? summarizer.model.split('/').pop() : '';
 /* Opens the New Session dialog: for an effort when it is asked for from one, in a directory when it is asked
    for from a workspace, and from a profile when it is asked for from one, the default profile otherwise. */
@@ -1903,9 +1928,10 @@ function draftStart(effort, profile) {
   startWith = START_ENGINES.includes(d.engine) ? d.engine : 'claude';
   startDraft = { profile: d.id || '', dir: (effort ? startDirs()[0] || dir : dir || (starting && startDirs()[0])) || '', name: '', prompt: '',
     role: knowledge.roles.some(r => r.id === d.role) ? d.role : '', terminal: !!d.terminal, typing: false,
-    claude: { model: d.model || '', effortLevel: d.effortLevel || '' }, local: { temperature: d.temperature ?? '' },
+    claude: { model: d.model || '', effortLevel: d.effortLevel || '', permissionMode: d.permissionMode || '' },
+    local: { temperature: d.temperature ?? '', permissionMode: d.permissionMode === 'acceptEdits' ? d.permissionMode : '' },
     opencode: { agentName: d.opencodeAgent || '', model: d.opencodeModel || '', variant: d.opencodeVariant || '' },
-    codex: { model: d.codexModel || '', variant: d.codexEffort || '', startRuntime: false } };
+    codex: { model: d.codexModel || '', variant: d.codexEffort || '', sandbox: d.codexSandbox || '', approvals: d.codexApprovals || '', startRuntime: false } };
   startCatalog = {}; ++catalogVersion; clearTimeout(catalogTimer);
   loadStartCatalog();
   startThinking = d.thinking !== false;
@@ -1984,7 +2010,7 @@ function startModal() {
   const dirs = startDirs(), first = startDraft.dir, roles = knowledge.roles.length, spaces = knowledge.workspaces.length;
   const choice = spaces ? dirChoice(first, startDraft.typing) : OTHER_DIR, typed = choice === OTHER_DIR;
   const efforts = [['', 'No Effort']].concat(openEfforts().concat(real && !openEfforts().includes(e) ? e : []).map(x => [x.id, x.name]));
-  const pick = (name, label, options, chosen) => `<label><span>${label}</span><select class="btn" name="${name}" data-keep="start-${on}-${name}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (chosen || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+  const pick = (name, label, options, chosen, off = []) => `<label><span>${label}</span><select class="btn" name="${name}" data-keep="start-${on}-${name}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (chosen || '') ? 'selected' : ''} ${off.includes(v) ? 'disabled' : ''}>${t}</option>`).join('')}</select></label>`;
   const way = (id, label, off) => `<button type="button" class="${on === id ? 'on' : ''}" data-act="startWith" data-to="${id}" aria-pressed="${on === id}" ${off ? `disabled title="${esc(off)}"` : ''}>${esc(label)}</button>`;
   return `<div class="veil"><div class="modal start" data-act="noop" role="dialog" aria-label="New Session">
     <h2>New Session</h2>
@@ -1998,9 +2024,10 @@ function startModal() {
       <label><span>File Under</span><select class="btn" name="effortPick" data-keep="start-effort">${efforts.map(([id, name]) => `<option value="${esc(id)}" ${id === (real ? e.id : '') ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
       ${roles ? pick('role', 'Slorp Role', [['', 'No Role']].concat(knowledge.roles.map(r => [r.id, esc(r.name)])), startDraft.role) : ''}
       <label class="${roles ? 'wide' : ''}"><span>Name <i>optional</i></span><input name="name" data-keep="start-name" value="${esc(startDraft.name)}" maxlength="80" autocomplete="off"></label>
-      ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel)
+      ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel) + pick('permissionMode', 'Permission Mode', PERMISSION_MODES, last.permissionMode)
         : on === 'opencode' ? openCodeOptions() : on === 'codex' ? codexOptions(pick) : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
-          <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>`}
+          <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>
+          ${pick('permissionMode', 'Permission Mode', permissionModes('local'), last.permissionMode)}`}
       ${terminalApp() && lifecycleCap(on === 'local' ? 'claude' : on, 'attach') ? `<label class="wide tick"><input type="checkbox" name="terminal" ${startDraft.terminal ? 'checked' : ''}><span>Open it in ${esc(terminalApp().name)} once it has started</span></label>` : ''}
       ${(on === 'opencode' || on === 'codex') && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
       <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : on === 'codex' ? 'Codex' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
@@ -4159,9 +4186,11 @@ function adoptStartDefaults() {
 function profileSays(p) {
   const named = (list, v) => v && list.find(([id]) => id === v)?.[1];
   const e = openEfforts().find(x => x.id === p.effort), r = knowledge.roles.find(x => x.id === p.role), w = p.dir && workspaceAt(p.dir);
-  const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`]
+  const says = v => v && PERMISSION_SAYS[v];
+  const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`, says(p.permissionMode)]
     : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant]
-    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`] : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`];
+    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`, says(p.codexSandbox), says(p.codexApprovals)]
+    : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`, says(p.permissionMode)];
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -4171,7 +4200,8 @@ function profileEdit(p) {
   const local = localName(), choice = dirChoice(p.dir, profileDirTyping), at = `data-id="${p.id}"`;
   const typed = `<input class="mono" data-change="profileSet" ${at} data-key="dir" data-keep="profile-${p.id}-dir" value="${esc(tilde(p.dir || ''))}" placeholder="~/dev/project" list="profile-dirs" spellcheck="false" autocomplete="off" aria-label="Profile directory">
     <datalist id="profile-dirs">${dirOptions([...new Set(live.map(s => s.cwd).concat(openEfforts().flatMap(e => e.dirs)).filter(Boolean).map(tilde))])}</datalist>`;
-  const pick = (key, about, options) => `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="${about}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (p[key] || '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const pick = (key, about, options, off = []) => `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="${about}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (p[key] || '') ? 'selected' : ''} ${off.includes(v) ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const perm = (name, key, options, off) => setting(name, PERMISSION_HELP[key][p[key] || ''] || '', pick(key, `Profile ${name.toLowerCase()}`, options, off));
   const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
   const onOff = (key, about) => seg(key, p[key] ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], about);
   return `<div class="pedit">
@@ -4185,10 +4215,13 @@ function profileEdit(p) {
     ${terminalApp() ? setting('Open in Terminal', `Whether a session is also opened in ${esc(terminalApp().name)} once it has started.`, onOff('terminal', 'Open in Terminal')) : ''}
     ${p.engine === 'claude' ? setting('Model', 'The model the session runs on. Default leaves it to Claude Code.', pick('model', 'Profile model', START_MODELS))
         + setting('Effort Level', 'How hard it thinks. Default leaves it to Claude Code.', pick('effortLevel', 'Profile effort level', START_EFFORTS))
+        + perm('Permission Mode', 'permissionMode', PERMISSION_MODES)
       : p.engine === 'local' ? setting('Thinking', 'Whether the local model thinks before it answers.', onOff('thinking', 'Thinking'))
         + setting('Temperature', 'From 0 to 2. Left empty, it is the model\'s own.', `<input type="number" min="0" max="2" step="0.05" data-change="profileSet" ${at} data-key="temperature" data-keep="profile-${p.id}-temperature" value="${esc(p.temperature ?? '')}" placeholder="The model's own" aria-label="Profile temperature">`)
+        + perm('Permission Mode', 'permissionMode', permissionModes('local'))
       : p.engine === 'codex' ? setting('Codex Model', 'The model the session runs on, as Codex names it. Left empty, Codex chooses.', `<input class="mono" data-change="profileSet" ${at} data-key="codexModel" data-keep="profile-${p.id}-codexModel" value="${esc(p.codexModel || '')}" placeholder="Codex's own" spellcheck="false" autocomplete="off" aria-label="Profile Codex model">`)
         + setting('Reasoning Effort', 'How hard it thinks. Default leaves it to Codex.', pick('codexEffort', 'Profile reasoning effort', CODEX_EFFORTS))
+        + perm('Sandbox', 'codexSandbox', CODEX_SANDBOXES) + perm('Approvals', 'codexApprovals', CODEX_APPROVALS, p.codexSandbox ? [''] : [])
       : profileOpenCode(p, at)}
   </div>`;
 }
@@ -4220,7 +4253,7 @@ function profilesBody() {
   const cards = knowledge.profiles.map(p => {
     const open = state.profileSel === p.id;
     return `<div class="card profile"><span class="glyph">${esc(p.name[0].toUpperCase())}</span>
-      <div class="body"><div class="nm">${esc(p.name)}${p.default ? ' <span class="tag whenever">Default</span>' : ''}</div>${profileSays(p)}</div>
+      <div class="body"><div class="nm">${esc(p.name)}${p.default ? ' <span class="tag whenever">Default</span>' : ''}${profileMark(p)}</div>${profileSays(p)}</div>
       <span class="does"><button class="btn" data-act="profileSel" data-id="${p.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button><button class="btn" data-act="startFrom" data-id="${p.id}">New Session</button></span>
       <button class="x" data-act="profileRemove" data-id="${p.id}" title="Remove" aria-label="Remove">×</button></div>${open ? profileEdit(p) : ''}`;
   }).join('');
@@ -4463,7 +4496,7 @@ function wfCanvas(w, run) {
     if (n.end) return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm">${wfEndKind(n)}</span></button>`;
     const runs = prof ? profileOn(prof).join(' · ') : n.profile ? 'Its profile is gone' : 'No profile';
     const tags = (n.id === w.entry ? '<span class="tag entry">Entry</span>' : '') + (n.gather ? '<span class="tag whenever">Gathers</span>' : '');
-    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
+    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(prof)}${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
   }).join('');
   const chips = drawn.map(e => {
     const mine = about('edge', e.id), sel = picked('edge', e.id), text = wfChipText(e, run, w), where = `left:${g[e.id].x}px;top:${g[e.id].y}px`, title = `${named(e.from)} to ${named(e.to)}: ${text}`;
@@ -4638,7 +4671,7 @@ function wfRunCard(run, n, held) {
   const stuck = nr.stuck && (STUCK[nr.stuck] || [nr.stuck, nr.stuck]), line = stuck ? `Stuck: ${stuck[0]}` : doing;
   const entered = `${nr.entered || 0}×`;
   return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : wfAtWork(run).includes(n.id) ? 'live' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} Entered ${plural(nr.entered || 0, 'time')}.`)}">
-    <span class="wl"><b>${esc(wfLabel(n))}</b>${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
+    <span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(prof)}${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
     <span class="wm ${prof ? '' : 'off'}">${esc(prof ? profileOn(prof).join(' · ') : 'No profile')}</span><span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
 }
 /* The nodes a held thing is from and to: for a message that failed, the node it was going to is the second. */
@@ -5756,7 +5789,7 @@ const actions = {
   themeTo: d => { state.theme = d.to; },
   attentionTo: d => { state.legacyAttention = d.to === 'on'; },
   profileSel: d => { state.profileSel = state.profileSel === d.id ? null : d.id; profileDirTyping = false; profileCatalog = {}; },
-  profileTo: d => { const p = profileById(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on' }); },
+  profileTo: d => { const p = profileById(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on', ...(d.key === 'engine' && d.to === 'local' && p.permissionMode === 'auto' ? { permissionMode: '' } : {}) }); },
   profileCatalogRetry: d => { loadProfileCatalog(d.dir, true); },
   profileRemove: d => { api('DELETE', `/api/profiles/${d.id}`, null, () => toast('Removed')); return false; },
   handoffSel: d => { state.handoffSel = state.handoffSel === d.id ? null : d.id; },
@@ -6132,7 +6165,7 @@ const changes = {
     if (!p) return false;
     if (!el.checkValidity() || (d.key === 'name' && !v)) { el.removeAttribute('data-keep'); return; }
     if (d.key === 'dir') profileDirTyping = false;
-    setProfile(p, { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v, ...(d.key === 'opencodeModel' ? { opencodeVariant: '' } : {}) });
+    setProfile(p, { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v, ...(d.key === 'opencodeModel' ? { opencodeVariant: '' } : {}), ...(d.key === 'codexSandbox' && v && !p.codexApprovals ? { codexApprovals: 'ask' } : {}) });
   },
   profileSpace: (d, el) => {
     const p = profileById(d.id), w = knowledge.workspaces.find(x => x.id === el.value);
@@ -6237,6 +6270,7 @@ document.addEventListener('change', e => {
     }
     if (e.target.tagName !== 'SELECT') { syncStartSubmit(); return; }
     if (startWith === 'opencode' && e.target.name === 'model') startDraft.opencode.variant = '';
+    if (e.target.name === 'sandbox' && startDraft.codex.sandbox && !startDraft.codex.approvals) boxes.approvals.value = startDraft.codex.approvals = 'ask';
     render(); return;
   }
   const el = e.target.closest('[data-change]');
@@ -6295,7 +6329,8 @@ document.addEventListener('submit', e => {
     const consent = cx && startDraft.codex.startRuntime && !codexRunning();
     const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode }
       : cx ? { agent: 'codex', model: startDraft.codex.model, variant: startDraft.codex.variant, ...(consent ? { startRuntime: true } : {}) } : { model: opts.model, effortLevel: opts.effortLevel };
-    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs };
+    const permits = cx ? { codexSandbox: startDraft.codex.sandbox, codexApprovals: startDraft.codex.approvals } : oc ? {} : { permissionMode: startDraft[startWith].permissionMode };
+    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs, ...Object.fromEntries(Object.entries(permits).filter(([, v]) => v)) };
     if (oc || cx) {
       try { startAttempt = identifiedLaunch(startAttempt, body); body = startAttempt.body; }
       catch (err) { toast(`Could not prepare a safe launch request: ${err.message}`); return; }
