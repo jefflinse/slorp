@@ -4548,7 +4548,7 @@ function wfRunCard(run, n, held) {
   const doing = [nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
   const stuck = nr.stuck && (STUCK[nr.stuck] || [nr.stuck, nr.stuck]), line = stuck ? `Stuck: ${stuck[0]}` : doing;
   const entered = `${nr.entered || 0}×`;
-  return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : doing}. Entered ${plural(nr.entered || 0, 'time')}.`)}">
+  return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} Entered ${plural(nr.entered || 0, 'time')}.`)}">
     <span class="wl"><b>${esc(wfLabel(n))}</b>${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
     <span class="wm ${prof ? '' : 'off'}">${esc(prof ? profileOn(prof).join(' · ') : 'No profile')}</span><span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
 }

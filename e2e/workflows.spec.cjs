@@ -852,6 +852,7 @@ test('a stuck node says why in words, and Use Latest Response is offered only wh
   for (const [i, k] of keys.entries()) {
     assert.equal(await o.status(`Node ${i}`).textContent(), `Stuck: ${short[k]}`)
     assert.match(await o.panel.locator(`#wfs-s${i}`).textContent(), new RegExp(reasons[k].replace(/[.?]/g, '\\$&')))
+    assert.equal(await o.page.locator(`#wfn-s${i}`).getAttribute('title'), `Node ${i}: ${reasons[k]} Entered one time.`)
   }
   assert.equal(await o.panel.getByRole('button', { name: 'Use Latest Response' }).count(), 2)
   assert.equal(await o.panel.locator('#wfs-s2').getByRole('button', { name: 'Use Latest Response' }).count(), 0)
