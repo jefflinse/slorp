@@ -183,6 +183,8 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 			Do     string `json:"do"`
 			Text   string `json:"text"`
 			Phrase string `json:"phrase"`
+			Edge   string `json:"edge"`
+			End    string `json:"end"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -195,8 +197,10 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 			failed(w, runs.Drop(id, held))
 		case "phrase":
 			failed(w, runs.Choose(id, held, in.Phrase))
+		case "route":
+			failed(w, runs.Route(id, held, in.Edge, in.End))
 		default:
-			http.Error(w, `do is "send", "drop" or "phrase"`, http.StatusBadRequest)
+			http.Error(w, `do is "send", "drop", "phrase" or "route"`, http.StatusBadRequest)
 		}
 	})
 

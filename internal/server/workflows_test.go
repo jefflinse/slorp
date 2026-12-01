@@ -334,3 +334,56 @@ func TestARunKeepsItsDirectoryAsAnAbsolutePath(t *testing.T) {
 		t.Errorf("the run's directory = %q, want %q", got, f.dir)
 	}
 }
+
+func TestRoutingWhatHasNowhereToGo(t *testing.T) {
+	f := newRunFixture(t)
+	flow, err := f.k.AddWorkflow(kb.Workflow{Name: "Ends", Entry: "impl",
+		Nodes: []kb.Node{{ID: "impl", Label: "Implementer", Profile: f.id["oc"]}, {ID: "rev", Label: "Reviewer", Profile: f.id["oc"]}, {ID: "ok", Label: "Approved", End: kb.EndSuccess}},
+		Edges: []kb.Edge{
+			{ID: "go", From: "impl", To: "rev", Handoff: f.id["fix"], Limit: 1, Then: kb.ThenAsk},
+			{ID: "fin", From: "rev", To: "ok", Handoff: f.id["fix"], When: f.id["changes"]},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := f.do("POST", "/api/runs", `{"workflow":"`+flow+`","dir":"`+f.dir+`","input":"the task"}`)
+	var out struct{ ID string }
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil {
+		t.Fatalf("POST /api/runs = %d %s", code, body)
+	}
+	id := out.ID
+	f.end(id, "impl", hub.EndAnswered, "Built it.")
+	f.end(id, "rev", hub.EndAnswered, "All good.")
+	held := f.run(id).Held
+	if len(held) != 1 || held[0].Kind != workflow.HeldNowhere || held[0].Node != "rev" {
+		t.Fatalf("held %+v, want the reviewer's response with nowhere to go", held)
+	}
+	h := "/api/runs/" + id + "/held/" + held[0].ID
+	for _, tt := range []struct{ name, body, want string }{
+		{"something else to do", `{"do":"keep"}`, `do is "send", "drop", "phrase" or "route"`},
+		{"neither an edge nor an end", `{"do":"route"}`, "a response is routed along an edge or to an end, one or the other"},
+		{"an edge out of another node", `{"do":"route","edge":"go"}`, "that edge is not out of the node"},
+		{"a node that is not an end", `{"do":"route","end":"impl"}`, "that node is not an end"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if code, body := f.do("POST", h, tt.body); code != http.StatusBadRequest || body != tt.want {
+				t.Errorf("= %d %s, want 400 %s", code, body, tt.want)
+			}
+		})
+	}
+	if code, body := f.do("POST", "/api/runs/"+id+"/held/nope", `{"do":"route","end":"ok"}`); code != http.StatusNotFound {
+		t.Errorf("routing what is not held = %d %s, want 404", code, body)
+	}
+	if code, body := f.do("POST", h, `{"do":"route","edge":"fin"}`); code != http.StatusNoContent {
+		t.Fatalf("routing along the edge to the end = %d %s", code, body)
+	}
+	r := f.run(id)
+	if r.State != workflow.Finished || r.Outcome != workflow.OutcomeSuccess || r.End != "ok" || len(r.Reached) != 1 || r.Reached[0].Text != "Fix: All good." || r.Reached[0].Edge != "fin" {
+		t.Errorf("the run is %s, %q at %q, having reached %+v", r.State, r.Outcome, r.End, r.Reached)
+	}
+	_, body = f.do("GET", "/api/sessions", "")
+	var raw struct{ Runs json.RawMessage }
+	if err := json.Unmarshal([]byte(body), &raw); err != nil || strings.Contains(string(raw.Runs), "All good.") || !strings.Contains(string(raw.Runs), `"outcome":"success"`) {
+		t.Errorf("the runs in the snapshot are %s, want the outcome without the result", raw.Runs)
+	}
+}
