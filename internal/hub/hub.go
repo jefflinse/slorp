@@ -1880,6 +1880,8 @@ type State struct {
 	Summarizer Summarizer   `json:"summarizer"`
 	Settings   Settings     `json:"settings"`
 	Knowledge  kb.Knowledge `json:"knowledge"`
+	// Problems are what the check says of each workflow, by workflow.
+	Problems map[string][]kb.Problem `json:"problems"`
 	// Lookups are the most recent ones, newest last.
 	Lookups []Lookup `json:"lookups"`
 	// Actions are the last few things the local model did, the latest first.
@@ -1912,8 +1914,9 @@ func (h *Hub) State() State {
 	for id, f := range h.feeds {
 		feeds[id] = f.FeedStatus
 	}
+	know := h.kb.Knowledge()
 	return State{Sessions: sessions, Items: append(items(sessions), h.fed()...), Efforts: h.efforts(sessions), Summarizer: h.summ,
-		Settings: h.settings.clone(), Knowledge: h.kb.Knowledge(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
+		Settings: h.settings.clone(), Knowledge: know, Problems: know.Problems(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
 }
 
 func (h *Hub) efforts(sessions []Session) []Effort {

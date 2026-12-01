@@ -31,6 +31,15 @@ func Check(w Workflow, k Knowledge) []Problem {
 	return append([]Problem{}, c.found...)
 }
 
+// Problems returns what Check says of each workflow k holds, by workflow.
+func (k Knowledge) Problems() map[string][]Problem {
+	out := map[string][]Problem{}
+	for _, w := range k.Workflows {
+		out[w.ID] = Check(w, k)
+	}
+	return out
+}
+
 type checker struct {
 	w     Workflow
 	k     Knowledge

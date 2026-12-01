@@ -367,6 +367,10 @@ func TestWorkflowsAreMadeReplacedAndRemovedOverTheRoutes(t *testing.T) {
 		t.Errorf("replacing with no entry answered %s", out)
 	}
 
+	if got := f.state().Problems[made.ID]; len(got) != 1 || got[0].Text != "The workflow has no entry node." {
+		t.Errorf("the snapshot's problems for it = %+v", got)
+	}
+
 	code, body := f.do(http.MethodPost, "/api/workflows", `{"name":"pair"}`, nil)
 	if code != http.StatusBadRequest || strings.TrimSpace(body) != "a workflow already has that name" {
 		t.Errorf("a name taken = %d %q", code, body)
@@ -398,5 +402,35 @@ func TestWorkflowsAreMadeReplacedAndRemovedOverTheRoutes(t *testing.T) {
 	}
 	if code, body := f.do(http.MethodDelete, "/api/handoffs/"+hand, "", nil); code != http.StatusNoContent {
 		t.Errorf("deleting the handoff once unused = %d %s", code, body)
+	}
+}
+
+func TestTheSnapshotsProblemsFollowAHandoffsText(t *testing.T) {
+	f := newFixture(t)
+	id := func(path, body string) string {
+		t.Helper()
+		var made struct{ ID string }
+		code, out := f.do(http.MethodPost, path, body, nil)
+		if code != http.StatusOK || json.Unmarshal([]byte(out), &made) != nil || made.ID == "" {
+			t.Fatalf("POST %s = %d %s", path, code, out)
+		}
+		return made.ID
+	}
+	if got := f.state().Problems; got == nil || len(got) != 0 {
+		t.Fatalf("problems with no workflows = %#v, want an empty map", got)
+	}
+	prof := id("/api/profiles", `{"name":"Coder","engine":"claude"}`)
+	id("/api/phrases", `{"name":"done","text":"DONE"}`)
+	hand := id("/api/handoffs", `{"name":"Pass on","text":"{{response}}"}`)
+	flow := id("/api/workflows", `{"name":"Pair","entry":"a","opening":"`+hand+`","nodes":[{"id":"a","profile":"`+prof+`"},{"id":"b","profile":"`+prof+`"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"`+hand+`","limit":1}]}`)
+	if got := f.state().Problems[flow]; got == nil || len(got) != 0 {
+		t.Fatalf("problems for a clean workflow = %#v, want an empty list", got)
+	}
+	if code := f.post("/api/handoffs/"+hand, `{"text":"{{response}} End with {{phrases.done}}"}`); code != http.StatusNoContent {
+		t.Fatalf("changing the handoff = %d", code)
+	}
+	got := f.state().Problems[flow]
+	if len(got) != 1 || got[0].Level != kb.ProblemWarning || got[0].Edge != "e" {
+		t.Errorf("problems once the opening asks for a phrase = %+v, want one warning about the edge", got)
 	}
 }
