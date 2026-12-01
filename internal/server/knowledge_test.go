@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,7 @@ func TestAKnowledgeEditThatCannotBeSavedIsTheServersFault(t *testing.T) {
 		"/api/efforts":  `{"name":"Widgets"}`,
 		"/api/profiles": `{"name":"Local"}`,
 		"/api/handoffs": `{"name":"Pass","text":"{{response}}"}`,
+		"/api/phrases":  `{"name":"pass","text":"PASS"}`,
 	} {
 		if code := post(path, body); code != http.StatusInternalServerError {
 			t.Errorf("POST %s that cannot be saved = %d, want 500", path, code)
@@ -95,12 +97,13 @@ func TestAKnowledgeEditThatCannotBeSavedIsTheServersFault(t *testing.T) {
 		"/api/efforts":  `{"name":""}`,
 		"/api/profiles": `{"name":""}`,
 		"/api/handoffs": `{"name":"Pass"}`,
+		"/api/phrases":  `{"name":"pass"}`,
 	} {
 		if code := post(path, body); code != http.StatusBadRequest {
 			t.Errorf("POST %s that is invalid = %d, want 400", path, code)
 		}
 	}
-	if len(k.Efforts()) != 0 || len(k.Knowledge().Profiles) != 0 || len(k.Knowledge().Handoffs) != 0 {
+	if len(k.Efforts()) != 0 || len(k.Knowledge().Profiles) != 0 || len(k.Knowledge().Handoffs) != 0 || len(k.Knowledge().Phrases) != 0 {
 		t.Errorf("the knowledge base kept what could not be saved: %+v", k.Knowledge())
 	}
 }
@@ -227,5 +230,83 @@ func TestAnEffortEditIsMadeWholeOrNotAtAll(t *testing.T) {
 	}
 	if code := edit(`{"name":"Sprockets","shelved":true}`); code != http.StatusInternalServerError || p.puts != 1 {
 		t.Errorf("renaming a shelved effort and shelving it = %d after %d writes, want 500 after one", code, p.puts)
+	}
+}
+
+func TestPhrasesAreMadeChangedAndRemovedOverTheRoutes(t *testing.T) {
+	f := newFixture(t)
+	code, body := f.do(http.MethodPost, "/api/phrases", `{"name":"changes_required","text":"CHANGES REQUIRED"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("adding a phrase = %d %s", code, body)
+	}
+	var made struct{ ID string }
+	if err := json.Unmarshal([]byte(body), &made); err != nil || made.ID == "" {
+		t.Fatalf("adding a phrase answered %q", body)
+	}
+	if got := f.state().Knowledge.Phrases; len(got) != 1 || got[0] != (kb.Phrase{ID: made.ID, Name: "changes_required", Text: "CHANGES REQUIRED"}) {
+		t.Fatalf("knowledge.phrases = %+v", got)
+	}
+
+	code, body = f.do(http.MethodPost, "/api/phrases", `{"name":"changes_required","text":"x"}`, nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != "a phrase already has that name" {
+		t.Errorf("a name taken = %d %q", code, body)
+	}
+	if code := f.post("/api/phrases", `{`); code != http.StatusBadRequest {
+		t.Errorf("a bad body = %d, want 400", code)
+	}
+
+	if code := f.post("/api/phrases/"+made.ID, `{"text":"NEEDS WORK"}`); code != http.StatusNoContent {
+		t.Fatalf("changing a text = %d", code)
+	}
+	if got := f.state().Knowledge.Phrases[0]; got.Name != "changes_required" || got.Text != "NEEDS WORK" {
+		t.Errorf("after changing only the text: %+v", got)
+	}
+	code, body = f.do(http.MethodPost, "/api/phrases/"+made.ID, `{"text":"two\nlines"}`, nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != "a phrase's text is one line" {
+		t.Errorf("a text of two lines = %d %q", code, body)
+	}
+	if code := f.post("/api/phrases/nope", `{"text":"x"}`); code != http.StatusBadRequest {
+		t.Errorf("changing a phrase that is not there = %d, want 400", code)
+	}
+
+	if code, _ := f.do(http.MethodPost, "/api/handoffs", `{"name":"Review Request","text":"{{phrases.changes_required}}"}`, nil); code != http.StatusOK {
+		t.Fatalf("adding a handoff = %d", code)
+	}
+	code, body = f.do(http.MethodPost, "/api/phrases/"+made.ID, `{"name":"renamed"}`, nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != `the handoff "Review Request" uses that phrase` {
+		t.Errorf("renaming a phrase in use = %d %q", code, body)
+	}
+	code, body = f.do(http.MethodDelete, "/api/phrases/"+made.ID, "", nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != `the handoff "Review Request" uses that phrase` {
+		t.Errorf("removing a phrase in use = %d %q", code, body)
+	}
+	if got := f.state().Knowledge.Phrases; len(got) != 1 || got[0].Name != "changes_required" {
+		t.Errorf("after the refused ones: %+v", got)
+	}
+
+	other := func() string {
+		code, body := f.do(http.MethodPost, "/api/phrases", `{"name":"work_approved","text":"WORK APPROVED"}`, nil)
+		var made struct{ ID string }
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &made) != nil {
+			t.Fatalf("adding a phrase = %d %s", code, body)
+		}
+		return made.ID
+	}()
+	if code, body := f.do(http.MethodDelete, "/api/phrases/"+other, "", nil); code != http.StatusNoContent {
+		t.Errorf("removing a phrase = %d %s", code, body)
+	}
+	if code, _ := f.do(http.MethodDelete, "/api/phrases/"+other, "", nil); code != http.StatusBadRequest {
+		t.Errorf("removing a phrase that is gone = %d, want 400", code)
+	}
+	if got := f.state().Knowledge.Phrases; len(got) != 1 {
+		t.Errorf("after removing one: %+v", got)
+	}
+}
+
+func TestPhrasesAreAnEmptyListInTheSnapshotUntilOneIsMade(t *testing.T) {
+	f := newFixture(t)
+	_, body := f.do(http.MethodGet, "/api/sessions", "", nil)
+	if !strings.Contains(body, `"phrases":[]`) {
+		t.Errorf("the snapshot has no empty phrases list: %s", body)
 	}
 }

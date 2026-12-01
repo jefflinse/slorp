@@ -1041,7 +1041,7 @@ const viewOn = v => VIEWS.includes(v) && (v !== 'attention' || state.legacyAtten
 /* The views the top bar names, in its order; Settings is reached by its own button, and what the local model has done from the model's name. Pull requests are named only while GitHub is turned on to list them. */
 const nav = () => VIEWS.filter(v => viewOn(v) && v !== 'settings' && v !== 'log' && !(v === 'pulls' && pullsOff()));
 const VIEW_NAMES = { pulls: 'PRs' };
-const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
+const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, phraseSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
   handled: {}, moved: {}, sessMoved: {}, extra: [], arrived: {}, collapsed: {}, left: {}, showHandled: false, variant: {}, rawOpen: {},
   actSel: null, pullSel: null, journalSel: null, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
 let state = fresh();
@@ -2374,7 +2374,7 @@ let capabilities = {};
 let platform = '', terminal = { apps: [], default: '' };
 const onMac = () => platform ? platform === 'darwin' : /Mac/.test(navigator.platform);
 const historyReading = new Set();
-let knowledge = { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
+let knowledge = { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
 let providerLimits = [];
 /* Fetches a closed session's timeline, once per time it closes. */
 const archiveAsked = {};
@@ -2424,7 +2424,7 @@ async function refresh(force) {
     capabilities = data.capabilities || {};
     platform = data.platform || '';
     terminal = { apps: [], default: '', ...data.terminal };
-    knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], ...(data.knowledge || knowledge) };
+    knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], ...(data.knowledge || knowledge) };
     adoptStartDefaults();
     integrations = data.integrations || [];
     lookups = data.lookups || [];
@@ -4110,7 +4110,8 @@ function profilesBody() {
 }
 
 /* The handoffs: messages that carry what one session last said to another. What a handoff's text names between
-   double braces is filled in from the session it is sent from; anything else in braces is left as written. */
+   double braces is filled in from the session it is sent from, and a phrase it names as phrases.name with that
+   phrase's text; anything else in braces is left as written, and nothing filled in is filled in again. */
 const HANDOFF_VARS = [
   ['response', 'what the session last said', s => s.lastReply || ''],
   ['prompt', 'what you last said to it', s => s.lastPrompt || ''],
@@ -4120,7 +4121,10 @@ const HANDOFF_VARS = [
 ];
 const HANDOFF_STARTER = 'Another session has finished its work. Please review it and report what you find:\n\n---\n{{response}}\n---';
 const handoffById = id => knowledge.handoffs.find(h => h.id === id);
-const handoffText = (text, s) => text.replace(/\{\{\s*(\w+)\s*\}\}/g, (all, name) => { const v = HANDOFF_VARS.find(([k]) => k === name); return v ? v[2](s) : all; });
+const handoffText = (text, s) => text.replace(/\{\{\s*(\w+(?:\.\w+)?)\s*\}\}/g, (all, name) => {
+  const p = knowledge.phrases.find(x => `phrases.${x.name}` === name), v = HANDOFF_VARS.find(([k]) => k === name);
+  return p ? p.text : v ? v[2](s) : all;
+});
 /* Adds a handoff with a message to start from, and opens it to be edited. */
 function addHandoff(name, done) {
   return fetch('/api/handoffs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, text: HANDOFF_STARTER }) })
@@ -4136,7 +4140,8 @@ function handoffForm(h) {
   return `<form class="prompt handoff" data-form="handoff" data-id="${h.id}">
       <input name="name" data-keep="handoff-${h.id}-name" value="${esc(h.name)}" maxlength="60" required autocomplete="off" aria-label="Handoff name">
       <textarea name="text" class="mono" data-keep="handoff-${h.id}-text" maxlength="20000" spellcheck="false" required aria-label="Handoff message">${esc(h.text)}</textarea>
-      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}.</span><span><button class="btn go">Save</button></span></div>
+      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}.${knowledge.phrases.length
+        ? ` ${listOf(knowledge.phrases.map(p => `<code class="mono">{{phrases.${esc(p.name)}}}</code>`))} ${knowledge.phrases.length === 1 ? 'is the phrase' : 'are the phrases'} above.` : ''}</span><span><button class="btn go">Save</button></span></div>
     </form>`;
 }
 function handoffsBody() {
@@ -4150,6 +4155,47 @@ function handoffsBody() {
   }).join('');
   return `${cards || '<div class="none">No handoffs yet. Without one, Send To sends a response just as it was written, unless you change it first.</div>'}
     <form class="add" data-form="handoffs"><input name="name" data-keep="handoffs-name" placeholder="Name, such as Review Request" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Handoff</button></form>`;
+}
+
+/* The phrases: lines of text a handoff asks a session to end its response with, each named in a handoff's text
+   as {{phrases.name}}. */
+const phraseById = id => knowledge.phrases.find(p => p.id === id);
+/* Adds a phrase, and says why when the service would not have it. */
+function addPhrase(name, text, done) {
+  return fetch('/api/phrases', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, text }) })
+    .then(async res => {
+      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+      if (done) done();
+      refresh(true);
+    }).catch(serviceSaid);
+}
+/* Removes a phrase, and says why when the service would not. */
+function removePhrase(id) {
+  fetch(`/api/phrases/${id}`, { method: 'DELETE' })
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); toast('Removed'); })
+    .catch(serviceSaid)
+    .finally(() => refresh(true));
+}
+/* The boxes a phrase is edited in, kept when Save is pressed. */
+function phraseForm(p) {
+  return `<form class="prompt handoff" data-form="phrase" data-id="${p.id}">
+      <input name="name" class="mono" data-keep="phrase-${p.id}-name" value="${esc(p.name)}" maxlength="40" required spellcheck="false" autocomplete="off" aria-label="Phrase name">
+      <input name="text" data-keep="phrase-${p.id}-text" value="${esc(p.text)}" required spellcheck="false" autocomplete="off" aria-label="Phrase text">
+      <div class="send"><span>A name is lower-case letters, digits and underscores, starting with a letter. The text is one line.</span><span><button class="btn go">Save</button></span></div>
+    </form>`;
+}
+function phrasesBody() {
+  if (!phraseById(state.phraseSel)) state.phraseSel = null;
+  const cards = knowledge.phrases.map(p => {
+    const open = state.phraseSel === p.id;
+    return `<div class="card profile" data-phrase="${p.id}"><span class="glyph">${esc(p.name[0].toUpperCase())}</span>
+      <div class="body"><div class="nm mono">{{phrases.${esc(p.name)}}}</div><div class="why">${esc(p.text)}</div></div>
+      <span class="does"><button class="btn" data-act="phraseSel" data-id="${p.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button></span>
+      <button class="x" data-act="phraseRemove" data-id="${p.id}" title="Remove" aria-label="Remove">×</button></div>${open ? phraseForm(p) : ''}`;
+  }).join('');
+  return `${cards || '<div class="none">No phrases yet. Add one with a name and the line it stands for.</div>'}
+    <form class="add" data-form="phrases"><input name="name" class="mono" data-keep="phrases-name" placeholder="Name, such as changes_required" maxlength="40" required spellcheck="false" autocomplete="off" aria-label="New phrase name">
+    <input name="text" data-keep="phrases-text" placeholder="Text, such as CHANGES REQUIRED" required spellcheck="false" autocomplete="off" aria-label="New phrase text"><button class="btn go">Add Phrase</button></form>`;
 }
 
 /* The response being sent on: the session it is from, all of what that session last said, the handoff it is
@@ -4457,7 +4503,7 @@ const keys = () => [[`1 – ${nav().length}`, nav().map(v => VIEW_NAMES[v] || ca
 const SETTINGS_LEDE = {
   general: 'How this page looks and behaves.',
   start: 'A profile is a named set of what a new session starts with: what it runs on, where, and how. The New Session dialog offers them and opens with the default one, when there is one. Whatever a profile sets can still be changed there before a session is started.',
-  handoffs: 'A handoff is a message that carries what one session last said to another, wrapped however you like. Send To, beside a session\'s latest response, offers them. Nothing is sent until you have read it over and pressed Send.',
+  handoffs: 'A handoff is a message that carries what one session last said to another, wrapped however you like. Send To, beside a session\'s latest response, offers them. Nothing is sent until you have read it over and pressed Send. A phrase is a line of text a handoff asks a session to end its response with: a handoff names one as <code class="mono">{{phrases.name}}</code>, and the phrase\'s text is sent in its place.',
   integrations: 'What Slorp is connected to: the agents whose sessions it watches, and the tools it reads.',
   model: 'Summaries, suggested replies, automatic filing and wrap-ups are written by a model on a server you choose, usually one running on this machine. What your sessions say is sent to that server and nowhere else.',
   prompts: 'What the local model is told before each piece of work it does for Slorp. A change takes effect with the next thing the model writes.',
@@ -4466,7 +4512,8 @@ const SETTINGS_LEDE = {
 function settingsBody(sec) {
   if (sec === 'general') return generalBody();
   if (sec === 'start') return live ? profilesBody() : '<div class="none">Sessions are started through the Slorp service, which this demo is not connected to.</div>';
-  if (sec === 'handoffs') return live ? handoffsBody() : '<div class="none">Handoffs are kept by the Slorp service, which this demo is not connected to.</div>';
+  if (sec === 'handoffs') return live ? `<div class="label">Phrases</div>${phrasesBody()}<div class="label" style="margin-top:34px">Handoffs</div>${handoffsBody()}`
+    : '<div class="none">Handoffs are kept by the Slorp service, which this demo is not connected to.</div>';
   if (sec === 'model') return live ? modelBody() : '<div class="none">The demo has no local model to report on.</div>';
   if (sec === 'prompts') return live ? promptsBody() : '<div class="none">The demo has no local model to instruct.</div>';
   if (sec === 'keys') return `<dl class="facts keys">${keys().map(([k, what]) => `<dt class="mono">${k}</dt><dd>${what}</dd>`).join('')}</dl>`;
@@ -4707,6 +4754,8 @@ const actions = {
   profileRemove: d => { api('DELETE', `/api/profiles/${d.id}`, null, () => toast('Removed')); return false; },
   handoffSel: d => { state.handoffSel = state.handoffSel === d.id ? null : d.id; },
   handoffRemove: d => { api('DELETE', `/api/handoffs/${d.id}`, null, () => toast('Removed')); return false; },
+  phraseSel: d => { state.phraseSel = state.phraseSel === d.id ? null : d.id; },
+  phraseRemove: d => { removePhrase(d.id); return false; },
   handoffOpen: d => openHandoff(d.id),
   handoffRead: () => { if (handoff && !handoff.reading) readWhole(handoff); },
   handoffEdit: () => { modal = handoff = null; state.setSel = 'handoffs'; go('settings'); },
@@ -5199,6 +5248,16 @@ document.addEventListener('submit', e => {
   if (sec === 'handoffs') { addHandoff(f.name.trim(), clear); return; }
   if (sec === 'handoff') {
     ask(`/api/handoffs/${form.dataset.id}`, { name: f.name, text: f.text }, () => { form.querySelectorAll('[data-keep]').forEach(el => el.removeAttribute('data-keep')); toast('Saved'); });
+    return;
+  }
+  if (sec === 'phrases') { addPhrase(f.name.trim(), f.text.trim(), clear); return; }
+  if (sec === 'phrase') {
+    const p = phraseById(form.dataset.id), name = f.name.trim(), text = f.text.trim();
+    if (!p) return;
+    const changes = { ...(name !== p.name && { name }), ...(text !== p.text && { text }) };
+    const saved = () => { form.querySelectorAll('[data-keep]').forEach(el => el.removeAttribute('data-keep')); toast('Saved'); };
+    if (Object.keys(changes).length) ask(`/api/phrases/${p.id}`, changes, saved);
+    else { saved(); render(); }
     return;
   }
   if (sec === 'handoffSend') { if (f.text?.trim()) sendHandoff(f.text.trim()); return; }

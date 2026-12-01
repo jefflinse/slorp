@@ -1,0 +1,146 @@
+{
+  "about": "What a handoff's text comes to once its variables are filled in. The page's handoffText and internal/workflow's Fill are both tested against every case here, so that Send To and a run cannot come to different messages. vars are by variable name; phrases are the phrases known, none when left out.",
+  "fill": [
+    {
+      "name": "a response on its own",
+      "text": "{{response}}",
+      "vars": { "response": "Done. I added the cache.", "prompt": "Build the cache", "session": "Builder", "directory": "/work/app", "branch": "feature" },
+      "want": "Done. I added the cache."
+    },
+    {
+      "name": "every variable of Send To",
+      "text": "{{session}} in {{directory}} on {{branch}} was asked:\n{{prompt}}\nand said:\n{{response}}",
+      "vars": { "response": "Done.", "prompt": "Build the cache", "session": "Builder", "directory": "/work/app", "branch": "feature" },
+      "want": "Builder in /work/app on feature was asked:\nBuild the cache\nand said:\nDone."
+    },
+    {
+      "name": "a variable named twice",
+      "text": "{{branch}} and again {{branch}}",
+      "vars": { "response": "", "prompt": "", "session": "", "directory": "", "branch": "main" },
+      "want": "main and again main"
+    },
+    {
+      "name": "a variable with nothing to give",
+      "text": "on [{{branch}}]",
+      "vars": { "response": "r", "prompt": "p", "session": "s", "directory": "d", "branch": "" },
+      "want": "on []"
+    },
+    {
+      "name": "spaces inside the braces",
+      "text": "{{ response }} / {{  session}} / {{branch  }}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "R / S / B"
+    },
+    {
+      "name": "a tab, a line break and a no-break space inside the braces",
+      "text": "{{\tresponse\t}} / {{\nsession\n}} / {{ branch }}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "R / S / B"
+    },
+    {
+      "name": "space between the braces themselves is no variable",
+      "text": "{ {response} } and { { response } }",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "{ {response} } and { { response } }"
+    },
+    {
+      "name": "a name that is no variable is left as written",
+      "text": "{{nope}} {{Response}} {{RESPONSE}} {{response}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "{{nope}} {{Response}} {{RESPONSE}} R"
+    },
+    {
+      "name": "a variable Send To does not have is left as written",
+      "text": "{{input}} then {{response}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "{{input}} then R"
+    },
+    {
+      "name": "what a response says in braces is not filled in again",
+      "text": "---\n{{response}}\n---",
+      "vars": { "response": "It renders {{prompt}} and {{ session }} as written.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "---\nIt renders {{prompt}} and {{ session }} as written.\n---"
+    },
+    {
+      "name": "dollar signs in a response stay as they are",
+      "text": "said: {{response}}",
+      "vars": { "response": "It costs $& and $1, $$ and $`.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "said: It costs $& and $1, $$ and $`."
+    },
+    {
+      "name": "text that is not plain ASCII",
+      "text": "{{session}}: {{response}}",
+      "vars": { "response": "Fertig — größer, 完成 ✅", "prompt": "P", "session": "Prüfer", "directory": "D", "branch": "B" },
+      "want": "Prüfer: Fertig — größer, 完成 ✅"
+    },
+    {
+      "name": "a phrase",
+      "text": "End with this line:\n{{phrases.changes_required}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" }, { "name": "work_approved", "text": "WORK APPROVED" } ],
+      "want": "End with this line:\nCHANGES REQUIRED"
+    },
+    {
+      "name": "a phrase with spaces inside the braces",
+      "text": "{{ phrases.work_approved }}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" }, { "name": "work_approved", "text": "WORK APPROVED" } ],
+      "want": "WORK APPROVED"
+    },
+    {
+      "name": "a review request that asks for one of two phrases",
+      "text": "Here is the work to review:\n---\n{{response}}\n---\n\nIf changes are needed, your response MUST end with this exact text as the final line:\n{{phrases.changes_required}}\n\nIf you are satisfied, your response MUST end with this exact text as the final line:\n{{phrases.work_approved}}",
+      "vars": { "response": "I added the cache.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" }, { "name": "work_approved", "text": "WORK APPROVED" } ],
+      "want": "Here is the work to review:\n---\nI added the cache.\n---\n\nIf changes are needed, your response MUST end with this exact text as the final line:\nCHANGES REQUIRED\n\nIf you are satisfied, your response MUST end with this exact text as the final line:\nWORK APPROVED"
+    },
+    {
+      "name": "a phrase nobody made is left as written",
+      "text": "{{phrases.missing}} {{phrases.changes_required}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" } ],
+      "want": "{{phrases.missing}} CHANGES REQUIRED"
+    },
+    {
+      "name": "a phrase is named exactly, case and all",
+      "text": "{{phrases.Changes_Required}} {{Phrases.changes_required}} {{phrases.changes_required}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" } ],
+      "want": "{{phrases.Changes_Required}} {{Phrases.changes_required}} CHANGES REQUIRED"
+    },
+    {
+      "name": "with no phrases, one named is left as written",
+      "text": "{{phrases.changes_required}} {{response}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "want": "{{phrases.changes_required}} R"
+    },
+    {
+      "name": "dotted names that are no phrase are left as written",
+      "text": "{{phrases}} {{phrases.}} {{.changes_required}} {{session.name}} {{phrases.changes_required.text}} {{phrases . changes_required}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" } ],
+      "want": "{{phrases}} {{phrases.}} {{.changes_required}} {{session.name}} {{phrases.changes_required.text}} {{phrases . changes_required}}"
+    },
+    {
+      "name": "a phrase and a variable of one name are told apart",
+      "text": "{{phrases.response}} is not {{response}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "response", "text": "RESPONSE GIVEN" } ],
+      "want": "RESPONSE GIVEN is not R"
+    },
+    {
+      "name": "what a phrase says in braces is not filled in again",
+      "text": "{{phrases.odd}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "odd", "text": "SEE {{response}} AND {{phrases.odd}}" } ],
+      "want": "SEE {{response}} AND {{phrases.odd}}"
+    },
+    {
+      "name": "a phrase a response names is not filled in",
+      "text": "{{response}}",
+      "vars": { "response": "I was told to end with {{phrases.changes_required}}.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" } ],
+      "want": "I was told to end with {{phrases.changes_required}}."
+    }
+  ]
+}

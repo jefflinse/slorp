@@ -947,3 +947,148 @@ func TestHandoffs(t *testing.T) {
 		t.Error("removing a handoff that is gone was accepted")
 	}
 }
+
+func TestPhrases(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	if got := k.Knowledge().Phrases; got == nil || len(got) != 0 {
+		t.Errorf("Phrases = %v before any is added, want an empty list", got)
+	}
+	first, err := k.AddPhrase(kb.Phrase{ID: "mine", Name: " changes_required ", Text: "  CHANGES REQUIRED\n"})
+	must(t, err)
+	second, err := k.AddPhrase(kb.Phrase{Name: "work_approved", Text: "WORK APPROVED"})
+	must(t, err)
+	want := []kb.Phrase{
+		{ID: first, Name: "changes_required", Text: "CHANGES REQUIRED"},
+		{ID: second, Name: "work_approved", Text: "WORK APPROVED"},
+	}
+	if got := k.Knowledge().Phrases; !strings.HasPrefix(first, "ph") || first == second || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Phrases = %+v, want %+v", got, want)
+	}
+
+	set := func(p kb.Phrase) error {
+		return k.EditPhrase(p.ID, func(q *kb.Phrase) error { *q = p; return nil })
+	}
+	bad := map[string]kb.Phrase{
+		"no name":                         {Text: "x"},
+		"a blank name":                    {Name: "  ", Text: "x"},
+		"a name with a capital":           {Name: "Done", Text: "x"},
+		"a name that starts with a digit": {Name: "1st", Text: "x"},
+		"a name with a dash":              {Name: "a-b", Text: "x"},
+		"a name with a space":             {Name: "a b", Text: "x"},
+		"a name with a dot":               {Name: "a.b", Text: "x"},
+		"a name of 41 characters":         {Name: "a" + strings.Repeat("b", 40), Text: "x"},
+		"a name another has":              {Name: "changes_required", Text: "x"},
+		"no text":                         {Name: "x"},
+		"a blank text":                    {Name: "x", Text: " \n "},
+		"a text of two lines":             {Name: "x", Text: "a\nb"},
+		"a text with a carriage return":   {Name: "x", Text: "a\rb"},
+		"a text of 201 runes":             {Name: "x", Text: strings.Repeat("é", 201)},
+		"a text another has":              {Name: "x", Text: "changes required"},
+	}
+	for name, p := range bad {
+		if _, err := k.AddPhrase(p); err == nil {
+			t.Errorf("a phrase with %s was accepted", name)
+		}
+		p.ID = second
+		if err := set(p); err == nil {
+			t.Errorf("a phrase changed to have %s was accepted", name)
+		}
+	}
+	if err := set(kb.Phrase{ID: "nope", Name: "x", Text: "x"}); err == nil {
+		t.Error("changing a phrase that does not exist was accepted")
+	}
+	if err := k.EditPhrase(second, func(p *kb.Phrase) error { p.Text = "Changed"; return errors.New("no") }); err == nil {
+		t.Error("an edit that failed was accepted")
+	}
+	if after := k.Knowledge().Phrases; !reflect.DeepEqual(after, want) {
+		t.Errorf("after the rejected ones: %+v, want %+v", after, want)
+	}
+
+	must(t, k.EditPhrase(second, func(p *kb.Phrase) error {
+		p.ID, p.Name, p.Text = "other", "all_good", strings.Repeat("é", 200)
+		return nil
+	}))
+	want[1] = kb.Phrase{ID: second, Name: "all_good", Text: strings.Repeat("é", 200)}
+	must(t, set(want[1]))
+	must(t, set(kb.Phrase{ID: first, Name: "changes_required", Text: "CHANGES REQUIRED"}))
+	if got := k.Knowledge().Phrases; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after changing one: %+v, want %+v", got, want)
+	}
+	if after := testdb.KB(t, st).Knowledge().Phrases; !reflect.DeepEqual(after, want) {
+		t.Errorf("after reopening: %+v, want %+v", after, want)
+	}
+	must(t, k.RemovePhrase(first))
+	if got := k.Knowledge().Phrases; !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("after removing one: %+v, want %+v", got, want[1:])
+	}
+	if err := k.RemovePhrase(first); err == nil {
+		t.Error("removing a phrase that is gone was accepted")
+	}
+}
+
+func TestAPhraseAHandoffUsesCannotBeRenamedOrRemoved(t *testing.T) {
+	k := testdb.KB(t, testdb.Open(t))
+	used, err := k.AddPhrase(kb.Phrase{Name: "changes_required", Text: "CHANGES REQUIRED"})
+	must(t, err)
+	free, err := k.AddPhrase(kb.Phrase{Name: "work_approved", Text: "WORK APPROVED"})
+	must(t, err)
+	_, err = k.AddHandoff(kb.Handoff{Name: "Review Request", Text: "{{response}}\nEnd with {{ phrases.changes_required }}"})
+	must(t, err)
+	before := k.Knowledge()
+
+	err = k.EditPhrase(used, func(p *kb.Phrase) error { p.Name = "renamed"; return nil })
+	if err == nil || !strings.Contains(err.Error(), `the handoff "Review Request" uses that phrase`) {
+		t.Errorf("renaming a phrase a handoff uses = %v", err)
+	}
+	err = k.RemovePhrase(used)
+	if err == nil || !strings.Contains(err.Error(), `the handoff "Review Request" uses that phrase`) {
+		t.Errorf("removing a phrase a handoff uses = %v", err)
+	}
+	if after := k.Knowledge(); !reflect.DeepEqual(after, before) {
+		t.Errorf("after the refused ones: %+v, want %+v", after, before)
+	}
+
+	must(t, k.EditPhrase(used, func(p *kb.Phrase) error { p.Text = "NEEDS WORK"; return nil }))
+	must(t, k.EditPhrase(used, func(p *kb.Phrase) error { p.Name = "changes_required"; return nil }))
+	must(t, k.EditPhrase(free, func(p *kb.Phrase) error { p.Name = "approved"; return nil }))
+	must(t, k.RemovePhrase(free))
+}
+
+func TestAHandoffMayNameAPhraseThatDoesNotExist(t *testing.T) {
+	k := testdb.KB(t, testdb.Open(t))
+	id, err := k.AddHandoff(kb.Handoff{Name: "Ask", Text: "{{phrases.missing}}"})
+	must(t, err)
+	must(t, k.EditHandoff(id, func(h *kb.Handoff) error { h.Text = "{{phrases.other}} {{response}}"; return nil }))
+	phrase, err := k.AddPhrase(kb.Phrase{Name: "other", Text: "OTHER"})
+	must(t, err)
+	if err := k.RemovePhrase(phrase); err == nil {
+		t.Error("removing a phrase a handoff came to name was accepted")
+	}
+}
+
+func TestPhraseNames(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"no variables", "plain text", []string{}},
+		{"only variables", "{{response}} {{session}}", []string{}},
+		{"one", "{{phrases.done}}", []string{"done"}},
+		{"spaces inside the braces", "{{ phrases.done }}{{\u00a0phrases.fine\u3000}}", []string{"done", "fine"}},
+		{"each once, in the order first written", "{{phrases.b}} {{phrases.a}} {{phrases.b}}", []string{"b", "a"}},
+		{"a group that is not phrases", "{{session.name}} {{Phrases.a}}", []string{}},
+		{"more than two parts", "{{phrases.a.b}}", []string{}},
+		{"an empty part", "{{phrases.}} {{phrases}} {{.a}}", []string{}},
+		{"a space around the dot", "{{phrases . a}}", []string{}},
+		{"single braces", "{phrases.a} {{phrases.a}", []string{}},
+		{"braces around one", "{{{{phrases.a}}}}", []string{"a"}},
+		{"a name that is not ASCII", "{{phrases.é}}", []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := kb.PhraseNames(c.text); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("PhraseNames(%q) = %#v, want %#v", c.text, got, c.want)
+			}
+		})
+	}
+}

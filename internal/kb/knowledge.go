@@ -66,6 +66,8 @@ type Knowledge struct {
 	Profiles []Profile `json:"profiles"`
 	// Handoffs are offered when what a session said is sent to another.
 	Handoffs []Handoff `json:"handoffs"`
+	// Phrases are lines a handoff asks a session to end its response with.
+	Phrases []Phrase `json:"phrases"`
 }
 
 // Sections of the knowledge base, as Add and Remove name them.
@@ -108,6 +110,7 @@ func (s *Store) Knowledge() Knowledge {
 		Workspaces: append([]Workspace{}, k.Workspaces...),
 		Profiles:   profiles,
 		Handoffs:   append([]Handoff{}, k.Handoffs...),
+		Phrases:    append([]Phrase{}, k.Phrases...),
 	}
 }
 

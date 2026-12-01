@@ -870,6 +870,38 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		edited(w, k.RemoveHandoff(r.PathValue("id")))
 	})
 
+	mux.HandleFunc("POST /api/phrases", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Phrase
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id, err := k.AddPhrase(in)
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]string{"id": id})
+	})
+
+	// A change to a phrase says only what is changed.
+	mux.HandleFunc("POST /api/phrases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var said json.RawMessage
+		if !readJSON(w, r, &said) {
+			return
+		}
+		edited(w, k.EditPhrase(r.PathValue("id"), func(p *kb.Phrase) error {
+			if json.Unmarshal(said, p) != nil {
+				return errors.New("bad request body")
+			}
+			return nil
+		}))
+	})
+
+	mux.HandleFunc("DELETE /api/phrases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		edited(w, k.RemovePhrase(r.PathValue("id")))
+	})
+
 	mux.HandleFunc("POST /api/sessions/{id}/effort", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Effort string `json:"effort"`
