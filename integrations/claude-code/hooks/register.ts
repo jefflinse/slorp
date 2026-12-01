@@ -15,6 +15,12 @@ const REFUSED_FOR_NOW = new Set([408, 429])
 const NEEDS_PERSON = new Set(['ExitPlanMode'])
 /** How long what a response says is gathered before it is sent on. */
 const SAY_MS = 100
+/**
+ * Where a prompt comes from when it is the session's own work coming back to
+ * it and no message of anyone's: a background task's notification, or a note
+ * between an agent and its observer.
+ */
+const OWN_WORK = new Set(['task-notification', 'observer', 'observer-activity'])
 /** How many submitted replies are kept waiting for the turn each begins. */
 const SUBMITTED_KEPT = 16
 /** How much of why a reply was dropped is passed on. */
@@ -339,8 +345,8 @@ async function askSlorp($: EngineInterface, tool: string, input: unknown, agentI
  * prompt, telling Slorp how each went until Slorp takes it, and never
  * submitting one again; alongside, it reports turn events in the order they
  * came: each turn of the session's own loop by its id as it begins, with the
- * reply that began it, and as it ends, with why, and each prompt that enters
- * a turn already running. It also passes on the text of
+ * reply that began it, and as it ends, with why, and each message that enters
+ * a turn already running, which the session's own background work is not. It also passes on the text of
  * each response of the session's own loop as it is written, passing every
  * piece of the response on as it came. A permission prompt, a
  * subagent's included, is offered
@@ -386,7 +392,7 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     const sent = await next(e)
-    if (e.turnId !== undefined && sent.drop === undefined) report($, 'turn.join', { turnId: e.turnId })
+    if (e.turnId !== undefined && sent.drop === undefined && !OWN_WORK.has(e.origin?.kind)) report($, 'turn.join', { turnId: e.turnId })
     return sent
   })
 

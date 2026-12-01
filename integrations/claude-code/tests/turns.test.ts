@@ -105,6 +105,26 @@ describe('how a turn ended', () => {
     expect(events[1]).toEqual({ agent: 'claude', sessionId: 'ses_1', type: 'turn.join', turnId: 't1' })
   })
 
+  test('is told of no join when what entered a running turn is the session\'s own work coming back', async ($, on) => {
+    const clock = mock.clock(on)
+    mock.env(on, {})
+    const events = slorp(on)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    await $.prompt.submit(typed('begin'))
+    await $.turn.start({ text: 'begin', turnId: 't1' })
+    for (const kind of ['task-notification', 'observer', 'observer-activity'] as const)
+      await $.prompt.submit({ ...typed('<task-notification>done</task-notification>', 't1'), origin: { kind } })
+    await $.turn.complete(ended('t1', 'Done.', 'answer'))
+    await $.prompt.submit(typed('next'))
+    await $.turn.start({ text: 'next', turnId: 't2' })
+    for (const origin of [{ kind: 'peer' as const }, { kind: 'scheduled-trigger' as const }, { kind: 'unclassified' as const }, { kind: 'bridge' as const }])
+      await $.prompt.submit({ ...typed('and this', 't2'), origin })
+    await $.turn.complete(ended('t2', 'Done.', 'answer'))
+    await clock.advance(100)
+    expect(events.map(e => [e.type, e.turnId])).toEqual([['turn.start', 't1'], ['turn.complete', 't1'],
+      ['turn.start', 't2'], ['turn.join', 't2'], ['turn.join', 't2'], ['turn.join', 't2'], ['turn.join', 't2'], ['turn.complete', 't2']])
+  })
+
   test('is told in the order it came, though Slorp is slow to take the first', async ($, on) => {
     const clock = mock.clock(on)
     mock.env(on, {})
