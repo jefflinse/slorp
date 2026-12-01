@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,4 +303,31 @@ func TestRunsFinishedTheMomentTheyBeginAreKeptAsAnyThatEnded(t *testing.T) {
 	if got := r.runs(); slices.Contains(got, mine) {
 		t.Errorf("the hub was told the run's sessions are %v", got)
 	}
+}
+
+func TestASessionIsJudgedAtWorkAndItsResponseTakenFromOneSightOfIt(t *testing.T) {
+	r := newRig(t)
+	prompted := time.Now().Add(time.Second)
+	mine := r.mine("The previous reply.", func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, prompted })
+	r.mu.Lock()
+	r.onEnds = func(session string) {
+		r.h.Apply("opencode", session, func(s *hub.Session) {
+			s.End(hub.Ended{Turn: "t1", Answer: "The new reply.", Outcome: hub.EndAnswered, At: prompted.Add(time.Second)})
+			s.Status, s.LastReply = hub.Idle, "The new reply."
+		})
+	}
+	r.mu.Unlock()
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	equal(t, "problems", problems, []string{"The session is at work."})
+	if id != "" {
+		t.Errorf("a run was begun, which sent %q", r.oc.texts())
+	}
+}
+
+func TestAnAnswerAgentAndHubCutIsReadWholeWhateverItsTailEndsWith(t *testing.T) {
+	r := newRig(t)
+	id := r.begin(r.loop(1, "oc"), "the task")
+	r.answer(id, "impl", "…"+strings.Repeat("y", hub.ReplyLimit-2)+"\n\n")
+	r.only(id, workflow.HeldCut)
+	equal(t, "started", r.oc.texts(), []string{"Do the task."})
 }

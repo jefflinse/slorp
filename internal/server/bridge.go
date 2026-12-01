@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/hub"
 )
@@ -137,6 +138,9 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 		s.PromptAt, s.LastPrompt = time.UnixMilli(b.PromptAt), first(b.LastPrompt, 8000)
 	}
 	s.LastReply = hub.Tail(b.LastReply, hub.ReplyLimit)
+	if hub.MayBeCut(b.LastReply) && utf8.RuneCountInString(b.LastReply) <= hub.ReplyLimit {
+		s.LastReply = b.LastReply
+	}
 	var dropped int
 	s.Said, dropped = hub.Kept(b.Said)
 	s.SaidEarlier = max(0, b.SaidEarlier) + dropped

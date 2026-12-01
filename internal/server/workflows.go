@@ -29,7 +29,7 @@ func wholeReply(ctx context.Context, history map[string]History, s hub.Session, 
 	case read == nil:
 		return kept, false, "this agent keeps no record Slorp can read"
 	}
-	said, err := read(ctx, s.ID, strings.TrimLeft(kept, "…�"))
+	said, err := read(ctx, s.ID, strings.TrimSpace(strings.TrimLeft(kept, "…�")))
 	switch {
 	case err != nil:
 		return kept, false, err.Error()

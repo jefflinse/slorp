@@ -308,7 +308,7 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	switch {
 	case s.Status == hub.Waiting || s.Pending != nil:
 		problems = append(problems, "The session is waiting on you.")
-	case atWork(s, e.p.Hub.Ends(s.ID)):
+	case atWork(s, s.Ends):
 		problems = append(problems, "The session is at work.")
 	}
 	if !s.CanReply {

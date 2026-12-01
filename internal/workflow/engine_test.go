@@ -86,6 +86,18 @@ func (s spy) Enqueue(session, text string) (hub.Reply, error) {
 	return s.Hub.Enqueue(session, text)
 }
 
+// Ends does what the rig's onEnds says, once, before it reads a session's ends.
+func (s spy) Ends(session string) []hub.Ended {
+	s.r.mu.Lock()
+	f := s.r.onEnds
+	s.r.onEnds = nil
+	s.r.mu.Unlock()
+	if f != nil {
+		f(session)
+	}
+	return s.Hub.Ends(session)
+}
+
 func (s spy) SetRuns(sessions []string, items []hub.Item) {
 	s.r.mu.Lock()
 	s.r.running = slices.Clone(sessions)
@@ -233,6 +245,8 @@ type rig struct {
 	checks  int
 	queues  []string
 	running []string
+	// onEnds is done once, the next time the engine reads a session's ends.
+	onEnds func(session string)
 	// first is the id of the message each session was started with, as
 	// its launcher was given it.
 	first map[string]string

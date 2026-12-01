@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // How a turn ended.
@@ -43,9 +44,13 @@ type Ended struct {
 
 // End files how one of the session's turns ended, the latest last, in place
 // of what was filed for the same turn, and keeps the last EndsKept. Prompt
-// is cut to PromptLimit runes and Answer as Tail cuts a reply.
+// is cut to PromptLimit runes and Answer as Tail cuts a reply, unless its
+// agent already cut it so, marked, which is kept as given.
 func (s *Session) End(e Ended) {
-	e.Prompt, e.Answer = head(e.Prompt, PromptLimit), Tail(e.Answer, ReplyLimit)
+	e.Prompt = head(e.Prompt, PromptLimit)
+	if !strings.HasPrefix(e.Answer, "…") || utf8.RuneCountInString(e.Answer) != ReplyLimit+1 {
+		e.Answer = Tail(e.Answer, ReplyLimit)
+	}
 	e.Replies = slices.Clone(e.Replies)
 	ends := slices.DeleteFunc(slices.Clone(s.Ends), func(o Ended) bool { return o.Turn == e.Turn })
 	ends = append(ends, e)

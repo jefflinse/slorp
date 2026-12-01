@@ -525,3 +525,37 @@ func TestWhichSessionsTellHowTheirTurnsEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestARunBegunFromAResponseABridgeCutReadsItWholeWhateverItsTailBeginsWith(t *testing.T) {
+	f := newRunFixture(t)
+	tail := "\n\n" + strings.Repeat("y", hub.ReplyLimit-2)
+	at := time.Now().Add(-time.Minute).UnixMilli()
+	body, _ := json.Marshal(map[string]any{"agent": "opencode", "sessionId": "mine", "cwd": f.dir, "pluginVersion": "0.9.0",
+		"snapshot": map[string]any{"status": "idle", "promptAt": at, "lastPrompt": "What I asked", "lastReply": tail}})
+	if code, out := f.do("POST", "/api/bridge/poll", string(body)); code != http.StatusOK {
+		t.Fatalf("poll = %d %s", code, out)
+	}
+	code, out := f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":{"node":"impl","session":"mine"}}`)
+	var begun struct{ ID string }
+	if code != http.StatusAccepted || json.Unmarshal([]byte(out), &begun) != nil {
+		t.Fatalf("POST /api/runs = %d %s", code, out)
+	}
+	r := f.run(begun.ID)
+	if len(r.Held) != 1 || r.Held[0].Kind != workflow.HeldCut || len(f.oc.launches) != 0 {
+		t.Errorf("the run holds %+v and started %d sessions, want the response held as cut and nothing started", r.Held, len(f.oc.launches))
+	}
+}
+
+func TestAWholeReplyIsFoundByTheEndOfItThatIsKeptWithoutItsSpace(t *testing.T) {
+	said := "Begun.\n" + strings.Repeat("y", hub.ReplyLimit)
+	history := map[string]History{"opencode": {Reply: func(_ context.Context, _, ends string) (string, error) {
+		if !strings.HasSuffix(said, ends) {
+			return "", nil
+		}
+		return said, nil
+	}}}
+	kept := strings.Repeat("y", hub.ReplyLimit-2) + "\n\n"
+	if text, whole, why := wholeReply(context.Background(), history, hub.Session{ID: "mine", Agent: "opencode"}, kept); !whole || text != said {
+		t.Errorf("= %d runes, %v, %q; want the whole reply", len([]rune(text)), whole, why)
+	}
+}

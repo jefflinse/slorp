@@ -168,3 +168,17 @@ func TestPluginManagementDoesNotRequireSessionLaunching(t *testing.T) {
 		t.Fatal("unexpectedly enabled launching:", code)
 	}
 }
+
+func TestALastReplyABridgeMayHaveCutIsKeptAsSent(t *testing.T) {
+	for _, tt := range []struct{ name, sent, want string }{
+		{"short", "  Done.\n", "Done."},
+		{"at the limit", "\n\n" + strings.Repeat("y", hub.ReplyLimit-2), "\n\n" + strings.Repeat("y", hub.ReplyLimit-2)},
+		{"beyond the limit", strings.Repeat("y", hub.ReplyLimit+5), "…" + strings.Repeat("y", hub.ReplyLimit)},
+	} {
+		var s hub.Session
+		(&bridgeSnapshot{LastReply: tt.sent}).apply(&s)
+		if s.LastReply != tt.want {
+			t.Errorf("%s: kept %d runes beginning %q, want %d beginning %q", tt.name, len([]rune(s.LastReply)), first(s.LastReply, 3), len([]rune(tt.want)), first(tt.want, 3))
+		}
+	}
+}
