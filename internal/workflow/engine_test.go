@@ -1004,3 +1004,24 @@ func TestAClaudeCodeSessionStartedAndNotFiledGoesOn(t *testing.T) {
 		t.Errorf("the node is %s in %q holding %+v, want it working in the session started", n.State, n.Session, r.run(id).Held)
 	}
 }
+
+func TestASessionThatReadsDoneBetweenTurnsStillTakesAReply(t *testing.T) {
+	r := newRig(t)
+	id := r.begin(r.loop(1, "cc"), "the task")
+	r.answer(id, "impl", "Built it.")
+	impl := r.node(id, "impl").Session
+	r.h.Apply("claude", impl, func(s *hub.Session) { s.Status = hub.Done })
+	r.e.Settle()
+	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != "" {
+		t.Fatalf("a resting node whose session reads done is %s, stuck %q", n.State, n.Stuck)
+	}
+
+	r.answer(id, "rev", "No.\nCHANGES REQUIRED")
+	if n := r.node(id, "impl"); n.State != workflow.Sending || n.Stuck != "" {
+		t.Fatalf("with a reply queued for a session that reads done, the node is %s, stuck %q; want it sending and not stuck", n.State, n.Stuck)
+	}
+	r.answer(id, "impl", "Fixed it.")
+	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Entered != 2 {
+		t.Errorf("after the reply's turn the node is %s, entered %d times", n.State, n.Entered)
+	}
+}

@@ -436,8 +436,9 @@ func (e *Engine) pass() bool {
 
 // seen returns what is seen of the sessions of a run's nodes among the open
 // sessions. A node's session is found by its id or, while that is not known,
-// by its job, and is closed when its id is known and it is not open or is
-// done.
+// by its job, and is closed when its id is known and it is not open. One
+// that reads done is not: Claude Code says so of a session in the background
+// between its turns, which still takes a reply.
 func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 	out := map[string]Seen{}
 	for id, n := range r.Nodes {
@@ -455,7 +456,7 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		if i >= 0 {
 			o := open[i]
 			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch,
-				Waiting: o.Status == hub.Waiting || o.Pending != nil, Failed: o.Status == hub.Failed, Closed: o.Status == hub.Done,
+				Waiting: o.Status == hub.Waiting || o.Pending != nil, Failed: o.Status == hub.Failed,
 				Ends: e.p.Hub.Ends(o.ID)}
 		}
 		if n.State == Sending && n.Message.ID != "" {
