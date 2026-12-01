@@ -5266,26 +5266,28 @@ function wfView(z, cx, cy, px, py) {
   $('.wscroll').scrollLeft = cx * z - px;
   $('.wscroll').scrollTop = cy * z - py;
 }
-/* What the last zoom about a point reached, unrounded, and the canvas point it kept under the pointer, where the pointer
-   and pane were, and where the pane was left. */
+/* What a pinch, or a scroll with the key held, has reached: its zoom unrounded, the canvas point it holds under the pointer,
+   where the pointer and pane were, and when it last was heard. A pinch that has gone quiet, a button, Fit, or another
+   workflow ends it, and the next pinch begins afresh. */
 let wfPinch = null;
-/* That, while the zoom it reached is still the zoom the canvas shown has: a Fit will have changed it. */
-const wfPinched = () => wfPinch?.id === state.wfSel && wfRound(wfPinch.z) === wfZoomOf(state.wfSel) ? wfPinch : null;
-/* Zooms to z about a point of the screen, so that what is under it stays under it, or about the middle of the pane.
-   Steps too small to show add up, and the point kept is the one a run of them began on while the pointer and the pane
-   stay put, even where the pane could not scroll to hold it. */
+const WF_PAUSE = 250;
+const wfPinched = at => wfPinch?.id === state.wfSel && at.timeStamp - wfPinch.time < WF_PAUSE ? wfPinch : null;
+/* Zooms to z about a point of the screen, so that what is under it stays under it, or, with no point, about the middle of
+   the pane as it is. Steps of a pinch too small to show add up, and the point kept is the one the pinch began on while the
+   pointer and the pane stay put, even where the pane could not scroll to hold it. */
 function wfZoomTo(z, at) {
-  const box = $('.wscroll'), r = box?.getBoundingClientRect(), zoom = wfZoomOf(state.wfSel), g = wfPinched();
+  const box = $('.wscroll'), r = box?.getBoundingClientRect(), zoom = wfZoomOf(state.wfSel), g = at && wfPinched(at);
   if (!box) return;
   const px = at ? at.clientX - r.left : box.clientWidth / 2, py = at ? at.clientY - r.top : box.clientHeight / 2;
   const kept = g && g.px === px && g.py === py && g.left === box.scrollLeft && g.top === box.scrollTop;
   const cx = kept ? g.cx : (box.scrollLeft + px) / zoom, cy = kept ? g.cy : (box.scrollTop + py) / zoom;
   wfView(z, cx, cy, px, py);
-  wfPinch = { id: state.wfSel, z: wfLimit(z), cx, cy, px, py, left: $('.wscroll').scrollLeft, top: $('.wscroll').scrollTop };
+  wfPinch = at ? { id: state.wfSel, z: wfLimit(z), cx, cy, px, py, left: $('.wscroll').scrollLeft, top: $('.wscroll').scrollTop, time: at.timeStamp } : null;
 }
 /* Zooms the canvas shown to no more than 100%, as far as shows every card and chip with a margin, and scrolls to them. */
 function wfFit() {
   const box = $('.wscroll'), canvas = $('#wfcanvas'), z = wfZoomOf(state.wfSel);
+  wfPinch = null;
   if (!box || !canvas) return;
   const c = canvas.getBoundingClientRect(), r = [...canvas.querySelectorAll('.wnode, .wchip')].map(el => el.getBoundingClientRect());
   if (!r.length) { wfView(1, 0, 0, 0, 0); return; }
@@ -5307,9 +5309,9 @@ function wfWatch() {
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-    wfZoomTo((wfPinched()?.z ?? wfZoomOf(state.wfSel)) * Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.005), e);
+    wfZoomTo((wfPinched(e)?.z ?? wfZoomOf(state.wfSel)) * Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.005), e);
   }, { passive: false });
-  pane.addEventListener('gesturestart', e => { e.preventDefault(); pinch = wfZoomOf(state.wfSel); });
+  pane.addEventListener('gesturestart', e => { e.preventDefault(); pinch = wfZoomOf(state.wfSel); wfPinch = null; });
   pane.addEventListener('gesturechange', e => { e.preventDefault(); wfZoomTo(pinch * e.scale, e); });
 }
 

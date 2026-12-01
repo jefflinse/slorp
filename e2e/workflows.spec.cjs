@@ -1325,6 +1325,8 @@ const canvasAt = async (o, at) => {
   const c = await o.page.locator('#wfcanvas').boundingBox(), z = await zoomOf(o)
   return { x: (at.x - c.x) / z, y: (at.y - c.y) / z }
 }
+/* The middle of the pane, where the buttons zoom about. */
+const middleOf = o => o.page.locator('.wscroll').evaluate(el => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientWidth / 2, y: r.y + el.clientHeight / 2 } })
 const near = (a, b, within, what) => { assert.ok(Math.abs(a.x - b.x) <= within && Math.abs(a.y - b.y) <= within, `${what}: ${JSON.stringify(a)} is not near ${JSON.stringify(b)}`) }
 /* Scrolls with a key held, as a pinch on a trackpad does. */
 async function wheelWith(o, key, at, deltaY) {
@@ -1705,6 +1707,81 @@ test('a pinch Safari sends as a hundred small gestures zooms as far as one large
   await gesture('gesturestart', [1])
   await gesture('gesturechange', [Math.E])
   assert.equal(await zoomOf(o), slow)
+})
+
+test('each press of a zoom button zooms about the middle of the pane as it is then, and not about where an earlier press began', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  /* Out to 25% from 100% at the scroll origin, and in once: the pane has room across to hold the point, if not down. */
+  await zoomTo(o, 25)
+  const middle = await middleOf(o), under = await canvasAt(o, middle)
+  await zoomButton(o, 'Zoom In').click()
+  assert.equal(await percent(o), '33%')
+  assert.ok(Math.abs((await canvasAt(o, middle)).x - under.x) <= 2, `the middle was at ${under.x} across and is at ${(await canvasAt(o, middle)).x}`)
+  /* Where the pane has room both ways, out and in again keep the point, and so do two presses the same way. */
+  await zoomTo(o, 100)
+  await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = 600; el.scrollTop = 400 })
+  const held = await canvasAt(o, middle)
+  await zoomButton(o, 'Zoom Out').click()
+  const out = await canvasAt(o, middle)
+  near(out, held, 2, 'out once')
+  await zoomButton(o, 'Zoom Out').click()
+  await zoomButton(o, 'Zoom In').click()
+  near(await canvasAt(o, middle), out, 3, 'out, and in from there')
+})
+
+test('a button pressed right after a pinch, and a pinch right after a button, each begin about the point that is under them then', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  const middle = await middleOf(o), at = { x: 760, y: 470 }
+  await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = 300; el.scrollTop = 200 })
+  /* A pinch, then a button, with the pane scrolled between so the pinch's point is not the middle's. */
+  await pinchBy(o, at, -20, 3)
+  const was = await canvasAt(o, middle)
+  await zoomButton(o, 'Zoom In').click()
+  near(await canvasAt(o, middle), was, 2, 'in with the button after a pinch')
+  /* A pinch at the middle that the pane could not scroll down to hold, then a button: it zooms about what is under the middle now. */
+  await zoomTo(o, 25)
+  await pinchBy(o, middle, -2, 30)
+  const then = await canvasAt(o, middle)
+  await zoomButton(o, 'Zoom In').click()
+  near(await canvasAt(o, middle), then, 2, 'in with the button after a pinch at the middle')
+  /* A button that lost the point to the edge of the pane, then a pinch at the middle: it holds what is under the middle now. */
+  await zoomTo(o, 25)
+  const now = await canvasAt(o, middle)
+  await pinchBy(o, middle, -60, 1)
+  assert.ok(Math.abs((await canvasAt(o, middle)).x - now.x) <= 2, 'a pinch at the middle after the buttons')
+})
+
+test('a pause between steps of a scroll with the key held, and Fit, each end a pinch, which a new one begins afresh', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  const at = { x: 760, y: 470 }
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -2, 10)
+  /* The pane could not scroll down to hold the point, so what is under the pointer is not what the pinch began on. */
+  const now = await canvasAt(o, at)
+  await o.page.waitForTimeout(400)
+  await pinchBy(o, at, -60, 2)
+  near(await canvasAt(o, at), now, 1, 'after a pause')
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -2, 10)
+  await bar(o).getByRole('button', { name: 'Fit' }).click()
+  await zoomTo(o, 50)
+  const there = await canvasAt(o, at)
+  await pinchBy(o, at, -20, 1)
+  near(await canvasAt(o, at), there, 1, 'a pinch after Fit and a button')
+})
+
+test('a pinch Safari sends, begun just after another, holds the point under the pointer at its start', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  const at = { x: 760, y: 470 }
+  const gesture = (type, scale) => o.page.evaluate(([type, scale, at]) => document.elementFromPoint(at.x, at.y).dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale, clientX: at.x, clientY: at.y })), [type, scale, at])
+  await zoomTo(o, 25)
+  await gesture('gesturestart', 1)
+  await gesture('gesturechange', 1.1)
+  /* The pane could not scroll down to hold the first's point, so it is not what is under the pointer now. */
+  const now = await canvasAt(o, at)
+  await gesture('gesturestart', 1)
+  await gesture('gesturechange', 1.8)
+  near(await canvasAt(o, at), now, 1, 'the second gesture')
 })
 
 test('the buttons zoom about the middle of the pane', async t => {
