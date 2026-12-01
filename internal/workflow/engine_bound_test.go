@@ -339,3 +339,67 @@ func TestAnAnswerAgentAndHubCutIsReadWholeWhateverItsTailEndsWith(t *testing.T) 
 	r.only(id, workflow.HeldCut)
 	equal(t, "started", r.oc.texts(), []string{"Do the task."})
 }
+
+func TestARunNeverStopsASessionGivenSinceToAnotherRun(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		reply string
+		flow  func(*rig) string
+		node  string
+		then  workflow.Run
+	}{
+		{name: "while the other runs", reply: "Built it.", flow: func(r *rig) string { return r.loop(1, "oc") }, node: "impl"},
+		{name: "once the other has finished", reply: "WORK APPROVED", flow: (*rig).ends, node: "rev"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			mine := r.mine("Built it.", nil)
+			older, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+			if len(problems) > 0 {
+				t.Fatal(problems)
+			}
+			r.answer(older, "rev", "CHANGES REQUIRED")
+			r.take(mine)
+			if n := r.node(older, "impl"); n.State != workflow.Working {
+				t.Fatalf("the implementer is %s, want it working on the fix", n.State)
+			}
+			r.restart()
+			r.is(older, workflow.Paused)
+			r.mine(tt.reply, nil)
+			newer, problems := r.beginFrom(tt.flow(r), tt.node, mine, "")
+			if len(problems) > 0 {
+				t.Fatal(problems)
+			}
+			if err := r.e.Stop(older); err != nil {
+				t.Fatal(err)
+			}
+			r.e.Settle()
+			equal(t, "stopped", r.oc.halted(), nil)
+			if n := r.node(older, "impl"); n.Session != "" || n.Job != "" {
+				t.Errorf("the older run's implementer still has %q as %q", n.Session, n.Job)
+			}
+			if n := r.node(newer, tt.node); n.Session != mine {
+				t.Errorf("the newer run's node is %q, want the session", n.Session)
+			}
+		})
+	}
+}
+
+func TestASessionARunIsStartingIsItsFromTheMomentItsLauncherNamesIt(t *testing.T) {
+	r := newRig(t)
+	var problems []string
+	r.cc.during = func() {
+		r.cc.list("cc-job-1")
+		r.h.Apply("claude", "cc_1", func(s *hub.Session) {
+			s.PromptAt, s.LastReply = time.Now().Add(-time.Minute), "Started."
+			s.End(hub.Ended{Turn: "t0", Answer: "Started.", Outcome: hub.EndAnswered, At: time.Now()})
+		})
+		var err error
+		_, problems, err = r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: "cc_1"}, false)
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	r.begin(r.loop(1, "cc"), "the task")
+	equal(t, "problems", problems, []string{"The session is a node of a run that is running."})
+}

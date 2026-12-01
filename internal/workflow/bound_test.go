@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/kb"
@@ -244,5 +245,35 @@ func TestABoundNodeIsTakenToHaveBeenAskedForEachPhraseItsEdgesWaitOn(t *testing.
 	s.beginFrom(w, "", mine("b", "opencode", "Hmm."))
 	if h := s.only(workflow.HeldPhrase); !slices.Equal(h.Turn.Asked, []string{changes.ID, approved.ID}) {
 		t.Errorf("asked %v, want each phrase the edges out of it wait on, once", h.Turn.Asked)
+	}
+}
+
+func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) {
+	r := workflow.Run{ID: "r1", State: workflow.Paused, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}},
+		Nodes: map[string]*workflow.NodeRun{
+			"a": {State: workflow.Working, Session: "s1", Job: "j1"},
+			"b": {State: workflow.Starting, Job: "j1"},
+			"c": {State: workflow.Sending, Session: "s1", MayHaveBegun: true},
+			"d": {State: workflow.Working, Session: "other"},
+			"e": {State: workflow.Starting, Session: "s2", Job: "j1"},
+		}}
+	r = workflow.LetGo(r, "s1", "j1")
+	for id, want := range map[string]workflow.NodeRun{
+		"a": {State: workflow.Resting}, "b": {State: workflow.Fresh}, "c": {State: workflow.Resting},
+		"d": {State: workflow.Working, Session: "other"}, "e": {State: workflow.Starting, Session: "s2", Job: "j1"},
+	} {
+		if got := *r.Nodes[id]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s is %+v, want %+v", id, got, want)
+		}
+	}
+	stopped, acts := workflow.Stop(r, time.Now())
+	if want := []workflow.Act{{Do: workflow.DoStop, Node: "d", Session: "other"}}; !reflect.DeepEqual(acts, want) {
+		t.Errorf("stopping it did %+v, want %+v", acts, want)
+	}
+	if _, acts := workflow.Started(stopped, "b", "s1", "j1", time.Now()); len(acts) > 0 {
+		t.Errorf("its start returning did %+v", acts)
+	}
+	if _, acts := workflow.Step(stopped, map[string]workflow.Seen{"b": {Listed: true, Session: "s1"}}, time.Now()); slices.ContainsFunc(acts, func(a workflow.Act) bool { return a.Node == "b" }) {
+		t.Errorf("seeing the session did %+v", acts)
 	}
 }

@@ -135,9 +135,12 @@ type Engine struct {
 	consent map[string]bool
 	// heldAt is when each thing a running run holds was first held.
 	heldAt map[string]time.Time
-	reqs   chan func()
-	quit   chan struct{}
-	ctx    context.Context
+	// launched are the sessions whose launchers have named them and whose
+	// starts have not yet returned, by run and node.
+	launched map[[2]string]hub.Session
+	reqs     chan func()
+	quit     chan struct{}
+	ctx      context.Context
 	// busy counts the acts being done beside the engine, and idle are closed
 	// when none is.
 	busy    int
@@ -154,7 +157,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, launched: map[[2]string]hub.Session{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -235,7 +238,8 @@ func (e *Engine) Settle() {
 // sentence for the user: a workflow that is not there, an error the check
 // finds, no input where there is no opening handoff and no session, what
 // Checker says of every node but the session's, or what keeps the session
-// from being the node.
+// from being the node. A run begun from a session takes it from every paused
+// or stopped run, as LetGo does.
 func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRuntime bool) (id string, problems []string, err error) {
 	err = e.call(func() error {
 		k := e.p.Knowledge.Knowledge()
@@ -269,6 +273,11 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			return nil
 		}
 		id = newID()
+		if from != nil {
+			if err := e.letGo(b); err != nil {
+				return err
+			}
+		}
 		var r Run
 		var acts []Act
 		if from == nil {
@@ -323,7 +332,7 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if e.inRun(s) {
 		problems = append(problems, "The session is a node of a run that is running.")
 	}
-	return Binding{Node: from.Node, Session: s.ID, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
+	return Binding{Node: from.Node, Session: s.ID, Job: s.Job, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
 		Prompt: s.LastPrompt, Response: s.LastReply}, problems
 }
 
@@ -338,9 +347,29 @@ func atWork(s hub.Session, ends []hub.Ended) bool {
 	return len(ends) == 0 || s.PromptAt.IsZero() || ends[len(ends)-1].At.Before(s.PromptAt)
 }
 
+// letGo has every run that is paused or stopped let go of the session b binds,
+// and keeps each.
+func (e *Engine) letGo(b Binding) error {
+	for id, r := range e.runs {
+		if r.State != Paused && r.State != Stopped {
+			continue
+		}
+		if _, err := e.apply(id, func(r Run) (Run, []Act) { return LetGo(r, b.Session, b.Job), nil }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // inRun reports whether an open session is a node's of a run that is
-// running, known by its id or, while that is not known, by its job.
+// running, known by its id or, while that is not known, by its job, or one a
+// run's launcher has named while starting it.
 func (e *Engine) inRun(s hub.Session) bool {
+	for _, l := range e.launched {
+		if l.ID != "" && l.ID == s.ID || l.Job != "" && l.Job == s.Job {
+			return true
+		}
+	}
 	for _, r := range e.runs {
 		if r.State != Running {
 			continue
@@ -621,10 +650,17 @@ func (e *Engine) perform(r Run, acts []Act) {
 	for _, a := range acts {
 		switch a.Do {
 		case DoStart:
-			dir, effort, consent := r.Dir, r.Effort, e.consent[r.ID]
+			dir, effort, consent, key := r.Dir, r.Effort, e.consent[r.ID], [2]string{r.ID, a.Node}
 			e.beside(func(ctx context.Context) func() {
+				ctx = hub.WithLaunchJob(ctx, func(id, job string) {
+					select {
+					case e.reqs <- func() { e.launched[key] = hub.Session{ID: id, Job: job} }:
+					case <-e.quit:
+					}
+				})
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
+					delete(e.launched, key)
 					e.apply(r.ID, func(r Run) (Run, []Act) {
 						if err != nil {
 							return StartFailed(r, a.Node, err.Error()), nil

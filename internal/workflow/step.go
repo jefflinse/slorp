@@ -350,6 +350,27 @@ func Stop(r Run, now time.Time) (Run, []Act) {
 	return r, acts
 }
 
+// LetGo returns the run once the session by that id, or by that job where a
+// node knows no id, has been given to another run: each node that has it
+// knows it no more, rests, or is fresh if it was starting it, and nothing the
+// run does from then on reaches the session.
+func LetGo(r Run, session, job string) Run {
+	r = r.clone()
+	for _, n := range r.Nodes {
+		if session == "" || !(n.Session == session || n.Session == "" && job != "" && n.Job == job) {
+			continue
+		}
+		n.Session, n.Job, n.MayHaveBegun = "", "", false
+		switch n.State {
+		case Starting:
+			n.State = Fresh
+		case Sending, Working:
+			n.State = Resting
+		}
+	}
+	return r
+}
+
 // Pause returns a running run paused, as at a restart, and a cancel for each
 // reply it has queued. A node whose reply has no ID yet may have begun a turn.
 func Pause(r Run) (Run, []Act) {

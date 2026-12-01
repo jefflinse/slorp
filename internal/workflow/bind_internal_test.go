@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/testdb"
 )
 
 func TestASessionIsAtWorkWhenItsEndsSaySo(t *testing.T) {
@@ -56,5 +59,40 @@ func TestASessionIsInARunByItsIDOrWhileItIsStartingByItsJob(t *testing.T) {
 	}
 	if (&Engine{runs: map[string]Run{"r1": run(Running, NodeRun{State: Fresh})}}).inRun(hub.Session{ID: "s1"}) {
 		t.Error("a session with no job is in a run by a node with none")
+	}
+	for _, l := range []hub.Session{{ID: "s1"}, {Job: "j1"}} {
+		e := &Engine{runs: map[string]Run{"r1": run(Stopped, NodeRun{State: Starting})}, launched: map[[2]string]hub.Session{{"r1", "b"}: l}}
+		if !e.inRun(s) {
+			t.Errorf("a session its launcher named as %+v is not in a run", l)
+		}
+	}
+	if (&Engine{launched: map[[2]string]hub.Session{{"r1", "b"}: {}}}).inRun(hub.Session{ID: "s9"}) {
+		t.Error("a session with no job is in a run by a launch that named nothing")
+	}
+}
+
+func TestEveryPausedOrStoppedRunLetsGoOfASessionGivenToAnother(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	e, err := Open(Parts{Hub: hub.New(k, st), Knowledge: k, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	had := map[string]NodeRun{
+		Paused: {State: Working, Session: "s1"}, Stopped: {State: Starting, Job: "j1"},
+		Finished: {State: Resting, Session: "s1"}, Running: {State: Resting, Session: "s1"},
+	}
+	for state, n := range had {
+		if _, err := e.keep(Run{ID: state, State: state, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}}, Nodes: map[string]*NodeRun{"a": &n}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.letGo(Binding{Session: "s1", Job: "j1"}); err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[string]NodeRun{Paused: {State: Resting}, Stopped: {State: Fresh}, Finished: had[Finished], Running: had[Running]} {
+		if got := *e.runs[state].Nodes["a"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("in the run that is %s the node is %+v, want %+v", state, got, want)
+		}
 	}
 }

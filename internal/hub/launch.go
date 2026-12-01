@@ -51,9 +51,18 @@ func CodexPermissions(ctx context.Context) (sandbox, approvals string) {
 type checkpointKey struct{}
 type launchJobKey struct{}
 
-// WithLaunchJob receives the created session and immutable owned job synchronously before Start returns.
+// WithLaunchJob receives the created session and immutable owned job synchronously before Start returns,
+// after which any report ctx already asked for is made.
 func WithLaunchJob(ctx context.Context, report func(id, job string)) context.Context {
-	return context.WithValue(ctx, launchJobKey{}, report)
+	outer, _ := ctx.Value(launchJobKey{}).(func(string, string))
+	return context.WithValue(ctx, launchJobKey{}, func(id, job string) {
+		if report != nil {
+			report(id, job)
+		}
+		if outer != nil {
+			outer(id, job)
+		}
+	})
 }
 
 // ReportLaunchJob reports the created generation to the launching request, if supplied.

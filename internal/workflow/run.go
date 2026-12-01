@@ -154,6 +154,9 @@ type NodeRun struct {
 // hub has it.
 type Binding struct {
 	Node, Session, Agent string
+	// Job is what the session runs as, empty where it runs as nothing of
+	// Slorp's.
+	Job string
 	// Name, Dir and Branch are what the session is called, the directory it
 	// works in and the branch it is on.
 	Name, Dir, Branch string
