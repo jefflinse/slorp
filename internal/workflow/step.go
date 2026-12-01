@@ -41,8 +41,8 @@ type Seen struct {
 	// works in and the branch it is on.
 	Name, Dir, Branch string
 	// Waiting, Failed and Closed are whether it waits on the user, has
-	// failed, or has closed.
-	Waiting, Failed, Closed bool
+	// failed, or has closed, and Idle whether it is known to be in no turn.
+	Waiting, Failed, Closed, Idle bool
 	// Reply is the state of the reply queued for the node, and Reason why it
 	// was dropped.
 	Reply  hub.ReplyState
@@ -321,13 +321,15 @@ func UseLatest(r Run, node, text string, now time.Time) (Run, []Act, error) {
 }
 
 // Stop returns a running or paused run stopped at now, with what it held
-// dropped, and a stop for the session of each node that is working. Each
-// reply a running run has queued is cancelled (a paused run's were when it
-// paused), and its session is stopped only if Cancelled says it could not be
-// taken back. The session of a node whose reply has no ID and may have begun
-// a turn is stopped, and one the run is still starting is stopped once its id
-// is known, through Started or Step.
-func Stop(r Run, now time.Time) (Run, []Act) {
+// dropped, and a stop for the session of each node that is working, as seen
+// by node. Each reply a running run has queued is cancelled (a paused run's
+// were when it paused), and its session is stopped only if Cancelled says it
+// could not be taken back. The session of a node whose reply has no ID and may
+// have begun a turn is stopped, and one the run is still starting is stopped
+// once its id is known, through Started or Step. A working node, or one whose
+// turn may have begun, whose session is seen to be idle or past the end of
+// the node's turn is not stopped, and rests.
+func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 	was := r.State
 	if was != Running && was != Paused {
 		return r, nil
@@ -336,7 +338,11 @@ func Stop(r Run, now time.Time) (Run, []Act) {
 	r.State, r.EndedAt, r.Held = Stopped, now, []Held{}
 	var acts []Act
 	for _, node := range r.Graph.Nodes {
-		switch n := r.Nodes[node.ID]; {
+		n, s := r.Nodes[node.ID], seen[node.ID]
+		_, past := ownEnd(s.Ends, n.Message.ID)
+		switch {
+		case (n.State == Working || n.State == Sending && n.Message.ID == "" && n.MayHaveBegun) && s.Listed && (s.Idle || past):
+			n.State, n.Stuck, n.Latest, n.MayHaveBegun = Resting, "", false, false
 		case n.State == Working:
 			acts = append(acts, Act{Do: DoStop, Node: node.ID, Session: n.Session})
 		case n.State != Sending:

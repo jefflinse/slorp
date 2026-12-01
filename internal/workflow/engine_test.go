@@ -149,9 +149,12 @@ type managed struct {
 	hold, entered chan struct{}
 	fail          error
 	published     func(id string)
-	started       []hub.Launch
-	runtime       []bool
-	stopped       []string
+	// stopping, while set, keeps each stop waiting, having said on stopEntered
+	// that it began.
+	stopping, stopEntered chan struct{}
+	started               []hub.Launch
+	runtime               []bool
+	stopped               []string
 }
 
 func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -187,6 +190,13 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 func (l *managed) Resume(context.Context, string, string, string) error { return nil }
 
 func (l *managed) Stop(_ context.Context, job string) error {
+	l.mu.Lock()
+	stopping, entered := l.stopping, l.stopEntered
+	l.mu.Unlock()
+	if stopping != nil {
+		entered <- struct{}{}
+		<-stopping
+	}
 	l.mu.Lock()
 	l.stopped = append(l.stopped, job)
 	l.mu.Unlock()

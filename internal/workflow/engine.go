@@ -141,6 +141,8 @@ type Engine struct {
 	// launched are the starts whose launchers have named their sessions, by
 	// run and node, until the run is kept with what came of each.
 	launched map[[2]string]launch
+	// stopping counts the stops under way of each session.
+	stopping map[string]int
 	reqs     chan func()
 	quit     chan struct{}
 	ctx      context.Context
@@ -160,7 +162,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, launched: map[[2]string]launch{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, launched: map[[2]string]launch{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -331,6 +333,9 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	}
 	if e.inRun(s) {
 		problems = append(problems, "The session is a node of a run that is running.")
+	}
+	if e.stopping[s.ID] > 0 {
+		problems = append(problems, "A run that was stopped is still stopping the session.")
 	}
 	return Binding{Node: from.Node, Session: s.ID, Job: s.Job, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
 		Prompt: s.LastPrompt, Response: s.LastReply}, problems
@@ -506,7 +511,7 @@ func (e *Engine) Stop(run string) error {
 		case r.State != Running && r.State != Paused:
 			return errors.New("the run has ended")
 		}
-		_, err := e.apply(run, func(r Run) (Run, []Act) { return Stop(r, time.Now()) })
+		_, err := e.apply(run, func(r Run) (Run, []Act) { return Stop(r, e.seen(r, e.p.Hub.Sessions()), time.Now()) })
 		return err
 	})
 }
@@ -584,9 +589,9 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		s := Seen{Closed: n.Session != ""}
 		if i >= 0 {
 			o := open[i]
+			waiting := o.Status == hub.Waiting || o.Pending != nil
 			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch,
-				Waiting: o.Status == hub.Waiting || o.Pending != nil, Failed: o.Status == hub.Failed,
-				Ends: e.p.Hub.Ends(o.ID)}
+				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: e.p.Hub.Ends(o.ID)}
 		}
 		if n.State == Sending && n.Message.ID != "" {
 			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok {
@@ -726,11 +731,16 @@ func (e *Engine) perform(r Run, acts []Act) {
 			if a.Session == "" {
 				continue
 			}
+			e.stopping[a.Session]++
 			e.beside(func(ctx context.Context) func() {
 				if err := e.p.Stopper.Stop(ctx, a.Session); err != nil {
 					slog.Error("stopping a run's session", "run", r.ID, "session", a.Session, "error", err)
 				}
-				return nil
+				return func() {
+					if e.stopping[a.Session]--; e.stopping[a.Session] == 0 {
+						delete(e.stopping, a.Session)
+					}
+				}
 			})
 		}
 	}

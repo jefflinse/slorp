@@ -929,10 +929,9 @@ func TestAPausedRunTakesBackItsRepliesAndDoesNothingMore(t *testing.T) {
 			s.answer("impl", "v2")
 			s.took()
 			s.stop()
-			if taken {
-				s.took()
-			} else {
-				s.took("stop impl s-impl")
+			s.took()
+			if n := s.node("impl"); n.State != workflow.Resting {
+				t.Errorf("impl, its session's turn over, is %s once stopped", n.State)
 			}
 		})
 		t.Run("stopped before it is taken back "+strconv.FormatBool(taken), func(t *testing.T) {

@@ -379,7 +379,7 @@ func (s *sim) unread(node, why string) {
 
 func (s *sim) stop() {
 	s.t.Helper()
-	s.call("Stop", func(r workflow.Run) (workflow.Run, []workflow.Act) { return workflow.Stop(r, s.now) })
+	s.call("Stop", func(r workflow.Run) (workflow.Run, []workflow.Act) { return workflow.Stop(r, s.seen, s.now) })
 }
 
 func (s *sim) pause() {

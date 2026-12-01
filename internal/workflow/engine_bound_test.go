@@ -249,12 +249,7 @@ func TestARunBegunFromASessionNeedsNoInput(t *testing.T) {
 func TestStoppingARunStopsItsBoundSessionAtWork(t *testing.T) {
 	r := newRig(t)
 	mine := r.mine("Built it.", nil)
-	id, _ := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
-	r.answer(id, "rev", "CHANGES REQUIRED")
-	r.take(mine)
-	if n := r.node(id, "impl"); n.State != workflow.Working {
-		t.Fatalf("the implementer is %s, want it working on the fix", n.State)
-	}
+	id := r.fixing(mine)
 	if err := r.e.Stop(id); err != nil {
 		t.Fatal(err)
 	}
@@ -500,4 +495,81 @@ func TestASessionIsGivenToANewRunAndTakenFromTheOldTogetherOrNotAtAll(t *testing
 	if saved, _ := r.led.saved(older); saved.Nodes["impl"].Session != mine {
 		t.Errorf("once stopped, the older run was saved with its implementer on %q", saved.Nodes["impl"].Session)
 	}
+}
+
+// fixing has the session mine, bound to a loop as its implementer, take the
+// reviewer's findings and be at work on them, and returns the run.
+func (r *rig) fixing(mine string) string {
+	r.t.Helper()
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		r.t.Fatal(problems)
+	}
+	r.answer(id, "rev", "CHANGES REQUIRED")
+	r.take(mine)
+	r.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+	r.e.Settle()
+	if n := r.node(id, "impl"); n.State != workflow.Working {
+		r.t.Fatalf("the implementer is %s, want it working on the fix", n.State)
+	}
+	return id
+}
+
+func TestASessionARunIsStoppingIsNotGivenToAnotherUntilItIsStopped(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	older := r.fixing(mine)
+	r.oc.mu.Lock()
+	r.oc.stopping, r.oc.stopEntered = make(chan struct{}), make(chan struct{}, 1)
+	r.oc.mu.Unlock()
+	if err := r.e.Stop(older); err != nil {
+		t.Fatal(err)
+	}
+	<-r.oc.stopEntered
+	r.h.Apply("opencode", mine, func(s *hub.Session) {
+		s.End(hub.Ended{Turn: "t9", Answer: "Fixed.", Outcome: hub.EndAnswered, At: time.Now().Add(time.Second)})
+		s.Status, s.LastReply = hub.Idle, "Fixed."
+	})
+	id, problems, err := r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: mine}, false)
+	close(r.oc.stopping)
+	r.e.Settle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "problems", problems, []string{"A run that was stopped is still stopping the session."})
+	if id != "" {
+		t.Errorf("the session was given to %s while the older run stopped it, which then stopped %v", id, r.oc.halted())
+	}
+	r.mine("Fixed.", nil)
+	if _, problems := r.beginFrom(r.ends(), "impl", mine, ""); len(problems) > 0 {
+		t.Errorf("once stopped and opened again, the session = %v", problems)
+	}
+}
+
+func TestStoppingARunLeavesItsSessionAloneOnceItsTurnHasEnded(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	older := r.fixing(mine)
+	r.restart()
+	r.mine("Fixed.", nil)
+	if err := r.e.Stop(older); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	equal(t, "stopped", r.oc.halted(), nil)
+	if n := r.node(older, "impl"); n.State != workflow.Resting || n.Session != mine {
+		t.Errorf("the implementer is %s on %q, want it resting on the session", n.State, n.Session)
+	}
+}
+
+func TestStoppingARunStopsItsSessionWaitingOnTheUserInTheRunsTurn(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	id := r.fixing(mine)
+	r.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.Pending = hub.Waiting, &hub.Pending{ID: "p1", Tool: "bash"} })
+	if err := r.e.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	equal(t, "stopped", r.oc.halted(), []string{"job_mine"})
 }

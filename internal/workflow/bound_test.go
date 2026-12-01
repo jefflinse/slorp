@@ -266,7 +266,7 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 			t.Errorf("%s is %+v, want %+v", id, got, want)
 		}
 	}
-	stopped, acts := workflow.Stop(r, time.Now())
+	stopped, acts := workflow.Stop(r, nil, time.Now())
 	if want := []workflow.Act{{Do: workflow.DoStop, Node: "d", Session: "other"}}; !reflect.DeepEqual(acts, want) {
 		t.Errorf("stopping it did %+v, want %+v", acts, want)
 	}
@@ -275,5 +275,35 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 	}
 	if _, acts := workflow.Step(stopped, map[string]workflow.Seen{"b": {Listed: true, Session: "s1"}}, time.Now()); slices.ContainsFunc(acts, func(a workflow.Act) bool { return a.Node == "b" }) {
 		t.Errorf("seeing the session did %+v", acts)
+	}
+}
+
+func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		n    workflow.NodeRun
+		s    workflow.Seen
+		stop bool
+	}{
+		{"working, its session in a turn", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{Listed: true}, true},
+		{"working, its session not seen", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{}, true},
+		{"working, its session idle", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{Listed: true, Idle: true}, false},
+		{"working, its turn ended", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}},
+			workflow.Seen{Listed: true, Ends: []hub.Ended{{Turn: "t1", Replies: []string{"m1"}}}}, false},
+		{"its turn may have begun, its session in one", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true}, true},
+		{"its turn may have begun, its session idle", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true, Idle: true}, false},
+	} {
+		r := workflow.Run{ID: "r1", State: workflow.Paused, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}}, Nodes: map[string]*workflow.NodeRun{"a": &tt.n}}
+		stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"a": tt.s}, time.Now())
+		want := []workflow.Act{{Do: workflow.DoStop, Node: "a", Session: "s1"}}
+		if !tt.stop {
+			want = nil
+		}
+		if !reflect.DeepEqual(acts, want) {
+			t.Errorf("%s: did %+v, want %+v", tt.name, acts, want)
+		}
+		if n := stopped.Nodes["a"]; !tt.stop && (n.State != workflow.Resting || n.MayHaveBegun) {
+			t.Errorf("%s: the node is %s, may have begun %v; want it resting", tt.name, n.State, n.MayHaveBegun)
+		}
 	}
 }
