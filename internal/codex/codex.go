@@ -86,6 +86,12 @@ type Adapter struct {
 	spawns     map[string]spawned
 	revision   int64
 	unsure     map[string]string
+	// sent are the client ids Slorp has given the messages it sent, the
+	// latest sentKept of them, and sentOrder the same, the oldest first.
+	sent      map[string]bool
+	sentOrder []string
+	// began is when Run began.
+	began time.Time
 }
 
 type call struct {
@@ -112,6 +118,7 @@ func (a *Adapter) init() {
 		a.held = map[string][]message{}
 		a.spawns = map[string]spawned{}
 		a.unsure = map[string]string{}
+		a.sent = map[string]bool{}
 		def := func(d *time.Duration, v time.Duration) {
 			if *d <= 0 {
 				*d = v
@@ -138,6 +145,7 @@ func (a *Adapter) Socket() string {
 // Run follows the app server until ctx ends.
 func (a *Adapter) Run(ctx context.Context) {
 	a.init()
+	a.began = time.Now()
 	defer close(a.stopped)
 	changes, end := a.Hub.Subscribe()
 	defer end()

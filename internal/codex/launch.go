@@ -185,7 +185,7 @@ func (a *Adapter) start(ctx context.Context, l hub.Launch, result chan<- outcome
 		a.accounted()
 		op := a.hold(r, opStart)
 		op.holdsSubscription = true
-		a.own(ctx, r, op, true, l.Name, l.Prompt, l.Variant, result)
+		a.own(ctx, r, op, true, l.Name, l.Prompt, l.Message, l.Variant, result)
 	})
 }
 
@@ -204,8 +204,9 @@ func (a *Adapter) reserve(th thread) *record {
 }
 
 // own takes ownership of a reserved thread, names it and sends its first
-// prompt, holding its slot until that prompt has an outcome.
-func (a *Adapter) own(ctx context.Context, r *record, op *operation, checkpoint bool, name, prompt, effort string, result chan<- outcome) {
+// prompt, with message as its client id unless that is empty, holding its
+// slot until that prompt has an outcome.
+func (a *Adapter) own(ctx context.Context, r *record, op *operation, checkpoint bool, name, prompt, message, effort string, result chan<- outcome) {
 	if checkpoint {
 		if err := hub.CheckpointLaunch(ctx, r.id); err != nil {
 			a.abandon(r, op)
@@ -234,7 +235,12 @@ func (a *Adapter) own(ctx context.Context, r *record, op *operation, checkpoint 
 		result <- outcome{id: r.id}
 		return
 	}
-	params := map[string]any{"threadId": r.id, "input": []map[string]any{{"type": "text", "text": prompt}}, "clientUserMessageId": opaque()}
+	id := message
+	if id == "" {
+		id = opaque()
+	}
+	a.sending(message)
+	params := map[string]any{"threadId": r.id, "input": []map[string]any{{"type": "text", "text": prompt}}, "clientUserMessageId": id}
 	if effort != "" {
 		params["effort"] = effort
 	}
@@ -555,7 +561,7 @@ func (a *Adapter) reopen(ctx context.Context, id, prompt string, result chan<- o
 				return
 			}
 			r.reopening = false
-			a.own(ctx, r, op, false, "", prompt, "", result)
+			a.own(ctx, r, op, false, "", prompt, "", "", result)
 		})
 	})
 }

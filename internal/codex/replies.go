@@ -43,6 +43,7 @@ func (a *Adapter) deliverReplies(r *record, op *operation, replies []hub.Reply) 
 		return
 	}
 	rep, epoch := replies[0], r.epoch
+	a.sending(rep.ID)
 	params := map[string]any{"threadId": r.id, "input": []map[string]any{{"type": "text", "text": rep.Text}}, "clientUserMessageId": rep.ID}
 	a.call("turn/start", params, func(raw json.RawMessage, err error) {
 		var refused *rpcError

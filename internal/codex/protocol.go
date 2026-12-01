@@ -126,6 +126,9 @@ type turn struct {
 
 type turnError struct {
 	Message string `json:"message"`
+	// CodexErrorInfo is a name such as "cyberPolicy", or an object for
+	// some errors.
+	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
 }
 
 // item is any thread item; only the members of its type are set.

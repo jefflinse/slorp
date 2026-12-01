@@ -64,7 +64,14 @@ type record struct {
 	subRetry time.Time
 	linger   time.Time
 
-	tx         transcript
+	tx transcript
+	// heard is the turn whose start was heard on the current subscription,
+	// nil when none was.
+	heard *heardTurn
+	// ends are the turns heard ending and not yet filed, the earliest first,
+	// and endsHeard the ids of the last turns heard ending.
+	ends       []*ending
+	endsHeard  []string
 	usage      *tokenUsage
 	catchingUp bool
 	// blocked is set when a catch-up read went unanswered, and cleared when
@@ -354,7 +361,7 @@ func (a *Adapter) gone(r *record) {
 }
 
 func (a *Adapter) disconnected(r *record) {
-	r.sub, r.linger, r.catchingUp, r.rereading = unsubscribed, time.Time{}, false, false
+	r.sub, r.linger, r.catchingUp, r.rereading, r.heard = unsubscribed, time.Time{}, false, false, nil
 	a.requestsGone(r)
 	switch r.own {
 	case reserved, releasing:
@@ -453,8 +460,12 @@ func (a *Adapter) notification(m message) {
 		if m.Method == "turn/started" {
 			a.contest(r.id)
 			r.tx.started(ev.Turn)
+			if r.heard == nil || r.heard.id != ev.Turn.ID {
+				r.heard = &heardTurn{id: ev.Turn.ID}
+			}
 		} else {
 			r.tx.completed(ev.Turn, now)
+			a.ended(r, ev.Turn, now)
 		}
 		a.subagentTurn(r, m.Method == "turn/completed", ev.Turn)
 		a.update(r)
@@ -468,6 +479,7 @@ func (a *Adapter) notification(m message) {
 			return
 		}
 		r.tx.live(ev.TurnID, ev.Item, now)
+		r.prompting(ev.TurnID, ev.Item)
 		if m.Method == "item/started" {
 			r.tx.begun(ev.TurnID, ev.Item, a.gen)
 		}
@@ -620,6 +632,7 @@ func (a *Adapter) fill(r *record, s *hub.Session) {
 	if s.Pending == nil {
 		s.Status, s.WaitingFor = state(th.Status, v.failed)
 	}
+	r.file(s)
 	if v.prompt != "" {
 		if !v.promptAt.Before(s.PromptAt) {
 			s.LastPrompt, s.PromptAt = head(v.prompt, 8000), v.promptAt
@@ -750,7 +763,7 @@ func (a *Adapter) follow(r *record, now time.Time) {
 // unsubscribe ends Slorp's subscription to a thread and reports the app
 // server's answer: unsubscribed, notSubscribed or notLoaded.
 func (a *Adapter) unsubscribe(r *record, done func(string, error)) {
-	r.sub = unsubscribing
+	r.sub, r.heard = unsubscribing, nil
 	a.call("thread/unsubscribe", map[string]any{"threadId": r.id}, func(raw json.RawMessage, err error) {
 		var res unsubscribeResult
 		if err == nil {

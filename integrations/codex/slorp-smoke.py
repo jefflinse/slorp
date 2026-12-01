@@ -6,9 +6,10 @@ everything is driven through Slorp's own HTTP API: a session listed with what
 was said, a reply, an answer shown as it is written, interrupted, and joined
 half-way by a Slorp that restarted, a command allowed and one denied, a
 session started from the page, stopped and reopened, a long response read
-back in full, and a terminal quitting. Slorp runs with a home, data directory and Codex home of
-its own; the real ones are never used, and the gate checks that the real
-Codex home was left alone.
+back in full, how each turn a reply began ended, and a terminal quitting.
+Slorp runs with a home, data directory and Codex home of its own; the real
+ones are never used, and the gate checks that the real Codex home was left
+alone.
 """
 
 import json
@@ -17,6 +18,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -25,11 +27,42 @@ import uuid
 from fixture import Model, Terminal, configure, environment, installed_under, own_endpoint, real_control, stop, version, wait_for, workspace
 
 UNLOAD = 3
+# Longer than Slorp holds a subscription to an idle session it does not run.
+LINGER = 8
 REPO = Path(__file__).resolve().parents[2]
 
 
 def passed(text):
     print('PASS:', text, flush=True)
+
+
+class Failing(Model):
+    """The fixture's model, where a prompt 'fail CODE' fails its response with that error code."""
+
+    def __init__(self):
+        super().__init__()
+        report = self.server.handle_error
+        self.server.handle_error = lambda request, address: (
+            None if isinstance(sys.exc_info()[1], ConnectionError) else report(request, address))
+
+    def respond(self, body):
+        prompt = ''
+        for item in body.get('input', []):
+            if item.get('type') == 'message' and item.get('role') == 'user':
+                text = ''.join(part.get('text', '') for part in item.get('content', []) if isinstance(part, dict))
+                if not text.lstrip().startswith('<'):
+                    prompt = text
+        verb, _, code = prompt.strip().partition(' ')
+        if verb == 'fail':
+            return 0, [], None, (('fail', code), '')
+        return super().respond(body)
+
+    def stream(self, send, pieces, pause):
+        if pieces[0] != 'fail':
+            return super().stream(send, pieces, pause)
+        send({'type': 'response.failed', 'response': {'id': 'resp_fixture', 'status': 'failed', 'error': {
+            'code': pieces[1], 'message': f'fixture failure {pieces[1]}'}}})
+        raise ConnectionResetError('nothing follows a failed response')
 
 
 def squeezed(text):
@@ -140,11 +173,25 @@ def written(slorp, model, sid, name):
     return s
 
 
+def reply(slorp, sid, text):
+    """Queue a reply from the page and return its id."""
+    status, queued = slorp.post(f'/api/sessions/{sid}/reply', {'text': text})
+    assert status == 202, (status, queued)
+    return queued['id']
+
+
+def ended(slorp, sid, reply_id, what):
+    """Wait for the end of the turn that names a reply, and return it."""
+    s = slorp.until(sid, what, lambda s: any(reply_id in e.get('replies', []) for e in s.get('ends', [])))
+    end, = [e for e in s['ends'] if reply_id in e.get('replies', [])]
+    return end
+
+
 def smoke(codex):
     with workspace() as root:
         env = environment(root)
         version(codex, env)
-        model = Model()
+        model = Failing()
         work = root/'work'
         work.mkdir()
         configure(env, model, extra=f'thread_unload_delay_secs = {UNLOAD}')
@@ -191,6 +238,16 @@ def smoke(codex):
             assert WHOLE not in s.get('said', []) and s['lastReply'] != WHOLE, s
             passed('an answer interrupted half-way leaves nothing being said')
 
+            time.sleep(LINGER)
+            halted = reply(slorp, sid, 'stream 8 halted')
+            half_written(slorp, model, sid, 'halted')
+            terminal.type('\x1b')
+            end = ended(slorp, sid, halted, 'the end of the interrupted reply\'s turn')
+            model.release('halted')
+            assert end['outcome'] == 'interrupted' and end['replies'] == [halted] and not end.get('joined'), end
+            passed('a turn a reply began in a terminal\'s idle session, which Slorp follows only once it is working, '
+                   'interrupted in the terminal, ends interrupted, naming the reply')
+
             status, started = slorp.post('/api/sessions', {'agent': 'codex', 'dir': str(work), 'prompt': 'note starting ;; say started by slorp',
                                                            'requestId': str(uuid.uuid4())})
             assert status == 202, (status, started)
@@ -198,10 +255,43 @@ def smoke(codex):
             s = slorp.until(new, 'the started session\'s answer', lambda s: s['lastReply'] == 'started by slorp')
             assert s['job'] and s['canStop'] and s['kind'] == 'background', s
             passed('a session started from the page runs, owned by Slorp')
+            s = slorp.until(new, 'the end of the started session\'s first turn', lambda s: s.get('ends'))
+            first, = s['ends']
+            assert first['outcome'] == 'answered' and not first.get('replies') and not first.get('joined'), first
+            assert 'prompt' not in first and 'answer' not in first, first
+            passed('the first turn of a session started from the page ends answered, naming no reply, and the '
+                   'session\'s snapshot carries its end without its text')
 
-            slorp.post(f'/api/sessions/{new}/reply', {'text': 'stream 8 replied'})
+            replied = reply(slorp, new, 'stream 8 replied')
             written(slorp, model, new, 'replied')
             passed('an answer to a reply from the page is shown as it is written')
+            end = ended(slorp, new, replied, 'the end of the reply\'s turn')
+            assert end['outcome'] == 'answered' and end['replies'] == [replied] and not end.get('joined'), end
+            assert end['turn'] != first['turn'], (first, end)
+            passed('a turn a reply began ends answered, naming the reply')
+
+            began = reply(slorp, new, 'gate joining ;; say answer A')
+            wait_for(lambda: model.held('joining'), 60, 'the model to be asked the first reply')
+            joined = reply(slorp, new, 'say answer B')
+            slorp.until(new, 'the second reply to be delivered', lambda s: any(
+                r['id'] == joined and r['state'] == 'delivered' for r in s.get('replies', [])))
+            model.release('joining')
+            end = ended(slorp, new, joined, 'the end of the turn a second reply joined')
+            assert end['outcome'] == 'answered' and end['replies'] == [began, joined] and end['joined'], end
+            slorp.until(new, 'the joined turn\'s answer', lambda s: s['lastReply'] == 'answer B')
+            passed('a reply sent into a running turn joins it: the turn ends answered and joined, naming both replies')
+
+            for code, outcome in (('invalid_prompt', 'failed'), ('cyber_policy', 'refused')):
+                failing = reply(slorp, new, f'fail {code}')
+                end = ended(slorp, new, failing, f'the end of the turn that fails with {code}')
+                assert end['outcome'] == outcome and end['replies'] == [failing], end
+                slorp.until(new, f'the session to show the turn that failed with {code}', lambda s: s['status'] == 'failed')
+            recovered = reply(slorp, new, 'say recovered')
+            end = ended(slorp, new, recovered, 'the end of the turn after the failures')
+            assert end['outcome'] == 'answered', end
+            slorp.until(new, 'the answer after the failures', lambda s: s['lastReply'] == 'recovered' and s['status'] == 'idle')
+            passed('a turn that fails ends failed, and one that fails for policy ends refused, each naming its reply; '
+                   'the next turn ends answered')
 
             allowed, denied = root/'allowed', root/'denied'
             slorp.post(f'/api/sessions/{new}/reply', {'text': f'escalate touch {allowed} ;; say after allow'})
