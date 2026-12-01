@@ -137,27 +137,35 @@ func TestARunIsNotBegunFromASessionThatCannotBeANode(t *testing.T) {
 	}
 }
 
-func TestAClaudeCodeSessionIsJudgedByItsEndsAndItsPlugin(t *testing.T) {
+func TestAClaudeCodeSessionIsJudgedByItsEndsAndItsOwnBridge(t *testing.T) {
 	now := time.Now()
+	installed := hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}
+	silent := func(version string) func(*hub.Session) {
+		return func(s *hub.Session) { s.Status, s.Ends, s.PluginVersion = hub.Idle, nil, version }
+	}
+	tooOld := []string{"The session's plugin is too old to say how a turn ended."}
 	for _, tt := range []struct {
 		name            string
 		prompted, ended time.Time
 		plugin          hub.Plugin
+		change          func(*hub.Session)
 		apply           bool
 		want            []string
 	}{
-		{"between turns, reading working", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, true, nil},
-		{"in a turn", now, now.Add(-time.Minute), hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, true, []string{"The session is at work."}},
-		{"a plugin too old", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.7"}, true,
-			[]string{"The session's plugin is too old to say how a turn ended."}},
-		{"a plugin turned off", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Version: "0.1.8"}, true,
-			[]string{"The session's plugin is too old to say how a turn ended."}},
-		{"no bridge", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, false,
-			[]string{"The session cannot be replied to from Slorp."}},
+		{"between turns, reading working", now.Add(-time.Minute), now, installed, nil, true, nil},
+		{"between turns, the plugin turned off since", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Version: "0.1.8"}, nil, true, nil},
+		{"in a turn", now, now.Add(-time.Minute), installed, nil, true, []string{"The session is at work."}},
+		{"no end told and no version said, the plugin installed since", now.Add(-time.Minute), now, installed, silent(""), true, tooOld},
+		{"no end told and a version too old, the plugin updated since", now.Add(-time.Minute), now, installed, silent("0.1.7"), true, tooOld},
+		{"no end told and a version that tells", now.Add(-time.Minute), now, hub.Plugin{}, silent("0.1.8"), true, nil},
+		{"no bridge", now.Add(-time.Minute), now, installed, nil, false, append([]string{"The session cannot be replied to from Slorp."}, tooOld...)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)
 			session := r.claudeMine(tt.prompted, tt.ended)
+			if tt.change != nil {
+				r.h.Apply("claude", session, tt.change)
+			}
 			if !tt.apply {
 				r.h.SetRoster("claude", nil)
 				r.cc.roster = []hub.Session{{ID: "cc_mine2", Agent: "claude", Kind: "background", Job: "cc-job-mine2", Cwd: r.dir, Status: hub.Idle, LastReply: "Built it."}}

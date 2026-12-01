@@ -508,10 +508,10 @@ func TestWhichSessionsTellHowTheirTurnsEnd(t *testing.T) {
 		s      hub.Session
 		want   bool
 	}{
-		{"Claude Code with the plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, true},
-		{"Claude Code with the plugin too old", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.7"}, hub.Session{Agent: "claude"}, false},
-		{"Claude Code with the plugin off", hub.Plugin{Installed: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
-		{"Claude Code without the plugin", hub.Plugin{Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
+		{"Claude Code whose bridge has said nothing, the plugin installed since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
+		{"Claude Code whose bridge is too old, the plugin updated since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.7"}, false},
+		{"Claude Code by its bridge's version, the plugin turned off since", hub.Plugin{Installed: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.8"}, true},
+		{"Claude Code by an end its bridge told", hub.Plugin{}, hub.Session{Agent: "claude", Ends: []hub.Ended{{Turn: "t1", Outcome: hub.EndAnswered}}}, true},
 		{"OpenCode by the session's own plugin", hub.Plugin{}, hub.Session{Agent: "opencode", PluginVersion: "0.9.0"}, true},
 		{"OpenCode with an old plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "opencode", PluginVersion: "0.8.0"}, false},
 		{"Codex", hub.Plugin{}, hub.Session{Agent: "codex"}, true},

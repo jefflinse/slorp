@@ -116,14 +116,14 @@ func (n *RunSessions) Ready(dir, effort string, profiles []kb.Profile, startRunt
 }
 
 // TellsEnds reports whether an open session's agent tells Slorp how each of
-// its turns ends: a Claude Code session's when Claude Code has the Slorp
-// plugin turned on at a version that does, an OpenCode session's when its own
-// plugin's version does, and a Codex session's always.
+// its turns ends, as the session's own bridge shows: a Claude Code session's
+// when its bridge has told how one of its turns ended or says it is of a
+// version that does, an OpenCode session's when its own plugin's version
+// does, and a Codex session's always.
 func (n *RunSessions) TellsEnds(s hub.Session) bool {
 	switch s.Agent {
 	case claude.Agent:
-		p := n.starter.hub.State().Plugins[claude.Agent]
-		return p.Installed && p.Enabled && claude.TellsEnds(p.Version)
+		return len(s.Ends) > 0 || claude.TellsEnds(s.PluginVersion)
 	case opencode.Agent:
 		return opencode.TellsEnds(s.PluginVersion)
 	case codex.Agent:
