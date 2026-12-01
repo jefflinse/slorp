@@ -4272,8 +4272,8 @@ let problems = {};
 const wfLocal = {};
 /* What the pointer holds on the canvas, which the canvas is drawn from so that a redraw in the middle draws the
    same: a node being moved and where to, or an edge being drawn from a node, with where the pointer is and the card
-   it is over. wfPress is a card pressed and not yet moved, and wfSwallow the click that follows a drag. */
-let wfDrag = null, wfPress = null, wfSwallow = false;
+   it is over. wfPress is a card pressed and not yet moved. */
+let wfDrag = null, wfPress = null;
 /* What has the keyboard once the page is drawn: a selector, and whether the text in it is selected. */
 let wfFocus = null;
 
@@ -4603,14 +4603,11 @@ document.addEventListener('pointerup', e => {
   const held = wfDrag;
   wfPress = wfDrag = null;
   if (!held) return;
-  wfSwallow = true;
-  setTimeout(() => { wfSwallow = false; });
   if (held.node) wfChange(state.wfSel, w => { Object.assign(w.nodes.find(n => n.id === held.node) || {}, wfClamp(held.x, held.y)); });
   else if (held.moved && wfOver(e)) wfLinkNodes(held.edge, wfOver(e));
   save(); render();
 });
 document.addEventListener('pointercancel', () => { wfPress = null; if (wfDrag) { wfDrag = null; render(); } });
-document.addEventListener('click', e => { if (wfSwallow) { wfSwallow = false; e.stopImmediatePropagation(); } }, true);
 
 /* The response being sent on: the session it is from, all of what that session last said, the handoff it is
    wrapped in, where it is going, and the message as first drawn. HANDOFF_NEW in place of a session sends it as the

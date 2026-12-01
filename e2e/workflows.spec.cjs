@@ -39,13 +39,14 @@ const overlap = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.
 
 /* A service that keeps workflows as Slorp's does, refuses one for what Slorp refuses one for, and records every
    request made of them. A test can set the check's problems for a workflow, have the next save refused with a
-   reason or held until it is let go, and publish a snapshot. The page fails the test on any page or console error. */
+   reason or held until it is let go, hold each read of the sessions with what it had when it was asked for until
+   it is let go, and publish a snapshot. The page fails the test on any page or console error. */
 async function world(t, { workflows = [], problems = {}, bare = false, demo = false } = {}) {
   const data = { sessions: [], items: [], efforts: [], journal: [], summarizer: { model: 'lab/fixture-model' }, capabilities: {}, actions: [], settings: {},
     knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: structuredClone(PROFILES), handoffs: structuredClone(HANDOFFS), phrases: structuredClone(PHRASES), workflows: structuredClone(workflows) },
     problems: structuredClone(problems) }
   if (bare) { delete data.knowledge.workflows; delete data.problems }
-  const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, events: [], errors: [], allowed: [] }
+  const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, holdReads: false, heldReads: [], events: [], errors: [], allowed: [] }
   const kept = () => data.knowledge.workflows
   const read = async req => { let body = ''; for await (const chunk of req) body += chunk; return body ? JSON.parse(body) : null }
   /* Why the service would not keep w in place of the workflow with that id, or as a new one without. */
@@ -71,7 +72,9 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
     if (req.url === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n'); o.events.push(res)
     } else if (req.url === '/api/sessions' && req.method === 'GET') {
-      json(200, data)
+      const body = JSON.stringify(data)
+      if (o.holdReads) await new Promise(resolve => { o.heldReads.push(resolve) })
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(body)
     } else if (req.url === '/api/workflows' && req.method === 'POST') {
       const w = await read(req), why = refusal(w, '')
       o.asked.push({ method: 'POST', url: req.url, body: w })
@@ -130,6 +133,7 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
   })
 }
 const centre = async locator => { const b = await locator.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 } }
+const until = async ok => { while (!ok()) await new Promise(resolve => setTimeout(resolve, 10)) }
 
 /* Pointer helpers: a node added and named and given a profile, and an edge drawn from one card's handle to another card. */
 async function addNodeByPointer(o, label, profile) {
@@ -344,6 +348,80 @@ test('a snapshot with the old workflow, read between a change and its save\'s an
     [5, 'stop', 'ph2', 'Build, then review until approved and merged'],
   ])
   assert.equal(o.saved('w1').about, 'Build, then review until approved and merged')
+})
+
+test('a read of the service begun before a save was answered, and taken in after it, does not draw the old workflow again', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  await o.chip('Request review').click()
+  o.hold = true
+  const limit = o.panel.getByLabel(/^Goes on Its Own/)
+  await limit.fill('5')
+  await limit.press('Enter')
+  await until(() => o.release)
+  /* A read begins while the save is under way, and holds the workflow as it was. */
+  o.holdReads = true
+  for (const res of o.events) res.write('data: changed\n\n')
+  await until(() => o.heldReads.length === 1)
+  /* The save is answered, and the read the page asks for then is held behind the first. */
+  o.release()
+  await until(() => o.heldReads.length === 2)
+  const take = async () => {
+    const before = await o.page.evaluate(() => staleReads)
+    o.heldReads.shift()()
+    await o.page.waitForFunction(n => staleReads > n, before)
+  }
+  await take()
+  assert.equal(await o.chip('Request review').textContent(), 'Request review · 5× then ask')
+  await take()
+  o.holdReads = false
+  await o.settled()
+  assert.equal(await o.chip('Request review').textContent(), 'Request review · 5× then ask')
+  assert.equal(o.saved('w1').edges[0].limit, 5)
+})
+
+test('a card dragged past the edges of the canvas is kept inside it, and saved where it is kept', async t => {
+  const o = await world(t, { workflows: [{ ...LOOP, nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p2', 1500, 960)] }] })
+  const canvas = o.page.locator('#wfcanvas')
+  const dragBy = async (label, dx, dy) => {
+    const b = await o.card(label).boundingBox(), from = { x: b.x + 40, y: b.y + 30 }
+    await o.drag(from, { x: from.x + dx, y: from.y + dy })
+    await o.settled()
+    const c = await canvas.boundingBox(), at = await o.card(label).boundingBox(), sent = o.sent().nodes.find(n => n.label === label)
+    return { drawn: [at.x - c.x, at.y - c.y], sent: [sent.x, sent.y] }
+  }
+  assert.deepEqual(await dragBy('Implementer', -200, -260), { drawn: [0, 0], sent: [0, 0] })
+  await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight })
+  assert.deepEqual(await dragBy('Reviewer', 400, 100), { drawn: [1800 - 196, 1100 - 72], sent: [1800 - 196, 1100 - 72] })
+})
+
+test('a change that changes nothing sends nothing', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  /* A card moved away and back, and one pressed and let go in place. */
+  const card = o.card('Implementer'), b = await card.boundingBox(), grip = { x: b.x + 40, y: b.y + 30 }
+  await o.page.mouse.move(grip.x, grip.y)
+  await o.page.mouse.down()
+  await o.page.mouse.move(grip.x + 120, grip.y + 80, { steps: 6 })
+  await o.page.mouse.move(grip.x, grip.y, { steps: 6 })
+  await o.page.mouse.up()
+  await card.click()
+  /* Fields committed with what they had, once the service's trimming and rounding are done, and toggles and a
+     list set to what they are. */
+  const label = o.panel.getByLabel('Label', { exact: true })
+  await label.fill('Implementer  ')
+  await label.press('Enter')
+  await o.panel.getByLabel(/^Profile/).selectOption('p1')
+  await o.panel.getByRole('group', { name: 'Entry' }).getByRole('button', { name: 'On' }).click()
+  await o.panel.getByRole('group', { name: 'Gathers' }).getByRole('button', { name: 'Off' }).click()
+  await o.chip('Request review').click()
+  await o.panel.getByRole('group', { name: 'Then' }).getByRole('button', { name: 'Ask Me' }).click()
+  const limit = o.panel.getByLabel(/^Goes on Its Own/)
+  await limit.fill('03')
+  await limit.press('Enter')
+  /* One change that does change something goes after any save those would have made, so by its end all are in. */
+  await o.panel.getByRole('group', { name: 'Then' }).getByRole('button', { name: 'Stop' }).click()
+  await o.settled()
+  assert.deepEqual(o.asked.map(a => [a.method, a.url, a.body.edges[0].then]), [['POST', '/api/workflows/w1', 'stop']])
+  assert.deepEqual(shape(o.sent()), { ...shape(LOOP), edges: [{ ...shape(LOOP).edges[0], then: 'stop' }, shape(LOOP).edges[1]] })
 })
 
 test('edges between the same nodes, either way, and loops on one node are drawn apart, their chips never meeting', async t => {
