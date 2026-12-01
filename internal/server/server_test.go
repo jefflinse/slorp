@@ -1356,6 +1356,50 @@ func TestStartingOnAChosenModel(t *testing.T) {
 	}
 }
 
+func TestStartingInAPermissionMode(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	body := func(fields string) string {
+		return `{"dir":` + strconv.Quote(dir) + `,"prompt":"go"` + fields + `}`
+	}
+	mode, sandbox, approvals := "permissionMode must be acceptEdits or auto", "codexSandbox must be read-only or workspace-write", "codexApprovals must be ask, auto-review or never"
+	for _, c := range []struct{ name, fields, want string }{
+		{"bypassPermissions", `,"permissionMode":"bypassPermissions"`, mode},
+		{"dontAsk", `,"permissionMode":"dontAsk"`, mode},
+		{"plan", `,"permissionMode":"plan"`, mode},
+		{"default", `,"permissionMode":"default"`, mode},
+		{"acceptEdits in another case", `,"permissionMode":"acceptedits"`, mode},
+		{"danger-full-access on Claude Code", `,"codexSandbox":"danger-full-access"`, sandbox},
+		{"on-request on Claude Code", `,"codexApprovals":"on-request"`, approvals},
+		{"a sandbox on Claude Code", `,"codexSandbox":"read-only"`, "codexSandbox and codexApprovals are only supported for Codex"},
+		{"approvals on Claude Code", `,"codexApprovals":"never"`, "codexSandbox and codexApprovals are only supported for Codex"},
+		{"auto on the local model", `,"permissionMode":"auto","local":{}`, "a session on the local model can only take permissionMode acceptEdits"},
+	} {
+		if code, res := f.do("POST", "/api/sessions", body(c.fields), nil); code != 400 || strings.TrimSpace(res) != c.want {
+			t.Errorf("starting with %s = %d %q, want 400 %q", c.name, code, res, c.want)
+		}
+	}
+	if len(f.launcher.started) != 0 {
+		t.Fatalf("refused starts still reached the launcher: %+v", f.launcher.started)
+	}
+
+	for i, m := range []string{"acceptEdits", "auto", ""} {
+		if code := f.post("/api/sessions", body(`,"permissionMode":"`+m+`"`)); code != 202 {
+			t.Fatalf("start in mode %q = %d", m, code)
+		}
+		if got := f.launcher.started[i]; got.PermissionMode != m || got.CodexSandbox != "" || got.CodexApprovals != "" {
+			t.Errorf("launcher was asked for %+v, want mode %q alone", got, m)
+		}
+	}
+	f.hub.SetSummarizer(hub.Summarizer{Model: "qwen/qwen3", URL: "http://localhost:1234"})
+	if code := f.post("/api/sessions", body(`,"permissionMode":"acceptEdits","local":{}`)); code != 202 {
+		t.Fatalf("start on the local model accepting edits = %d", code)
+	}
+	if got := f.launcher.started[3]; got.PermissionMode != "acceptEdits" || got.Local == nil {
+		t.Errorf("launcher was asked for %+v, want the local model accepting edits", got)
+	}
+}
+
 func TestSessionsReachTheLocalModelThroughSlorp(t *testing.T) {
 	f := newFixture(t)
 	if code, _ := f.do("POST", "/api/local/plain/0.2/v1/messages", `{}`, nil); code != 503 {
@@ -1687,6 +1731,37 @@ func TestProfilesOverHTTP(t *testing.T) {
 	}
 	if code, _ := f.do("DELETE", "/api/profiles/"+made.ID, "", nil); code != 204 || len(f.state().Knowledge.Profiles) != 0 {
 		t.Errorf("remove a profile = %d, leaving %+v", code, f.state().Knowledge.Profiles)
+	}
+}
+
+func TestProfilePermissionsOverHTTP(t *testing.T) {
+	f := newFixture(t)
+	for _, c := range []struct{ name, body, want string }{
+		{"bypassPermissions", `{"name":"Wild","permissionMode":"bypassPermissions"}`, "a profile's permission mode is acceptEdits or auto"},
+		{"auto on the local model", `{"name":"Wild","engine":"local","permissionMode":"auto"}`, "a local profile's permission mode is acceptEdits"},
+		{"danger-full-access", `{"name":"Wild","engine":"codex","codexSandbox":"danger-full-access"}`, "a profile's Codex sandbox is read-only or workspace-write"},
+		{"on-request", `{"name":"Wild","engine":"codex","codexApprovals":"on-request"}`, "a profile's Codex approvals are ask, auto-review or never"},
+	} {
+		if code, body := f.do("POST", "/api/profiles", c.body, nil); code != 400 || strings.TrimSpace(body) != c.want {
+			t.Errorf("a profile with %s = %d %q, want 400 %q", c.name, code, body, c.want)
+		}
+	}
+	code, body := f.do("POST", "/api/profiles", `{"name":"Unattended","engine":"codex","codexSandbox":"workspace-write","codexApprovals":"never","permissionMode":"acceptEdits"}`, nil)
+	var made struct{ ID string }
+	if err := json.Unmarshal([]byte(body), &made); code != 200 || err != nil {
+		t.Fatalf("add a profile = %d %s", code, body)
+	}
+	if _, state := f.do("GET", "/api/sessions", "", nil); !strings.Contains(state, `"codexSandbox":"workspace-write","codexApprovals":"never"`) || strings.Contains(state, `"permissionMode"`) {
+		t.Errorf("the page reads %s, want the profile's sandbox and approvals and no mode of another engine's", state)
+	}
+	if code, body := f.do("POST", "/api/profiles/"+made.ID, `{"codexApprovals":"untrusted"}`, nil); code != 400 || strings.TrimSpace(body) != "a profile's Codex approvals are ask, auto-review or never" {
+		t.Errorf("a change to approvals not offered = %d %q, want 400 with why", code, body)
+	}
+	if code := f.post("/api/profiles/"+made.ID, `{"codexSandbox":""}`); code != 204 {
+		t.Fatalf("leave the sandbox as configured = %d", code)
+	}
+	if p := f.state().Knowledge.Profiles[0]; p.CodexSandbox != "" || p.CodexApprovals != "never" {
+		t.Errorf("profile %+v, want its sandbox left open and its approvals kept", p)
 	}
 }
 

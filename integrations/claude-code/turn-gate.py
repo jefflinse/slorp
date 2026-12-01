@@ -31,7 +31,8 @@ It relies on, and asserts:
   Linux caps one argument at 128 KiB);
 - U7: a session keeps its id across every turn and across a compaction;
 - G1: with the user's settings asking, a background session's Write in its directory stops at a permission
-  prompt, and with `--permission-mode acceptEdits` it is made with nothing asked, the hooks naming the mode;
+  prompt, and with `--permission-mode acceptEdits`, or started by POST /api/sessions with `permissionMode`
+  `acceptEdits`, it is made with nothing asked, the hooks naming the mode;
 - G3: a session reopened with `--bg --resume`, listed or removed from the roster, keeps that mode.
 
 The home's settings cap Claude Code's retries of a failed request at one, so a 5xx ends its turn at once.
@@ -725,6 +726,20 @@ def permissions(g):
                'file with nothing asked: no PermissionRequest, and the Write\'s PostToolUse and the prompt\'s '
                'UserPromptSubmit each name `permission_mode` `acceptEdits`. The flag made the difference, and '
                'outranks the setting')
+
+        refused = g.slorp.post('/api/sessions', {'agent': 'claude', 'dir': str(g.work), 'prompt': 'say no',
+                                                 'permissionMode': 'bypassPermissions', 'requestId': str(uuid.uuid4())})
+        assert refused == (400, 'permissionMode must be acceptEdits or auto\n'), refused
+        through = g.work/'through.txt'
+        mark = g.rec.mark()
+        status, out = g.slorp.post('/api/sessions', {'agent': 'claude', 'dir': str(g.work), 'model': 'haiku',
+                                                     'prompt': f'write {through} through ;; say wrote',
+                                                     'permissionMode': 'acceptEdits', 'requestId': str(uuid.uuid4())})
+        assert status == 202, (status, out)
+        tsid = g.rec.wait('classic.UserPromptSubmit', mark, 60)['sessionId']
+        edits(g, tsid, mark, through, 'through', 'acceptEdits')
+        passed('G1: a session Slorp starts from POST /api/sessions with `permissionMode` `acceptEdits` writes the file '
+               'with nothing asked, in `acceptEdits`; one naming `bypassPermissions` is refused with 400')
 
         # G3: reopened as Slorp's Resume does: while the roster still lists the session, `--bg --resume` alone.
         halted(g, job, sid, mark)

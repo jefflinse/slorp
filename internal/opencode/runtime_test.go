@@ -293,7 +293,8 @@ func TestCatalogAndInvalidLaunchChoices(t *testing.T) {
 	if len(a.Hub.Sessions()) != 0 || len(a.runtimes) != 0 {
 		t.Fatal("catalog activated a session or leaked a child")
 	}
-	for _, l := range []hub.Launch{{AgentName: "child"}, {Model: "offline/other"}, {Model: "provider/org/model", Variant: "disabled"}, {Effort: "high"}, {Local: &hub.LocalModel{}}} {
+	for _, l := range []hub.Launch{{AgentName: "child"}, {Model: "offline/other"}, {Model: "provider/org/model", Variant: "disabled"}, {Effort: "high"}, {Local: &hub.LocalModel{}},
+		{PermissionMode: "acceptEdits"}, {CodexSandbox: "workspace-write"}, {CodexApprovals: "never"}} {
 		l.Dir = a.Home
 		if id, err := a.Start(context.Background(), l); id != "" || !errors.Is(err, hub.ErrLaunchInvalid) {
 			t.Fatalf("accepted %+v: %q %v", l, id, err)

@@ -3,6 +3,7 @@ package kb_test
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -877,6 +878,106 @@ func TestProfiles(t *testing.T) {
 	}
 	if err := k.RemoveProfile(first); err == nil {
 		t.Error("removing a profile that is gone was accepted")
+	}
+}
+
+// A profile keeps only the permission modes, sandboxes and approvals the
+// page offers, each only on its own engine, and refuses any other, those
+// that turn permission checks off among them, on any engine.
+func TestAProfileKeepsOnlyThePermissionsOffered(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	kept := map[string]kb.Profile{
+		"Claude Code accepting edits": {Engine: kb.EngineClaude, PermissionMode: kb.PermissionAcceptEdits},
+		"Claude Code on auto":         {Engine: kb.EngineClaude, PermissionMode: kb.PermissionAuto},
+		"local accepting edits":       {Engine: kb.EngineLocal, PermissionMode: kb.PermissionAcceptEdits},
+		"Codex writing, never asking": {Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever},
+		"Codex reading, asking":       {Engine: kb.EngineCodex, CodexSandbox: kb.CodexReadOnly, CodexApprovals: kb.CodexAsk},
+		"Codex reviewed":              {Engine: kb.EngineCodex, CodexApprovals: kb.CodexAutoReview},
+		"Codex as configured":         {Engine: kb.EngineCodex},
+	}
+	for name, p := range kept {
+		p.Name = name
+		id, err := k.AddProfile(p)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		p.ID = id
+		if got := k.Knowledge().Profiles[len(k.Knowledge().Profiles)-1]; !reflect.DeepEqual(got, p) {
+			t.Errorf("%s: kept %+v, want %+v", name, got, p)
+		}
+	}
+
+	cleared := map[string]kb.Profile{
+		"Claude Code": {Engine: kb.EngineClaude, PermissionMode: kb.PermissionAcceptEdits, CodexSandbox: kb.CodexReadOnly, CodexApprovals: kb.CodexAsk},
+		"local":       {Engine: kb.EngineLocal, PermissionMode: kb.PermissionAcceptEdits, CodexSandbox: kb.CodexReadOnly, CodexApprovals: kb.CodexAsk},
+		"OpenCode":    {Engine: kb.EngineOpenCode, PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever},
+		"Codex":       {Engine: kb.EngineCodex, PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever},
+		"engineless":  {PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite},
+	}
+	want := map[string][3]string{
+		"Claude Code": {kb.PermissionAcceptEdits, "", ""},
+		"local":       {kb.PermissionAcceptEdits, "", ""},
+		"OpenCode":    {"", "", ""},
+		"Codex":       {"", kb.CodexWorkspaceWrite, kb.CodexNever},
+		"engineless":  {kb.PermissionAuto, "", ""},
+	}
+	for name, p := range cleared {
+		p.Name = "Cleared " + name
+		id, err := k.AddProfile(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		i := slices.IndexFunc(k.Knowledge().Profiles, func(p kb.Profile) bool { return p.ID == id })
+		got := k.Knowledge().Profiles[i]
+		if [3]string{got.PermissionMode, got.CodexSandbox, got.CodexApprovals} != want[name] {
+			t.Errorf("a %s profile kept mode %q, sandbox %q and approvals %q; want %q", name, got.PermissionMode, got.CodexSandbox, got.CodexApprovals, want[name])
+		}
+	}
+
+	mode, sandbox, approvals := "a profile's permission mode is acceptEdits or auto", "a profile's Codex sandbox is read-only or workspace-write", "a profile's Codex approvals are ask, auto-review or never"
+	bad := []struct {
+		name string
+		p    kb.Profile
+		want string
+	}{
+		{"bypassPermissions", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "bypassPermissions"}, mode},
+		{"dontAsk", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "dontAsk"}, mode},
+		{"plan", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "plan"}, mode},
+		{"default", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "default"}, mode},
+		{"manual", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "manual"}, mode},
+		{"acceptEdits in another case", kb.Profile{Engine: kb.EngineClaude, PermissionMode: "AcceptEdits"}, mode},
+		{"acceptEdits with space round it", kb.Profile{Engine: kb.EngineClaude, PermissionMode: " acceptEdits "}, mode},
+		{"bypassPermissions on a local profile", kb.Profile{Engine: kb.EngineLocal, PermissionMode: "bypassPermissions"}, mode},
+		{"bypassPermissions on a Codex profile", kb.Profile{Engine: kb.EngineCodex, PermissionMode: "bypassPermissions"}, mode},
+		{"bypassPermissions on an OpenCode profile", kb.Profile{Engine: kb.EngineOpenCode, PermissionMode: "bypassPermissions"}, mode},
+		{"auto on a local profile", kb.Profile{Engine: kb.EngineLocal, PermissionMode: kb.PermissionAuto}, "a local profile's permission mode is acceptEdits"},
+		{"danger-full-access", kb.Profile{Engine: kb.EngineCodex, CodexSandbox: "danger-full-access"}, sandbox},
+		{"the answer's spelling of workspace-write", kb.Profile{Engine: kb.EngineCodex, CodexSandbox: "workspaceWrite"}, sandbox},
+		{"danger-full-access on a Claude Code profile", kb.Profile{Engine: kb.EngineClaude, CodexSandbox: "danger-full-access"}, sandbox},
+		{"on-request", kb.Profile{Engine: kb.EngineCodex, CodexApprovals: "on-request"}, approvals},
+		{"untrusted", kb.Profile{Engine: kb.EngineCodex, CodexApprovals: "untrusted"}, approvals},
+		{"auto_review", kb.Profile{Engine: kb.EngineCodex, CodexApprovals: "auto_review"}, approvals},
+		{"never on an OpenCode profile in another case", kb.Profile{Engine: kb.EngineOpenCode, CodexApprovals: "Never"}, approvals},
+	}
+	before := k.Knowledge().Profiles
+	first := before[0]
+	for _, c := range bad {
+		c.p.Name = "Refused"
+		if _, err := k.AddProfile(c.p); err == nil || err.Error() != c.want {
+			t.Errorf("a profile with %s = %v, want refused as %q", c.name, err, c.want)
+		}
+		c.p.ID = first.ID
+		if err := k.EditProfile(first.ID, func(p *kb.Profile) error { *p = c.p; return nil }); err == nil || err.Error() != c.want {
+			t.Errorf("a profile changed to have %s = %v, want refused as %q", c.name, err, c.want)
+		}
+	}
+	if after := k.Knowledge().Profiles; !reflect.DeepEqual(after, before) {
+		t.Errorf("after the refused ones: %+v, want %+v", after, before)
+	}
+	if after := testdb.KB(t, st).Knowledge().Profiles; !reflect.DeepEqual(after, before) {
+		t.Errorf("after reopening: %+v, want %+v", after, before)
 	}
 }
 

@@ -17,6 +17,28 @@ const (
 	EngineLocal    = "local"
 )
 
+// What a profile may set of how its session asks before acting: Claude Code's
+// permission modes, of which a local profile takes PermissionAcceptEdits
+// alone, and Codex's sandboxes and approvals. Empty, for each, leaves it to
+// the agent's own configuration.
+const (
+	PermissionAcceptEdits = "acceptEdits"
+	PermissionAuto        = "auto"
+	CodexReadOnly         = "read-only"
+	CodexWorkspaceWrite   = "workspace-write"
+	CodexAsk              = "ask"
+	CodexAutoReview       = "auto-review"
+	CodexNever            = "never"
+)
+
+// PermissionModes, CodexSandboxes and CodexApprovals are every value of each
+// that a profile or a start may name.
+var (
+	PermissionModes = []string{PermissionAcceptEdits, PermissionAuto}
+	CodexSandboxes  = []string{CodexReadOnly, CodexWorkspaceWrite}
+	CodexApprovals  = []string{CodexAsk, CodexAutoReview, CodexNever}
+)
+
 // Profile is a named set of what a new session starts with.
 type Profile struct {
 	ID   string `json:"id"`
@@ -49,12 +71,22 @@ type Profile struct {
 	// effort; empty leaves each to Codex.
 	CodexModel  string `json:"codexModel"`
 	CodexEffort string `json:"codexEffort"`
+	// PermissionMode is a Claude Code or local session's, one of
+	// PermissionModes; CodexSandbox and CodexApprovals are a Codex session's,
+	// one of CodexSandboxes and CodexApprovals. Empty leaves each to the
+	// agent's own configuration.
+	PermissionMode string `json:"permissionMode,omitempty"`
+	CodexSandbox   string `json:"codexSandbox,omitempty"`
+	CodexApprovals string `json:"codexApprovals,omitempty"`
 }
 
 // AddProfile keeps a new profile and returns its ID. It needs a name no other
 // profile has, whatever the case; a directory that is absolute, an effort and
-// a role that exist, where it has them; and a temperature from 0 to 2. Made
-// the default, it takes that from the profile that was.
+// a role that exist, where it has them; a temperature from 0 to 2; and a
+// permission mode, sandbox and approvals each empty or one of those offered,
+// a local profile's mode PermissionAcceptEdits alone. Of those three it keeps
+// only its engine's. Made the default, it takes that from the profile that
+// was.
 func (s *Store) AddProfile(p Profile) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,6 +174,20 @@ func (f *file) checked(p Profile) (Profile, error) {
 		return p, errors.New("no such role")
 	case p.Temperature != nil && (*p.Temperature < 0 || *p.Temperature > 2):
 		return p, errors.New("a profile's temperature is from 0 to 2")
+	case p.PermissionMode != "" && !slices.Contains(PermissionModes, p.PermissionMode):
+		return p, errors.New("a profile's permission mode is acceptEdits or auto")
+	case p.CodexSandbox != "" && !slices.Contains(CodexSandboxes, p.CodexSandbox):
+		return p, errors.New("a profile's Codex sandbox is read-only or workspace-write")
+	case p.CodexApprovals != "" && !slices.Contains(CodexApprovals, p.CodexApprovals):
+		return p, errors.New("a profile's Codex approvals are ask, auto-review or never")
+	case p.Engine == EngineLocal && p.PermissionMode == PermissionAuto:
+		return p, errors.New("a local profile's permission mode is acceptEdits")
+	}
+	if p.Engine != EngineClaude && p.Engine != EngineLocal {
+		p.PermissionMode = ""
+	}
+	if p.Engine != EngineCodex {
+		p.CodexSandbox, p.CodexApprovals = "", ""
 	}
 	if p.Dir != "" {
 		p.Dir = filepath.Clean(p.Dir)

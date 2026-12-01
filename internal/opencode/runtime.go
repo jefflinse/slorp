@@ -488,6 +488,9 @@ func (a *Adapter) Start(ctx context.Context, l hub.Launch) (id string, err error
 	if l.Local != nil || l.Effort != "" {
 		return "", fmt.Errorf("%w: local and effortLevel are Claude-only", hub.ErrLaunchInvalid)
 	}
+	if l.PermissionMode != "" || l.CodexSandbox != "" || l.CodexApprovals != "" {
+		return "", fmt.Errorf("%w: an OpenCode session's permissions are its agent's", hub.ErrLaunchInvalid)
+	}
 	r, err := a.configured(ctx, l.Dir)
 	if err != nil {
 		return "", err

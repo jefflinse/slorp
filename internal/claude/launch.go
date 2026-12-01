@@ -28,12 +28,29 @@ var listedWait = 3 * time.Second
 // Efforts are how hard Claude Code can be told a session's model should work.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-// Start begins the session l describes in the background. It reports the job
-// the session runs as through hub.ReportLaunchJob, with no id, as soon as
-// Claude Code names it, and returns the id the session goes by in the roster,
-// empty when Claude Code started it without the roster listing it in time.
+// PermissionModes are the permission modes a session can be started in.
+var PermissionModes = []string{"acceptEdits", "auto"}
+
+// Start begins the session l describes in the background, in l's permission
+// mode when it names one of PermissionModes. It reports the job the session
+// runs as through hub.ReportLaunchJob, with no id, as soon as Claude Code
+// names it, and returns the id the session goes by in the roster, empty when
+// Claude Code started it without the roster listing it in time. A launch
+// naming any other mode, auto on a local model, or a Codex sandbox or
+// approvals, is refused.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (sessionID string, err error) {
+	switch {
+	case l.PermissionMode != "" && !slices.Contains(PermissionModes, l.PermissionMode):
+		return "", fmt.Errorf("%w: no such permission mode %q", hub.ErrLaunchInvalid, l.PermissionMode)
+	case l.Local != nil && l.PermissionMode == "auto":
+		return "", fmt.Errorf("%w: a session on a local model cannot run in auto mode", hub.ErrLaunchInvalid)
+	case l.CodexSandbox != "" || l.CodexApprovals != "":
+		return "", fmt.Errorf("%w: a sandbox and approvals are Codex's", hub.ErrLaunchInvalid)
+	}
 	args := []string{"--bg"}
+	if l.PermissionMode != "" {
+		args = append(args, "--permission-mode", l.PermissionMode)
+	}
 	if l.Name != "" {
 		args = append(args, "--name", l.Name)
 	}

@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
@@ -122,11 +124,33 @@ type outcome struct {
 	err error
 }
 
-// Start begins a session in l.Dir on the app server and owns it.
+// sandboxes are the sandboxes a session can be started in, each with the type
+// thread/start answers it with.
+var sandboxes = map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite"}
+
+// approvals are the approvals a session can be started with, each as the
+// approval policy thread/start is sent and answers with, and the reviewer it
+// is sent, empty for none.
+var approvals = map[string]struct{ policy, reviewer string }{
+	"ask":         {"on-request", "user"},
+	"auto-review": {"on-request", "auto_review"},
+	"never":       {"never", ""},
+}
+
+// Start begins a session in l.Dir on the app server and owns it, in l's
+// sandbox and with its approvals where it names them. A thread Codex answers
+// with another sandbox, approval policy or reviewer than the one asked for is
+// let go of before its first prompt, and the start fails naming both.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (string, error) {
+	_, sandboxed := sandboxes[l.CodexSandbox]
+	_, approved := approvals[l.CodexApprovals]
 	switch {
-	case l.Local != nil || l.Effort != "" || l.AgentName != "":
-		return "", fmt.Errorf("%w: local, effortLevel and agentName are not Codex choices", hub.ErrLaunchInvalid)
+	case l.Local != nil || l.Effort != "" || l.AgentName != "" || l.PermissionMode != "":
+		return "", fmt.Errorf("%w: local, effortLevel, agentName and permissionMode are not Codex choices", hub.ErrLaunchInvalid)
+	case l.CodexSandbox != "" && !sandboxed:
+		return "", fmt.Errorf("%w: no such Codex sandbox %q", hub.ErrLaunchInvalid, l.CodexSandbox)
+	case l.CodexApprovals != "" && !approved:
+		return "", fmt.Errorf("%w: no such Codex approvals %q", hub.ErrLaunchInvalid, l.CodexApprovals)
 	case l.Prompt == "":
 		return "", fmt.Errorf("%w: a Codex session needs a prompt to start", hub.ErrLaunchInvalid)
 	}
@@ -150,6 +174,16 @@ func (a *Adapter) start(ctx context.Context, l hub.Launch, result chan<- outcome
 	params := map[string]any{"cwd": l.Dir}
 	if l.Model != "" {
 		params["model"] = l.Model
+	}
+	if l.CodexSandbox != "" {
+		params["sandbox"] = l.CodexSandbox
+	}
+	if l.CodexApprovals != "" {
+		want := approvals[l.CodexApprovals]
+		params["approvalPolicy"] = want.policy
+		if want.reviewer != "" {
+			params["approvalsReviewer"] = want.reviewer
+		}
 	}
 	gen, gaveUp := a.gen, false
 	a.call("thread/start", params, func(raw json.RawMessage, err error) {
@@ -185,8 +219,48 @@ func (a *Adapter) start(ctx context.Context, l hub.Launch, result chan<- outcome
 		a.accounted()
 		op := a.hold(r, opStart)
 		op.holdsSubscription = true
+		if differs := unlike(raw, l.CodexSandbox, l.CodexApprovals); differs != "" {
+			a.abandon(r, op)
+			result <- outcome{err: errors.New("Codex did not start the session as asked: " + differs)}
+			return
+		}
 		a.own(ctx, r, op, true, l.Name, l.Prompt, l.Message, l.Variant, result)
 	})
+}
+
+// unlike says how the thread/start answer raw differs from the sandbox and
+// approvals asked for, naming both, or returns "" when it has each one asked
+// for. What was not asked for is not compared.
+func unlike(raw json.RawMessage, sandbox, approved string) string {
+	if sandbox == "" && approved == "" {
+		return ""
+	}
+	var got struct {
+		ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+		ApprovalsReviewer string          `json:"approvalsReviewer"`
+		Sandbox           struct {
+			Type string `json:"type"`
+		} `json:"sandbox"`
+	}
+	_ = json.Unmarshal(raw, &got)
+	var policy string
+	if json.Unmarshal(got.ApprovalPolicy, &policy) != nil {
+		policy = string(got.ApprovalPolicy)
+	}
+	want := approvals[approved]
+	if (sandbox == "" || got.Sandbox.Type == sandboxes[sandbox]) &&
+		(approved == "" || policy == want.policy && (want.reviewer == "" || got.ApprovalsReviewer == want.reviewer)) {
+		return ""
+	}
+	var asked []string
+	if sandbox != "" {
+		asked = append(asked, "sandbox "+sandbox)
+	}
+	if approved != "" {
+		asked = append(asked, "approvals "+approved)
+	}
+	return fmt.Sprintf("asked for %s, it answered sandbox %s, approval policy %s, reviewer %s",
+		strings.Join(asked, " and "), cmp.Or(got.Sandbox.Type, "none"), cmp.Or(policy, "none"), cmp.Or(got.ApprovalsReviewer, "none"))
 }
 
 // reserve records a thread as one an operation owns and has not finished

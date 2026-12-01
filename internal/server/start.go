@@ -36,6 +36,12 @@ type StartRequest struct {
 	Variant     string      `json:"variant"`
 	EffortLevel string      `json:"effortLevel"`
 	Local       *LocalStart `json:"local"`
+	// PermissionMode is a Claude Code session's, on the local model or not,
+	// and CodexSandbox and CodexApprovals a Codex session's, each as a
+	// profile names it and empty for the agent's own configuration.
+	PermissionMode string `json:"permissionMode"`
+	CodexSandbox   string `json:"codexSandbox"`
+	CodexApprovals string `json:"codexApprovals"`
 	// StartRuntime consents to starting the agent's server when it
 	// is not running. Only Codex has one.
 	StartRuntime bool `json:"startRuntime"`
@@ -96,7 +102,8 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	agent := cmp.Or(in.Agent, claude.Agent)
 	launcher := s.launchers[agent]
 	prompt, name := strings.TrimSpace(in.Prompt), []rune(strings.TrimSpace(in.Name))
-	start := hub.Launch{Name: string(name[:min(len(name), nameLimit)]), Prompt: prompt, Message: in.Message, Model: strings.TrimSpace(in.Model), Effort: in.EffortLevel, AgentName: strings.TrimSpace(in.AgentName), Variant: strings.TrimSpace(in.Variant)}
+	start := hub.Launch{Name: string(name[:min(len(name), nameLimit)]), Prompt: prompt, Message: in.Message, Model: strings.TrimSpace(in.Model), Effort: in.EffortLevel, AgentName: strings.TrimSpace(in.AgentName), Variant: strings.TrimSpace(in.Variant),
+		PermissionMode: in.PermissionMode, CodexSandbox: in.CodexSandbox, CodexApprovals: in.CodexApprovals}
 	var problem string
 	switch {
 	case launcher == nil:
@@ -111,6 +118,18 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 		problem = "agentName is only supported for OpenCode"
 	case in.StartRuntime && agent != codex.Agent:
 		problem = "startRuntime is only supported for Codex"
+	case in.PermissionMode != "" && !slices.Contains(kb.PermissionModes, in.PermissionMode):
+		problem = "permissionMode must be acceptEdits or auto"
+	case in.CodexSandbox != "" && !slices.Contains(kb.CodexSandboxes, in.CodexSandbox):
+		problem = "codexSandbox must be read-only or workspace-write"
+	case in.CodexApprovals != "" && !slices.Contains(kb.CodexApprovals, in.CodexApprovals):
+		problem = "codexApprovals must be ask, auto-review or never"
+	case in.PermissionMode != "" && agent != claude.Agent:
+		problem = "permissionMode is only supported for Claude Code"
+	case (in.CodexSandbox != "" || in.CodexApprovals != "") && agent != codex.Agent:
+		problem = "codexSandbox and codexApprovals are only supported for Codex"
+	case in.Local != nil && in.PermissionMode == kb.PermissionAuto:
+		problem = "a session on the local model can only take permissionMode acceptEdits"
 	case in.Local != nil && in.Local.Temperature != nil && (*in.Local.Temperature < 0 || *in.Local.Temperature > maxTemperature):
 		problem = "temperature must be between 0 and 2"
 	case agent == claude.Agent && in.Local == nil && start.Model != "" && !modelName.MatchString(start.Model):
@@ -196,14 +215,16 @@ func ProfileRequest(p kb.Profile, dir, effort, name, prompt string) StartRequest
 		in.Agent, in.AgentName, in.Model, in.Variant = opencode.Agent, p.OpenCodeAgent, p.OpenCodeModel, p.OpenCodeVariant
 	case kb.EngineCodex:
 		in.Agent, in.Model, in.Variant = codex.Agent, p.CodexModel, p.CodexEffort
+		in.CodexSandbox, in.CodexApprovals = p.CodexSandbox, p.CodexApprovals
 	case kb.EngineLocal:
 		in.Local = &LocalStart{Thinking: p.Thinking}
+		in.PermissionMode = p.PermissionMode
 		if p.Temperature != nil {
 			t := *p.Temperature
 			in.Local.Temperature = &t
 		}
 	default:
-		in.Model, in.EffortLevel = p.Model, p.EffortLevel
+		in.Model, in.EffortLevel, in.PermissionMode = p.Model, p.EffortLevel, p.PermissionMode
 	}
 	return in
 }

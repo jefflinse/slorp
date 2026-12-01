@@ -20,14 +20,17 @@ import (
 	"github.com/jefflinse/slorp/internal/workflow"
 )
 
-// opener starts OpenCode sessions as its launcher does, each open at once
+// opener starts sessions of agent as its launcher does, each open at once
 // as a run of Slorp's own.
 type opener struct {
-	h  *hub.Hub
-	mu sync.Mutex
-	n  int
+	h     *hub.Hub
+	agent string
+	mu    sync.Mutex
+	n     int
 	// first is the id of the message each session was started with.
 	first map[string]string
+	// launches are what each session was started with, in order.
+	launches []hub.Launch
 }
 
 func (l *opener) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -35,9 +38,10 @@ func (l *opener) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id := fmt.Sprintf("ses_%d", l.n)
 	l.first[id] = s.Message
+	l.launches = append(l.launches, s)
 	l.mu.Unlock()
 	hub.ReportLaunchJob(ctx, id, "job_"+id)
-	return id, l.h.OpenManaged("opencode", id, "job_"+id, "token_"+id, func(h *hub.Session) { h.Cwd, h.Status = s.Dir, hub.Working })
+	return id, l.h.OpenManaged(l.agent, id, "job_"+id, "token_"+id, func(h *hub.Session) { h.Cwd, h.Status = s.Dir, hub.Working })
 }
 
 func (l *opener) Resume(context.Context, string, string, string) error { return nil }
@@ -61,10 +65,18 @@ type runFixture struct {
 
 func newRunFixture(t *testing.T) *runFixture {
 	t.Helper()
+	return newRunFixtureOn(t, kb.Profile{Name: "OpenCode", Engine: kb.EngineOpenCode})
+}
+
+// newRunFixtureOn is newRunFixture with both of the loop's nodes on profile,
+// of OpenCode or Codex, kept as "oc".
+func newRunFixtureOn(t *testing.T, profile kb.Profile) *runFixture {
+	t.Helper()
 	st := testdb.Open(t)
 	k := testdb.KB(t, st)
 	h := hub.New(k, st)
-	f := &runFixture{t: t, h: h, k: k, oc: &opener{h: h, first: map[string]string{}}, dir: t.TempDir(), id: map[string]string{}}
+	h.SetPlugin("codex", hub.Plugin{Installed: true, Enabled: true, Running: true})
+	f := &runFixture{t: t, h: h, k: k, oc: &opener{h: h, agent: profile.Engine, first: map[string]string{}}, dir: t.TempDir(), id: map[string]string{}}
 	must := func(name, id string, err error) {
 		t.Helper()
 		if err != nil {
@@ -72,7 +84,7 @@ func newRunFixture(t *testing.T) *runFixture {
 		}
 		f.id[name] = id
 	}
-	id, err := k.AddProfile(kb.Profile{Name: "OpenCode", Engine: kb.EngineOpenCode})
+	id, err := k.AddProfile(profile)
 	must("oc", id, err)
 	id, err = k.AddPhrase(kb.Phrase{Name: "changes_required", Text: "CHANGES REQUIRED"})
 	must("changes", id, err)
@@ -88,8 +100,8 @@ func newRunFixture(t *testing.T) *runFixture {
 		}})
 	must("loop", id, err)
 
-	starter := NewStarter(h, k, map[string]Launcher{"opencode": f.oc}, "127.0.0.1:4747")
-	history := map[string]History{"opencode": {Reply: func(context.Context, string, string) (string, error) {
+	starter := NewStarter(h, k, map[string]Launcher{profile.Engine: f.oc}, "127.0.0.1:4747")
+	history := map[string]History{profile.Engine: {Reply: func(context.Context, string, string) (string, error) {
 		return "", errors.New("the record is gone")
 	}}}
 	nodes := NewRunSessions(starter, history)
@@ -159,7 +171,7 @@ func (f *runFixture) end(run, node, outcome, answer string) {
 	}
 	f.turns++
 	turn := fmt.Sprint(f.turns)
-	f.h.Apply("opencode", session, func(s *hub.Session) {
+	f.h.Apply(f.oc.agent, session, func(s *hub.Session) {
 		s.End(hub.Ended{Turn: turn, Replies: took, Answer: answer, Outcome: outcome, At: time.Now()})
 		s.Status, s.LastReply = hub.Idle, hub.Tail(answer, hub.ReplyLimit)
 	})
@@ -385,5 +397,33 @@ func TestRoutingWhatHasNowhereToGo(t *testing.T) {
 	var raw struct{ Runs json.RawMessage }
 	if err := json.Unmarshal([]byte(body), &raw); err != nil || strings.Contains(string(raw.Runs), "All good.") || !strings.Contains(string(raw.Runs), `"outcome":"success"`) {
 		t.Errorf("the runs in the snapshot are %s, want the outcome without the result", raw.Runs)
+	}
+}
+
+// A run's node starts its session with the sandbox and approvals its profile
+// had when the run began, whatever the profile says by the time the node
+// starts.
+func TestARunsNodeStartsWithThePermissionsItsProfileHadWhenTheRunBegan(t *testing.T) {
+	f := newRunFixtureOn(t, kb.Profile{Name: "Codex", Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever})
+	id := f.begin()
+	if err := f.k.EditProfile(f.id["oc"], func(p *kb.Profile) error {
+		p.CodexSandbox, p.CodexApprovals = kb.CodexReadOnly, kb.CodexAsk
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.end(id, "impl", hub.EndAnswered, "Built it.")
+	if n := f.run(id).Nodes["rev"]; n.Session == "" {
+		t.Fatalf("the reviewer did not start: %+v", n)
+	}
+	f.oc.mu.Lock()
+	defer f.oc.mu.Unlock()
+	if len(f.oc.launches) != 2 {
+		t.Fatalf("started %d sessions, want the implementer's and the reviewer's", len(f.oc.launches))
+	}
+	for i, l := range f.oc.launches {
+		if l.CodexSandbox != kb.CodexWorkspaceWrite || l.CodexApprovals != kb.CodexNever || l.PermissionMode != "" {
+			t.Errorf("session %d started with sandbox %q, approvals %q and mode %q; want the profile's as the run began", i+1, l.CodexSandbox, l.CodexApprovals, l.PermissionMode)
+		}
 	}
 }

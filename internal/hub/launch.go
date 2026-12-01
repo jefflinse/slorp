@@ -105,6 +105,10 @@ type Launch struct {
 	// Local runs it on a local model server in place of its agent's own
 	// models, with Model naming one of that server's.
 	Local *LocalModel
+	// PermissionMode is Claude Code's permission mode, and CodexSandbox and
+	// CodexApprovals are Codex's sandbox and approvals, each in a profile's
+	// words and empty for the agent's own configuration.
+	PermissionMode, CodexSandbox, CodexApprovals string
 }
 
 // LocalModel is a local model server a session runs on.

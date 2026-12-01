@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,52 @@ func TestStartOnAChosenModel(t *testing.T) {
 		if got := settings.Env["ANTHROPIC_DEFAULT_"+alias+"_MODEL"]; got != "qwen/qwen3" {
 			t.Errorf("%s model = %q, want every model Claude Code asks for to be the local one", alias, got)
 		}
+	}
+}
+
+func TestStartInAPermissionMode(t *testing.T) {
+	work := workDir(t)
+	bin, calls := fakeClaude(t, `[]`, "echo 'backgrounded · 3e14f875'")
+	old := listedWait
+	listedWait = 0
+	t.Cleanup(func() { listedWait = old })
+	a := &Adapter{Bin: bin, Plugin: "/plugins/slorp"}
+
+	for _, bad := range []hub.Launch{
+		{PermissionMode: "bypassPermissions"}, {PermissionMode: "dontAsk"}, {PermissionMode: "default"}, {PermissionMode: "plan"},
+		{PermissionMode: "acceptEdits --dangerously-skip-permissions"},
+		{PermissionMode: "auto", Local: &hub.LocalModel{URL: "http://127.0.0.1:4747/api/local/plain/auto"}},
+		{CodexSandbox: "workspace-write"}, {CodexApprovals: "never"},
+	} {
+		bad.Dir, bad.Prompt = work, "go"
+		if _, err := a.Start(context.Background(), bad); !errors.Is(err, hub.ErrLaunchInvalid) {
+			t.Errorf("Start(%+v) = %v, want it refused as an invalid choice", bad, err)
+		}
+	}
+	if got := calls(); len(got) != 1 || got[0] != "" {
+		t.Fatalf("refused starts ran Claude Code: %q", got)
+	}
+
+	for _, mode := range []string{"acceptEdits", "auto"} {
+		if _, err := a.Start(context.Background(), hub.Launch{Dir: work, Model: "opus", PermissionMode: mode, Prompt: "go"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := hub.Launch{Dir: work, Model: "qwen/qwen3", PermissionMode: "acceptEdits", Prompt: "go", Local: &hub.LocalModel{URL: "http://127.0.0.1:4747/api/local/plain/auto"}}
+	if _, err := a.Start(context.Background(), local); err != nil {
+		t.Fatal(err)
+	}
+	got := calls()
+	for i, want := range []string{
+		work + "|--bg|--permission-mode|acceptEdits|--model|opus|--plugin-dir|/plugins/slorp|--|go",
+		work + "|--bg|--permission-mode|auto|--model|opus|--plugin-dir|/plugins/slorp|--|go",
+	} {
+		if got[i] != want {
+			t.Errorf("ran %q, want %q", got[i], want)
+		}
+	}
+	if !strings.HasPrefix(got[2], work+"|--bg|--permission-mode|acceptEdits|--model|qwen/qwen3|--settings|") {
+		t.Errorf("ran %q, want the local model accepting edits", got[2])
 	}
 }
 

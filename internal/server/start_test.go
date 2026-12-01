@@ -157,6 +157,97 @@ func TestAStarterTellsARefusalFromALaunchThatFailed(t *testing.T) {
 	}
 }
 
+// A start names only the permission modes, sandboxes and approvals a profile
+// can, each for its own agent, and reaches the launcher with them.
+func TestAStarterStartsOnlyInThePermissionsOffered(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	claudeCode, openCode, codex := &reporter{}, &reporter{}, &reporter{}
+	s, h, _ := newStarter(t, map[string]Launcher{"claude": claudeCode, "opencode": openCode, "codex": codex}, "127.0.0.1:4747")
+	h.SetSummarizer(hub.Summarizer{Model: "qwen/qwen3"})
+	mode, sandbox, approvals := "permissionMode must be acceptEdits or auto", "codexSandbox must be read-only or workspace-write", "codexApprovals must be ask, auto-review or never"
+	notClaude, notCodex := "permissionMode is only supported for Claude Code", "codexSandbox and codexApprovals are only supported for Codex"
+	for _, c := range []struct {
+		name string
+		in   StartRequest
+		want string
+	}{
+		{"bypassPermissions", StartRequest{PermissionMode: "bypassPermissions"}, mode},
+		{"dontAsk", StartRequest{PermissionMode: "dontAsk"}, mode},
+		{"bypassPermissions on the local model", StartRequest{PermissionMode: "bypassPermissions", Local: &LocalStart{}}, mode},
+		{"auto on the local model", StartRequest{PermissionMode: "auto", Local: &LocalStart{}}, "a session on the local model can only take permissionMode acceptEdits"},
+		{"bypassPermissions on Codex", StartRequest{Agent: "codex", PermissionMode: "bypassPermissions"}, mode},
+		{"bypassPermissions on OpenCode", StartRequest{Agent: "opencode", PermissionMode: "bypassPermissions"}, mode},
+		{"danger-full-access", StartRequest{Agent: "codex", CodexSandbox: "danger-full-access"}, sandbox},
+		{"the answer's spelling of workspace-write", StartRequest{Agent: "codex", CodexSandbox: "workspaceWrite"}, sandbox},
+		{"on-request", StartRequest{Agent: "codex", CodexApprovals: "on-request"}, approvals},
+		{"auto_review", StartRequest{Agent: "codex", CodexApprovals: "auto_review"}, approvals},
+		{"danger-full-access on OpenCode", StartRequest{Agent: "opencode", CodexSandbox: "danger-full-access"}, sandbox},
+		{"a mode on Codex", StartRequest{Agent: "codex", PermissionMode: "acceptEdits"}, notClaude},
+		{"a mode on OpenCode", StartRequest{Agent: "opencode", PermissionMode: "auto"}, notClaude},
+		{"a sandbox on Claude Code", StartRequest{CodexSandbox: "read-only"}, notCodex},
+		{"approvals on the local model", StartRequest{CodexApprovals: "never", Local: &LocalStart{}}, notCodex},
+		{"a sandbox on OpenCode", StartRequest{Agent: "opencode", CodexSandbox: "workspace-write"}, notCodex},
+		{"approvals on OpenCode", StartRequest{Agent: "opencode", CodexApprovals: "ask"}, notCodex},
+	} {
+		c.in.Dir, c.in.Prompt = dir, "go"
+		var why Refused
+		if _, _, err := s.Start(ctx, c.in); !errors.As(err, &why) || string(why) != c.want {
+			t.Errorf("starting with %s = %v, want refused as %q", c.name, err, c.want)
+		}
+	}
+	if n := len(claudeCode.started) + len(openCode.started) + len(codex.started); n != 0 {
+		t.Fatalf("%d refused starts reached a launcher", n)
+	}
+
+	for _, in := range []StartRequest{
+		{PermissionMode: "acceptEdits"}, {PermissionMode: "auto"}, {PermissionMode: "acceptEdits", Local: &LocalStart{}},
+		{Agent: "codex", CodexSandbox: "read-only", CodexApprovals: "ask"},
+		{Agent: "codex", CodexSandbox: "workspace-write", CodexApprovals: "never"},
+		{Agent: "codex", CodexApprovals: "auto-review"},
+		{Agent: "opencode"},
+	} {
+		in.Dir, in.Prompt = dir, "go"
+		if _, _, err := s.Start(ctx, in); err != nil {
+			t.Fatalf("starting with %+v: %v", in, err)
+		}
+	}
+	modes := func(started []hub.Launch) (got [][3]string) {
+		for _, l := range started {
+			got = append(got, [3]string{l.PermissionMode, l.CodexSandbox, l.CodexApprovals})
+		}
+		return got
+	}
+	if got, want := modes(claudeCode.started), [][3]string{{"acceptEdits"}, {"auto"}, {"acceptEdits"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Claude Code was asked for %q, want %q", got, want)
+	}
+	if got, want := modes(codex.started), [][3]string{{"", "read-only", "ask"}, {"", "workspace-write", "never"}, {"", "", "auto-review"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Codex was asked for %q, want %q", got, want)
+	}
+	if got, want := modes(openCode.started), [][3]string{{}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("OpenCode was asked for %q, want nothing of permissions", got)
+	}
+}
+
+// A profile's permission mode, sandbox and approvals reach the request its
+// engine starts with, and none of them another engine's.
+func TestAProfileStartsWithItsEnginesPermissions(t *testing.T) {
+	p := kb.Profile{PermissionMode: "acceptEdits", CodexSandbox: "workspace-write", CodexApprovals: "never"}
+	for engine, want := range map[string][3]string{
+		kb.EngineClaude:   {"acceptEdits", "", ""},
+		"":                {"acceptEdits", "", ""},
+		kb.EngineLocal:    {"acceptEdits", "", ""},
+		kb.EngineCodex:    {"", "workspace-write", "never"},
+		kb.EngineOpenCode: {"", "", ""},
+	} {
+		p.Engine = engine
+		in := ProfileRequest(p, "/run/dir", "", "", "go")
+		if got := [3]string{in.PermissionMode, in.CodexSandbox, in.CodexApprovals}; got != want {
+			t.Errorf("a %q profile asks for %q, want %q", engine, got, want)
+		}
+	}
+}
+
 func TestTheFirstMessageOfASessionStartedHereIsHeardThroughTheServerItsStarterServes(t *testing.T) {
 	dir := t.TempDir()
 	l := &reporter{job: "j1"}
