@@ -98,9 +98,10 @@ type Checker interface {
 	// and filed under effort now, each a sentence for the user, with
 	// startRuntime consenting to starting Codex's app server.
 	Ready(dir, effort string, profiles []kb.Profile, startRuntime bool) []string
-	// TellsEnds reports whether an open session's agent tells Slorp how each
-	// of its turns ends.
-	TellsEnds(s hub.Session) bool
+	// UntoldEnds returns why Slorp cannot tell that an open session's agent
+	// tells it how each of its turns ends, a sentence for the user, empty when
+	// it can.
+	UntoldEnds(s hub.Session) string
 }
 
 // From names an open session a run is begun from, and the node of the
@@ -323,8 +324,8 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if !s.CanReply {
 		problems = append(problems, "The session cannot be replied to from Slorp.")
 	}
-	if !e.p.Checker.TellsEnds(s) {
-		problems = append(problems, "The session's plugin is too old to say how a turn ended.")
+	if why := e.p.Checker.UntoldEnds(s); why != "" {
+		problems = append(problems, why)
 	}
 	if strings.TrimSpace(s.LastReply) == "" {
 		problems = append(problems, "The session has no response.")

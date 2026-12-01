@@ -115,21 +115,32 @@ func (n *RunSessions) Ready(dir, effort string, profiles []kb.Profile, startRunt
 	return problems
 }
 
-// TellsEnds reports whether an open session's agent tells Slorp how each of
-// its turns ends, as the session's own bridge shows: a Claude Code session's
-// when its bridge has told how one of its turns ended or says it is of a
-// version that does, an OpenCode session's when its own plugin's version
-// does, and a Codex session's always.
-func (n *RunSessions) TellsEnds(s hub.Session) bool {
-	switch s.Agent {
-	case claude.Agent:
-		return len(s.Ends) > 0 || claude.TellsEnds(s.PluginVersion)
-	case opencode.Agent:
-		return opencode.TellsEnds(s.PluginVersion)
-	case codex.Agent:
-		return true
+// Why Slorp cannot tell that a session says how its turns end.
+const (
+	endsTooOld = "The session's plugin is too old to say how a turn ended."
+	endsUnseen = "Slorp has not seen this session end a turn, so it cannot tell that it says how one ended. Let it finish a turn first."
+)
+
+// UntoldEnds returns why Slorp cannot tell, from an open session's own
+// bridge, that its agent tells how each of its turns ends, empty when it can.
+// A Claude Code session tells once its bridge has told how one of its turns
+// ended or given a version that does, and has not been seen to while it has
+// done neither. An OpenCode session tells when its bridge gave a version that
+// does; one connected that gave none, or any session that gave a version that
+// does not, is too old, and one with no bridge is refused for that alone. A Codex
+// session always tells.
+func (n *RunSessions) UntoldEnds(s hub.Session) string {
+	switch {
+	case s.Agent == codex.Agent,
+		s.Agent == claude.Agent && (len(s.Ends) > 0 || claude.TellsEnds(s.PluginVersion)),
+		s.Agent == opencode.Agent && opencode.TellsEnds(s.PluginVersion):
+		return ""
+	case s.Agent == claude.Agent && s.PluginVersion == "":
+		return endsUnseen
+	case s.Agent == opencode.Agent && s.PluginVersion == "" && !s.CanReply:
+		return ""
 	}
-	return false
+	return endsTooOld
 }
 
 func (n *RunSessions) open(id string) (hub.Session, bool) {

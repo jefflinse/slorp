@@ -144,6 +144,7 @@ func TestAClaudeCodeSessionIsJudgedByItsEndsAndItsOwnBridge(t *testing.T) {
 		return func(s *hub.Session) { s.Status, s.Ends, s.PluginVersion = hub.Idle, nil, version }
 	}
 	tooOld := []string{"The session's plugin is too old to say how a turn ended."}
+	unseen := []string{"Slorp has not seen this session end a turn, so it cannot tell that it says how one ended. Let it finish a turn first."}
 	for _, tt := range []struct {
 		name            string
 		prompted, ended time.Time
@@ -155,10 +156,10 @@ func TestAClaudeCodeSessionIsJudgedByItsEndsAndItsOwnBridge(t *testing.T) {
 		{"between turns, reading working", now.Add(-time.Minute), now, installed, nil, true, nil},
 		{"between turns, the plugin turned off since", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Version: "0.1.8"}, nil, true, nil},
 		{"in a turn", now, now.Add(-time.Minute), installed, nil, true, []string{"The session is at work."}},
-		{"no end told and no version said, the plugin installed since", now.Add(-time.Minute), now, installed, silent(""), true, tooOld},
+		{"no end told and no version said, as after a restart", now.Add(-time.Minute), now, installed, silent(""), true, unseen},
 		{"no end told and a version too old, the plugin updated since", now.Add(-time.Minute), now, installed, silent("0.1.7"), true, tooOld},
 		{"no end told and a version that tells", now.Add(-time.Minute), now, hub.Plugin{}, silent("0.1.8"), true, nil},
-		{"no bridge", now.Add(-time.Minute), now, installed, nil, false, append([]string{"The session cannot be replied to from Slorp."}, tooOld...)},
+		{"no bridge", now.Add(-time.Minute), now, installed, nil, false, append([]string{"The session cannot be replied to from Slorp."}, unseen...)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)

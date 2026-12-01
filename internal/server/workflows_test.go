@@ -502,25 +502,28 @@ func TestWhichSessionsTellHowTheirTurnsEnd(t *testing.T) {
 	k := testdb.KB(t, st)
 	h := hub.New(k, st)
 	n := NewRunSessions(NewStarter(h, k, nil, "127.0.0.1:4747"), nil)
+	told := []hub.Ended{{Turn: "t1", Outcome: hub.EndAnswered}}
 	for _, tt := range []struct {
 		name   string
 		plugin hub.Plugin
 		s      hub.Session
-		want   bool
+		want   string
 	}{
-		{"Claude Code whose bridge has said nothing, the plugin installed since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
-		{"Claude Code whose bridge is too old, the plugin updated since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.7"}, false},
-		{"Claude Code by its bridge's version, the plugin turned off since", hub.Plugin{Installed: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.8"}, true},
-		{"Claude Code by an end its bridge told", hub.Plugin{}, hub.Session{Agent: "claude", Ends: []hub.Ended{{Turn: "t1", Outcome: hub.EndAnswered}}}, true},
-		{"OpenCode by the session's own plugin", hub.Plugin{}, hub.Session{Agent: "opencode", PluginVersion: "0.9.0"}, true},
-		{"OpenCode with an old plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "opencode", PluginVersion: "0.8.0"}, false},
-		{"Codex", hub.Plugin{}, hub.Session{Agent: "codex"}, true},
-		{"another agent", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "other", PluginVersion: "9.9.9"}, false},
+		{"Claude Code whose bridge has said nothing, the plugin installed since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude", CanReply: true}, endsUnseen},
+		{"Claude Code whose bridge is too old, the plugin updated since", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.7"}, endsTooOld},
+		{"Claude Code by its bridge's version, the plugin turned off since", hub.Plugin{Installed: true, Version: "0.1.8"}, hub.Session{Agent: "claude", PluginVersion: "0.1.8"}, ""},
+		{"Claude Code by an end its bridge told", hub.Plugin{}, hub.Session{Agent: "claude", Ends: told}, ""},
+		{"OpenCode by the session's own plugin", hub.Plugin{}, hub.Session{Agent: "opencode", PluginVersion: "0.9.0"}, ""},
+		{"OpenCode with an old plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "opencode", PluginVersion: "0.8.0"}, endsTooOld},
+		{"OpenCode whose bridge gave no version", hub.Plugin{}, hub.Session{Agent: "opencode", CanReply: true, Ends: told}, endsTooOld},
+		{"OpenCode with no bridge", hub.Plugin{}, hub.Session{Agent: "opencode"}, ""},
+		{"Codex", hub.Plugin{}, hub.Session{Agent: "codex"}, ""},
+		{"another agent", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "other", PluginVersion: "9.9.9"}, endsTooOld},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h.SetPlugin("claude", tt.plugin)
-			if got := n.TellsEnds(tt.s); got != tt.want {
-				t.Errorf("= %v, want %v", got, tt.want)
+			if got := n.UntoldEnds(tt.s); got != tt.want {
+				t.Errorf("= %q, want %q", got, tt.want)
 			}
 		})
 	}
