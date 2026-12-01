@@ -28,6 +28,7 @@ var know = kb.Knowledge{
 		{ID: "plain", Name: "Plain", Text: "{{response}}"},
 		{ID: "vars", Name: "Vars", Text: "{{response}}|{{prompt}}|{{session}}|{{directory}}|{{branch}}|{{input}}|{{phrases.work_approved}}"},
 		{ID: "spare", Name: "Spare", Text: "{{phrases.spare}}"},
+		{ID: "close", Name: "Close", Text: "Result of {{session}}: {{response}}"},
 	},
 	Phrases: []kb.Phrase{changes, approved, {ID: "ph3", Name: "spare", Text: "SPARE"}},
 }
@@ -48,6 +49,24 @@ func loop(back int, then string) kb.Workflow {
 			{ID: "back", From: "rev", To: "impl", Handoff: "fix", When: changes.ID, Limit: back, Then: then},
 		},
 	}
+}
+
+// ending is the loop with an end, Approved, that an approval reaches through
+// the closing handoff, and one for failure, Abandoned, that nothing leads to.
+func ending(back int, then, closing string) kb.Workflow {
+	w := loop(back, then)
+	w.Nodes = append(w.Nodes, kb.Node{ID: "ok", Label: "Approved", End: kb.EndSuccess}, kb.Node{ID: "no", Label: "Abandoned", End: kb.EndFailure})
+	w.Edges = append(w.Edges, kb.Edge{ID: "done", From: "rev", To: "ok", Handoff: closing, When: approved.ID})
+	return w
+}
+
+// branches is a split into a and b, each leading always to an end, x and y,
+// of the kinds given.
+func branches(x, y string) kb.Workflow {
+	w := graph("Branches", []string{"split", "a", "b"}, "split>a", "split>b")
+	w.Nodes = append(w.Nodes, kb.Node{ID: "x", Label: "X", End: x}, kb.Node{ID: "y", Label: "Y", End: y})
+	w.Edges = append(w.Edges, kb.Edge{ID: "a>x", From: "a", To: "x"}, kb.Edge{ID: "b>y", From: "b", To: "y"})
+	return w
 }
 
 // graph returns a workflow of nodes on OpenCode, the first its entry and each
@@ -304,6 +323,13 @@ func (s *sim) choose(held, phrase string) {
 	s.t.Helper()
 	s.must("Choose", func(r workflow.Run) (workflow.Run, []workflow.Act, error) {
 		return workflow.Choose(r, held, phrase, s.now)
+	})
+}
+
+func (s *sim) route(held, edge, end string) {
+	s.t.Helper()
+	s.must("Route", func(r workflow.Run) (workflow.Run, []workflow.Act, error) {
+		return workflow.Route(r, held, edge, end, s.now)
 	})
 }
 

@@ -34,6 +34,20 @@ const (
 	HeldPhrase  = "phrase"
 	HeldCut     = "cut"
 	HeldFailed  = "failed"
+	HeldNowhere = "nowhere"
+)
+
+// Outcomes of a finished run of a workflow that has an end.
+const (
+	OutcomeSuccess    = "success"
+	OutcomeFailure    = "failure"
+	OutcomeIncomplete = "incomplete"
+)
+
+// Kinds of Lost.
+const (
+	LostLimit   = "limit"   // its edge had gone as often as it may, and stops after
+	LostDropped = "dropped" // the user dropped what was held
 )
 
 // Why a node is stuck, beside how its turn ended: hub's EndInterrupted,
@@ -72,6 +86,30 @@ type Run struct {
 	EndedAt   time.Time `json:"endedAt,omitzero"`
 	// Holds counts what the run has held, and names each Held.
 	Holds int `json:"holds"`
+	// Reached are the ends the run has come to, in order, and Lost the
+	// responses and messages that went nowhere.
+	Reached []Reached `json:"reached,omitempty"`
+	Lost    []Lost    `json:"lost,omitempty"`
+	// Outcome is how a finished run of a workflow that has an end ended, and
+	// End the end that says so, empty when it is incomplete.
+	Outcome string `json:"outcome,omitempty"`
+	End     string `json:"end,omitempty"`
+}
+
+// Reached is an end a run came to.
+type Reached struct {
+	End  string    `json:"end"`            // the end's node
+	Node string    `json:"node"`           // the node whose response it is
+	Edge string    `json:"edge,omitempty"` // empty when the user sent it there
+	Text string    `json:"text"`           // the result
+	At   time.Time `json:"at"`
+}
+
+// Lost is a response or message of a run that went nowhere.
+type Lost struct {
+	Kind string `json:"kind"`
+	Node string `json:"node"`
+	Edge string `json:"edge,omitempty"`
 }
 
 // NodeRun is where one node of a run stands.
@@ -146,7 +184,8 @@ type Turn struct {
 // Held is something a run will not do until the user says.
 type Held struct {
 	ID string `json:"id"`
-	// Kind is why: HeldLimit, HeldCeiling, HeldPhrase, HeldCut or HeldFailed.
+	// Kind is why: HeldLimit, HeldCeiling, HeldPhrase, HeldCut, HeldFailed or
+	// HeldNowhere.
 	Kind string `json:"kind"`
 	// Node is the node whose turn it comes from, or for HeldFailed the node
 	// the message was going to.
@@ -162,7 +201,8 @@ type Held struct {
 	// Own is whether its edge was within its limit, so that sending it counts
 	// as the edge going on its own.
 	Own bool `json:"own,omitempty"`
-	// Turn is the turn a HeldPhrase asks which phrase it ended with.
+	// Turn is the turn a HeldPhrase asks which phrase it ended with, or a
+	// HeldNowhere where to send.
 	Turn *Turn `json:"turn,omitempty"`
 }
 
@@ -202,7 +242,7 @@ func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 	if h, ok := r.handoff(w.Opening); ok {
 		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "prompt": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
 	}
-	if n := r.Nodes[w.Entry]; n != nil {
+	if n := r.Nodes[w.Entry]; n != nil && !r.end(w.Entry) {
 		n.Waiting = []Arrival{first}
 	}
 	return r
@@ -221,6 +261,7 @@ func (r Run) clone() Run {
 		nodes[id] = &c
 	}
 	r.Nodes, r.Sent, r.Held = nodes, maps.Clone(r.Sent), slices.Clone(r.Held)
+	r.Reached, r.Lost = slices.Clone(r.Reached), slices.Clone(r.Lost)
 	if r.Sent == nil {
 		r.Sent = map[string]int{}
 	}
@@ -232,6 +273,16 @@ func (r *Run) node(id string) kb.Node {
 		return r.Graph.Nodes[i]
 	}
 	return kb.Node{ID: id}
+}
+
+// end reports whether the node by that ID is an end.
+func (r *Run) end(id string) bool {
+	return r.node(id).End != ""
+}
+
+// hasEnd reports whether the run's workflow has an end.
+func (r *Run) hasEnd() bool {
+	return slices.ContainsFunc(r.Graph.Nodes, func(n kb.Node) bool { return n.End != "" })
 }
 
 func (r *Run) edge(id string) kb.Edge {

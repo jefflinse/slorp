@@ -21,6 +21,8 @@ func heldItem(r Run, h Held, at time.Time) hub.Item {
 		ask = from + "'s response ends with none of the phrases it was asked for. Say which it was."
 	case HeldCut:
 		ask = "The whole of " + from + "'s response could not be read. Send what there is to " + to + " or drop it."
+	case HeldNowhere:
+		ask = from + "'s response has nowhere to go. Say where to send it."
 	default:
 		ask = "The message to " + from + " could not be sent. Try again or drop it."
 	}
@@ -28,11 +30,22 @@ func heldItem(r Run, h Held, at time.Time) hub.Item {
 		Ask: ask, Summary: h.Why, Replies: []string{}, At: at, Run: r.ID, Held: h.ID, Effort: r.Effort}
 }
 
-// finishedItem is a run that finished, as an item under Attention: of kind
-// review, whenever the user likes, titled with the workflow's name.
+// finishedItem is a run that finished, as an item under Attention of kind
+// review, titled with the workflow's name, saying how it ended: whenever the
+// user likes for a success or a workflow with no end, and awaiting the user
+// for a failure or an incomplete run.
 func finishedItem(r Run) hub.Item {
-	return hub.Item{ID: "run-" + r.ID, Kind: hub.KindReview, Urgency: "whenever", Title: r.Graph.Name,
-		Ask: "The run has finished.", Replies: []string{}, At: r.EndedAt, Run: r.ID, Effort: r.Effort}
+	ask, urgency := "The run has finished.", "whenever"
+	switch r.Outcome {
+	case OutcomeSuccess:
+		ask = `The run ended at "` + r.label(r.End) + `".`
+	case OutcomeFailure:
+		ask, urgency = `The run ended at "`+r.label(r.End)+`".`, "awaiting"
+	case OutcomeIncomplete:
+		ask, urgency = "The run ended without reaching an end.", "awaiting"
+	}
+	return hub.Item{ID: "run-" + r.ID, Kind: hub.KindReview, Urgency: urgency, Title: r.Graph.Name,
+		Ask: ask, Replies: []string{}, At: r.EndedAt, Run: r.ID, Effort: r.Effort}
 }
 
 // label is what a node is called.

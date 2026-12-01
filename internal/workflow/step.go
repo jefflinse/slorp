@@ -173,7 +173,7 @@ func (r Run) read(node string, now time.Time, got func(*Turn)) (Run, []Act) {
 	r = r.clone()
 	t := *r.Nodes[node].Turn
 	got(&t)
-	r.carry(node, t)
+	r.carry(node, t, now)
 	return r, r.advance(now)
 }
 
@@ -202,7 +202,8 @@ func Cancelled(r Run, node string, cancelled bool) (Run, []Act) {
 // Send sends what is held by that ID with text as its message: a handoff along
 // its edge, which counts toward the run's ceiling, or a message that failed,
 // to its node again. Sending what the ceiling held raises the ceiling by the
-// workflow's own again.
+// workflow's own again, and sending a cut response held on an edge into an end
+// reaches the end with text.
 func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	h, err := r.held(id)
 	text = strings.TrimSpace(text)
@@ -211,6 +212,8 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 		return r, nil, err
 	case h.Kind == HeldPhrase:
 		return r, nil, errors.New("a held phrase is answered by choosing one")
+	case h.Kind == HeldNowhere:
+		return r, nil, errors.New("a response with nowhere to go is answered by routing it")
 	case text == "":
 		return r, nil, errors.New("there is nothing to send")
 	}
@@ -221,6 +224,10 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	case HeldCeiling:
 		r.Ceiling += cmp.Or(r.Graph.Ceiling, kb.DefaultCeiling)
 	}
+	if e := r.edge(h.Edge); r.end(e.To) {
+		r.reach(e.To, h.Node, e.ID, text, now)
+		return r, r.advance(now), nil
+	}
 	if h.Own {
 		r.Sent[h.Edge]++
 	}
@@ -228,13 +235,47 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	return r, r.advance(now), nil
 }
 
-// Drop lets go of what is held by that ID. Dropping the last thing a run
-// waits on finishes it.
+// Drop lets go of what is held by that ID, which is lost. Dropping the last
+// thing a run waits on finishes it.
 func Drop(r Run, id string, now time.Time) (Run, []Act, error) {
-	if _, err := r.held(id); err != nil {
+	h, err := r.held(id)
+	if err != nil {
 		return r, nil, err
 	}
 	r = r.unheld(id)
+	r.Lost = append(r.Lost, Lost{Kind: LostDropped, Node: h.Node, Edge: h.Edge})
+	return r, r.advance(now), nil
+}
+
+// Route answers a response held with nowhere to go with exactly one of an edge
+// out of its node or an end of the workflow. Along an edge the response is
+// filled in through the edge's handoff and goes to the edge's node, counting
+// toward the handoffs the run has sent but not toward the edge's limit, or
+// reaches the edge's end; an end is reached with the response as written.
+func Route(r Run, id, edge, end string, now time.Time) (Run, []Act, error) {
+	h, err := r.held(id)
+	e := r.edge(edge)
+	switch {
+	case err != nil:
+		return r, nil, err
+	case h.Kind != HeldNowhere:
+		return r, nil, errors.New("only a response with nowhere to go is routed")
+	case (edge == "") == (end == ""):
+		return r, nil, errors.New("a response is routed along an edge or to an end, one or the other")
+	case edge != "" && e.From != h.Node:
+		return r, nil, errors.New("that edge is not out of the node")
+	case end != "" && !r.end(end):
+		return r, nil, errors.New("that node is not an end")
+	}
+	r = r.unheld(id)
+	switch {
+	case end != "":
+		r.reach(end, h.Node, "", strings.TrimSpace(h.Turn.Response), now)
+	case r.end(e.To):
+		r.reach(e.To, h.Node, e.ID, r.over(e, *h.Turn).Text, now)
+	default:
+		r.send(e.To, r.over(e, *h.Turn))
+	}
 	return r, r.advance(now), nil
 }
 
@@ -252,7 +293,7 @@ func Choose(r Run, id, phrase string, now time.Time) (Run, []Act, error) {
 		return r, nil, errors.New("that phrase was not asked for")
 	}
 	r = r.unheld(id)
-	r.hand(h.Node, *h.Turn, phrase)
+	r.hand(h.Node, *h.Turn, phrase, now)
 	return r, r.advance(now), nil
 }
 
@@ -275,7 +316,7 @@ func UseLatest(r Run, node, text string, now time.Time) (Run, []Act, error) {
 		t = *n.Turn
 	}
 	t.Response, t.Cut = text, ""
-	r.carry(node, t)
+	r.carry(node, t, now)
 	return r, r.advance(now), nil
 }
 
@@ -361,7 +402,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 			n.Stuck = condition(s)
 		}
 	case Working:
-		acts = append(acts, r.watch(id, s)...)
+		acts = append(acts, r.watch(id, s, now)...)
 	}
 	return acts
 }
@@ -380,7 +421,7 @@ func (r *Run) begun(id string, now time.Time) []Act {
 
 // watch looks for the end of the turn a working node's message began, and
 // for what keeps the node from going on.
-func (r *Run) watch(id string, s Seen) []Act {
+func (r *Run) watch(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
 	var acts []Act
 	if e, ok := ownEnd(s.Ends, n.Message.ID); ok && n.Turn == nil {
@@ -392,7 +433,7 @@ func (r *Run) watch(id string, s Seen) []Act {
 			n.Turn, n.Reading = &t, true
 			acts = []Act{{Do: DoRead, Node: id, Session: n.Session}}
 		default:
-			r.carry(id, t)
+			r.carry(id, t, now)
 			return nil
 		}
 	}
@@ -450,7 +491,7 @@ func cut(answer string) bool {
 
 // carry takes t as the response of a node's turn and hands it on, as the phrase
 // it ends with says, or holds it for the user to say which phrase it was.
-func (r *Run) carry(id string, t Turn) {
+func (r *Run) carry(id string, t Turn, now time.Time) {
 	n := r.Nodes[id]
 	n.State, n.Turn, n.Reading, n.Stuck, n.Latest = Resting, nil, false, "", false
 	asked := r.phrases(t.Asked)
@@ -459,26 +500,35 @@ func (r *Run) carry(id string, t Turn) {
 		r.hold(Held{Kind: HeldPhrase, Node: id, Turn: &t})
 		return
 	}
-	r.hand(id, t, p.ID)
+	r.hand(id, t, p.ID, now)
 }
 
-// hand sends t on along each edge out of a node that goes with phrase, or
-// holds it where the edge's limit, the run's ceiling or a cut response says.
-func (r *Run) hand(id string, t Turn, phrase string) {
-	vars := map[string]string{
-		"response": t.Response, "prompt": t.Prompt, "session": t.Session,
-		"directory": cmp.Or(t.Dir, r.Dir), "branch": t.Branch, "input": r.Input,
-	}
+// hand sends t on along each edge out of a node that goes with phrase, holds
+// it where the edge's limit, the run's ceiling or a cut response says, or
+// loses it where the edge stops after its limit; along an edge into an end it
+// reaches the end at now. A turn no edge goes with, in a workflow that has an
+// end, is held as having nowhere to go.
+func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
+	went := false
 	for _, e := range r.Graph.Edges {
 		if e.From != id || (e.When != "" && e.When != phrase) {
 			continue
 		}
-		h, _ := r.handoff(e.Handoff)
-		a := Arrival{Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
+		went = true
+		a := r.over(e, t)
+		if r.end(e.To) {
+			if t.Cut != "" {
+				r.hold(Held{Kind: HeldCut, Node: id, Edge: e.ID, Text: a.Text, Asked: a.Asked, Why: t.Cut})
+			} else {
+				r.reach(e.To, id, e.ID, a.Text, now)
+			}
+			continue
+		}
 		own := r.Sent[e.ID] < e.Limit
 		held := Held{Node: id, Edge: e.ID, Text: a.Text, Asked: a.Asked, Own: own}
 		switch {
 		case !own && e.Then == kb.ThenStop:
+			r.Lost = append(r.Lost, Lost{Kind: LostLimit, Node: id, Edge: e.ID})
 		case t.Cut != "":
 			held.Kind, held.Why = HeldCut, t.Cut
 			r.hold(held)
@@ -493,6 +543,29 @@ func (r *Run) hand(id string, t Turn, phrase string) {
 			r.send(e.To, a)
 		}
 	}
+	if !went && r.hasEnd() {
+		r.hold(Held{Kind: HeldNowhere, Node: id, Turn: &t})
+	}
+}
+
+// over returns what goes along an edge after t: the response filled in
+// through the edge's handoff, or as written where the edge has none.
+func (r *Run) over(e kb.Edge, t Turn) Arrival {
+	if e.Handoff == "" {
+		return Arrival{Edge: e.ID, Text: strings.TrimSpace(t.Response)}
+	}
+	h, _ := r.handoff(e.Handoff)
+	vars := map[string]string{
+		"response": t.Response, "prompt": t.Prompt, "session": t.Session,
+		"directory": cmp.Or(t.Dir, r.Dir), "branch": t.Branch, "input": r.Input,
+	}
+	return Arrival{Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
+}
+
+// reach has the run come at now to an end with text, from a node's response
+// along an edge or, sent there by the user, along none.
+func (r *Run) reach(end, node, edge, text string, now time.Time) {
+	r.Reached = append(r.Reached, Reached{End: end, Node: node, Edge: edge, Text: text, At: now})
 }
 
 // send has a handoff arrive for a node.
@@ -556,8 +629,27 @@ func (r *Run) advance(now time.Time) []Act {
 	}
 	if r.finished() {
 		r.State, r.EndedAt = Finished, now
+		r.Outcome, r.End = r.outcome()
 	}
 	return acts
+}
+
+// outcome returns how a finished run ended and the end that says so: a
+// failure at the last failure end it reached, else a success at the last
+// success end, else incomplete at none; and nothing for a workflow with no
+// end.
+func (r *Run) outcome() (string, string) {
+	if !r.hasEnd() {
+		return "", ""
+	}
+	for _, o := range []struct{ kind, outcome string }{{kb.EndFailure, OutcomeFailure}, {kb.EndSuccess, OutcomeSuccess}} {
+		for i := len(r.Reached) - 1; i >= 0; i-- {
+			if end := r.Reached[i].End; r.node(end).End == o.kind {
+				return o.outcome, end
+			}
+		}
+	}
+	return OutcomeIncomplete, ""
 }
 
 // deliver sends a message to a node that is fresh or resting: it starts the

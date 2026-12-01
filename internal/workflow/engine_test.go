@@ -351,6 +351,28 @@ func (r *rig) loop(back int, profile string) string {
 	return r.id[name]
 }
 
+// ends is the loop with ends: an approval reaches Approved, changes required
+// reach Abandoned, and a review that says neither goes nowhere.
+func (r *rig) ends() string {
+	r.t.Helper()
+	if id, ok := r.id["Ends"]; ok {
+		return id
+	}
+	r.id["Ends"] = r.workflow(kb.Workflow{
+		Name: "Ends", Entry: "impl", Opening: r.id["open"],
+		Nodes: []kb.Node{
+			{ID: "impl", Label: "Implementer", Profile: r.id["oc"]}, {ID: "rev", Label: "Reviewer", Profile: r.id["oc"]},
+			{ID: "ok", Label: "Approved", End: kb.EndSuccess}, {ID: "no", Label: "Abandoned", End: kb.EndFailure},
+		},
+		Edges: []kb.Edge{
+			{ID: "go", From: "impl", To: "rev", Handoff: r.id["review"], Limit: 3, Then: kb.ThenAsk},
+			{ID: "done", From: "rev", To: "ok", When: r.id["work_approved"]},
+			{ID: "quit", From: "rev", To: "no", When: r.id["changes_required"]},
+		},
+	})
+	return r.id["Ends"]
+}
+
 // graph is nodes on OpenCode, the first the entry and each written "+id"
 // gathering, joined by edges written "from>to" that hand the response on as
 // it is, always, once on their own and then as then says.
@@ -506,7 +528,7 @@ func TestTheLoopEndsOnAnApprovalInRoundOne(t *testing.T) {
 	r.is(id, workflow.Finished)
 	equal(t, "started", r.oc.texts(), []string{"Do the task.", review("Built it.")})
 	equal(t, "queued", r.sent(), nil)
-	if it, ok := r.item("run-" + id); !ok || it.Kind != hub.KindReview || it.Urgency != "whenever" || it.Title != "Loop" || it.Run != id {
+	if it, ok := r.item("run-" + id); !ok || it.Kind != hub.KindReview || it.Urgency != "whenever" || it.Title != "Loop" || it.Run != id || it.Ask != "The run has finished." {
 		t.Errorf("the finished run is item %+v, %v; want one to review, titled with the workflow", it, ok)
 	}
 	if r.checks != 2 {
@@ -1023,5 +1045,71 @@ func TestASessionThatReadsDoneBetweenTurnsStillTakesAReply(t *testing.T) {
 	r.answer(id, "impl", "Fixed it.")
 	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Entered != 2 {
 		t.Errorf("after the reply's turn the node is %s, entered %d times", n.State, n.Entered)
+	}
+}
+
+func TestAFinishedRunsItemSaysHowItEnded(t *testing.T) {
+	r := newRig(t)
+	reviewed := func(answer string) string {
+		t.Helper()
+		id := r.begin(r.ends(), "the task")
+		r.answer(id, "impl", "Built it.")
+		r.answer(id, "rev", answer)
+		return id
+	}
+	for _, c := range []struct{ answer, outcome, end, ask, urgency string }{
+		{"WORK APPROVED", workflow.OutcomeSuccess, "ok", `The run ended at "Approved".`, "whenever"},
+		{"CHANGES REQUIRED", workflow.OutcomeFailure, "no", `The run ended at "Abandoned".`, "awaiting"},
+	} {
+		id := reviewed(c.answer)
+		if run := r.run(id); run.State != workflow.Finished || run.Outcome != c.outcome || run.End != c.end {
+			t.Errorf("after %q the run is %s, %q at %q", c.answer, run.State, run.Outcome, run.End)
+		}
+		if it, ok := r.item("run-" + id); !ok || it.Kind != hub.KindReview || it.Ask != c.ask || it.Urgency != c.urgency || it.Title != "Ends" {
+			t.Errorf("after %q the item is %+v, %v", c.answer, it, ok)
+		}
+	}
+
+	nowhere := func() (string, workflow.Held) {
+		t.Helper()
+		id := reviewed("Unsure.")
+		if err := r.e.Choose(id, r.only(id, workflow.HeldPhrase).ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		return id, r.only(id, workflow.HeldNowhere)
+	}
+	id, held := nowhere()
+	it, ok := r.item("run-" + id + "-" + held.ID)
+	if !ok || it.Ask != "Reviewer's response has nowhere to go. Say where to send it." || it.Kind != hub.KindHandoff || it.Urgency != "awaiting" || it.Held != held.ID {
+		t.Errorf("what has nowhere to go is item %+v, %v", it, ok)
+	}
+	if err := r.e.Drop(id, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	if it, ok := r.item("run-" + id); !ok || it.Ask != "The run ended without reaching an end." || it.Urgency != "awaiting" || r.run(id).Outcome != workflow.OutcomeIncomplete {
+		t.Errorf("the run that reached no end is item %+v, %v", it, ok)
+	}
+
+	id, held = nowhere()
+	if err := r.e.Route("nope", held.ID, "", "ok"); !errors.Is(err, workflow.ErrNoSuchRun) {
+		t.Errorf("routing in a run that is not there = %v", err)
+	}
+	if err := r.e.Route(id, "nope", "", "ok"); !errors.Is(err, workflow.ErrNoSuchHeld) {
+		t.Errorf("routing what is not held = %v", err)
+	}
+	if err := r.e.Route(id, held.ID, "", "rev"); err == nil {
+		t.Error("a response was routed to a node that is not an end")
+	}
+	if err := r.e.Route(id, held.ID, "", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	if run := r.run(id); run.Outcome != workflow.OutcomeSuccess || len(run.Reached) != 1 || run.Reached[0].Text != "Unsure." || run.Reached[0].Edge != "" {
+		t.Errorf("routed to its end, the run is %q having reached %+v", run.Outcome, run.Reached)
+	}
+	if saved, ok := r.led.saved(id); !ok || saved.Outcome != workflow.OutcomeSuccess || saved.End != "ok" {
+		t.Errorf("the run routed was saved %q at %q", saved.Outcome, saved.End)
 	}
 }

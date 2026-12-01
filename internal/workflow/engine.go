@@ -287,7 +287,8 @@ func (e *Engine) Runs() []Run {
 }
 
 // Brief returns r without its input or the text of what it holds, of its
-// nodes' messages, of what waits for them, and of their turns.
+// nodes' messages, of what waits for them, of their turns, and of the ends it
+// reached.
 func (r Run) Brief() Run {
 	r = r.clone()
 	r.Input = ""
@@ -299,6 +300,9 @@ func (r Run) Brief() Run {
 		if n.Turn != nil {
 			n.Turn.Response, n.Turn.Prompt = "", ""
 		}
+	}
+	for i := range r.Reached {
+		r.Reached[i].Text = ""
 	}
 	for i, h := range r.Held {
 		r.Held[i].Text = ""
@@ -325,6 +329,12 @@ func (e *Engine) Drop(run, held string) error {
 // Choose answers a held phrase, as the package's Choose does.
 func (e *Engine) Choose(run, held, phrase string) error {
 	return e.answer(run, held, func(r Run) (Run, []Act, error) { return Choose(r, held, phrase, time.Now()) })
+}
+
+// Route answers what a run holds with nowhere to go with an edge or an end, as
+// the package's Route does.
+func (e *Engine) Route(run, held, edge, end string) error {
+	return e.answer(run, held, func(r Run) (Run, []Act, error) { return Route(r, held, edge, end, time.Now()) })
 }
 
 // UseLatest takes what a node's session last said, read whole, as the

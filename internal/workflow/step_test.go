@@ -31,6 +31,11 @@ var scenarios = []struct {
 	{"a cut answer that cannot be read whole is held", cutUnread},
 	{"a failed start and a dropped reply are tried again", failedAndRetried},
 	{"messages wait behind a turn and behind one that failed", waitingBehind},
+	{"the loop reaches its success end on an approval", endApproved},
+	{"a failure end reached first outranks a success end reached after, once the other branch finishes", failureFirst},
+	{"a response with nowhere to go is routed along an edge to a node", routedAlong},
+	{"a cut response on an edge into an end is held and sent", cutIntoEnd},
+	{"an edge that stops at its limit loses its handoff, and the run ends incomplete", lostAtLimit},
 }
 
 func TestScenarios(t *testing.T) {
@@ -69,6 +74,131 @@ func loopApproved(s *sim) {
 	}
 	if s.node("impl").Entered != 1 || s.node("rev").Entered != 1 || !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 1 {
 		s.t.Errorf("entered %d and %d, sent %v, delivered %d", s.node("impl").Entered, s.node("rev").Entered, s.r.Sent, s.r.Delivered)
+	}
+	for _, key := range []string{`"reached"`, `"lost"`, `"outcome"`, `"end"`} {
+		if j := encode(s.t, s.r); strings.Contains(j, key) {
+			s.t.Errorf("a run of a workflow with no end has %s: %s", key, j)
+		}
+	}
+}
+
+// reached is what ends a run came to, as end, node, edge and text, each
+// having said when.
+func reached(s *sim) []string {
+	s.t.Helper()
+	out := []string{}
+	for _, r := range s.r.Reached {
+		if r.At.IsZero() {
+			s.t.Errorf("the end %s was reached at no time", r.End)
+		}
+		out = append(out, r.End+"|"+r.Node+"|"+r.Edge+"|"+r.Text)
+	}
+	return out
+}
+
+// lost is what a run lost, as kind, node and edge.
+func lost(s *sim) []string {
+	out := []string{}
+	for _, l := range s.r.Lost {
+		out = append(out, l.Kind+"|"+l.Node+"|"+l.Edge)
+	}
+	return out
+}
+
+// ended checks how a run ended.
+func (s *sim) ended(outcome, end string) {
+	s.t.Helper()
+	s.is(workflow.Finished)
+	if s.r.Outcome != outcome || s.r.End != end {
+		s.t.Errorf("the run ended %q at %q, want %q at %q", s.r.Outcome, s.r.End, outcome, end)
+	}
+}
+
+func endApproved(s *sim) {
+	s.begin(ending(2, kb.ThenAsk, "close"), task)
+	s.answer("impl", "Built it.")
+	s.answer("rev", "Looks right.\nWORK APPROVED")
+	s.took("start impl: Do the task in /work.", "start rev: "+review("Built it."))
+	s.ended(workflow.OutcomeSuccess, "ok")
+	equal(s.t, "reached", reached(s), []string{"ok|rev|done|Result of Loop · Reviewer: Looks right.\nWORK APPROVED"})
+	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 1 || len(s.r.Held) != 0 || len(s.r.Lost) != 0 {
+		s.t.Errorf("sent %v, delivered %d, held %+v, lost %+v", s.r.Sent, s.r.Delivered, s.r.Held, s.r.Lost)
+	}
+	if n := s.node("ok"); n.State != workflow.Fresh || n.Entered != 0 || len(n.Waiting) != 0 || n.Message.Text != "" {
+		s.t.Errorf("the end is %+v, want it untouched", n)
+	}
+}
+
+func failureFirst(s *sim) {
+	s.begin(branches(kb.EndSuccess, kb.EndFailure), task)
+	s.answer("split", "go")
+	s.answer("b", "bad")
+	s.took("start split: the task", "start a: go", "start b: go")
+	s.is(workflow.Running)
+	if s.node("a").State != workflow.Working || s.r.Outcome != "" {
+		s.t.Errorf("with a still at work, a is %s and the run's outcome %q", s.node("a").State, s.r.Outcome)
+	}
+	s.answer("a", "good")
+	s.took()
+	s.ended(workflow.OutcomeFailure, "y")
+	equal(s.t, "reached", reached(s), []string{"y|b|b>y|bad", "x|a|a>x|good"})
+}
+
+func routedAlong(s *sim) {
+	s.begin(ending(2, kb.ThenAsk, "close"), task)
+	s.answer("impl", "v1")
+	s.answer("rev", "Unsure.")
+	s.choose(s.only(workflow.HeldPhrase).ID, "")
+	s.took("start impl: Do the task in /work.", "start rev: "+review("v1"))
+	h := s.only(workflow.HeldNowhere)
+	if h.Node != "rev" || h.Edge != "" || h.Turn == nil || h.Turn.Response != "Unsure." {
+		s.t.Fatalf("held %+v", h)
+	}
+	s.is(workflow.Running)
+	s.route(h.ID, "back", "")
+	s.took("queue impl: Fix: Unsure.")
+	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 2 || len(s.r.Held) != 0 {
+		s.t.Errorf("sent %v, delivered %d, held %+v", s.r.Sent, s.r.Delivered, s.r.Held)
+	}
+	s.answer("impl", "v2")
+	s.answer("rev", "WORK APPROVED")
+	s.took("queue rev: " + review("v2"))
+	s.ended(workflow.OutcomeSuccess, "ok")
+}
+
+// longApproved is an answer cut as hub.Tail cuts one, that ends with an
+// approval.
+var longApproved = "…" + strings.Repeat("y", hub.ReplyLimit-len("\nWORK APPROVED")) + "\nWORK APPROVED"
+
+func cutIntoEnd(s *sim) {
+	s.begin(ending(2, kb.ThenAsk, ""), task)
+	s.answer("impl", "v1")
+	s.answer("rev", longApproved)
+	s.took("start impl: Do the task in /work.", "start rev: "+review("v1"), "read rev")
+	s.unread("rev", "The record is gone.")
+	h := s.only(workflow.HeldCut)
+	if h.Node != "rev" || h.Edge != "done" || h.Text != longApproved || h.Why != "The record is gone." || h.Own {
+		s.t.Errorf("held %+v", h)
+	}
+	s.is(workflow.Running)
+	s.send(h.ID, "The result, by hand.")
+	s.took()
+	s.ended(workflow.OutcomeSuccess, "ok")
+	equal(s.t, "reached", reached(s), []string{"ok|rev|done|The result, by hand."})
+	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 1 {
+		s.t.Errorf("sent %v, delivered %d", s.r.Sent, s.r.Delivered)
+	}
+}
+
+func lostAtLimit(s *sim) {
+	s.begin(ending(0, kb.ThenStop, "close"), task)
+	s.answer("impl", "v1")
+	s.answer("rev", "CHANGES REQUIRED")
+	s.took("start impl: Do the task in /work.", "start rev: "+review("v1"))
+	s.ended(workflow.OutcomeIncomplete, "")
+	equal(s.t, "lost", lost(s), []string{"limit|rev|back"})
+	if len(s.r.Held) != 0 || len(s.r.Reached) != 0 {
+		s.t.Errorf("held %+v, reached %+v", s.r.Held, s.r.Reached)
 	}
 }
 
@@ -1026,4 +1156,189 @@ func TestAFirstMessagesIDIsPlainAndItsOwn(t *testing.T) {
 			t.Errorf("another node's first message in the same run: %+v, want an id of its own", acts)
 		}
 	}
+}
+
+func TestAnEdgeIntoAnEndWithNoHandoffReachesItWithTheResponseAsWritten(t *testing.T) {
+	s := newSim(t)
+	s.begin(ending(2, kb.ThenAsk, ""), task)
+	s.answer("impl", "Built it.")
+	s.answer("rev", "  Looks right.\nWORK APPROVED\n")
+	s.ended(workflow.OutcomeSuccess, "ok")
+	equal(t, "reached", reached(s), []string{"ok|rev|done|Looks right.\nWORK APPROVED"})
+}
+
+func TestAFailureEndOutranksASuccessEndAndTheLastOfAKindIsTheOne(t *testing.T) {
+	for _, c := range []struct {
+		name, x, y string
+		first      string
+		outcome    string
+		end        string
+	}{
+		{"success then failure", kb.EndSuccess, kb.EndFailure, "a", workflow.OutcomeFailure, "y"},
+		{"failure then success", kb.EndSuccess, kb.EndFailure, "b", workflow.OutcomeFailure, "y"},
+		{"two successes", kb.EndSuccess, kb.EndSuccess, "b", workflow.OutcomeSuccess, "x"},
+		{"two successes the other way", kb.EndSuccess, kb.EndSuccess, "a", workflow.OutcomeSuccess, "y"},
+		{"two failures", kb.EndFailure, kb.EndFailure, "a", workflow.OutcomeFailure, "y"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSim(t)
+			s.begin(branches(c.x, c.y), task)
+			s.answer("split", "go")
+			second := map[string]string{"a": "b", "b": "a"}[c.first]
+			s.answer(c.first, "first")
+			s.is(workflow.Running)
+			s.answer(second, "second")
+			s.ended(c.outcome, c.end)
+		})
+	}
+}
+
+func TestAResponseIsHeldWithNowhereToGoOnlyInAWorkflowThatHasAnEnd(t *testing.T) {
+	s := newSim(t)
+	s.begin(graph("Pair", []string{"a", "b"}, "a>b"), task)
+	s.answer("a", "from a")
+	s.answer("b", "from b")
+	s.ended("", "")
+	if len(s.r.Held) != 0 || len(s.r.Lost) != 0 {
+		t.Errorf("with no end: held %+v, lost %+v", s.r.Held, s.r.Lost)
+	}
+
+	w := graph("Pair", []string{"a", "b"}, "a>b")
+	w.Nodes = append(w.Nodes, kb.Node{ID: "z", Label: "Z", End: kb.EndSuccess})
+	w.Edges = append(w.Edges, kb.Edge{ID: "a>z", From: "a", To: "z", When: approved.ID})
+	s = newSim(t)
+	s.begin(w, task)
+	s.answer("a", "from a")
+	s.took("start a: the task", "start b: from a")
+	if len(s.r.Held) != 0 {
+		t.Errorf("a response an edge went with was held: %+v", s.r.Held)
+	}
+	s.answer("b", "from b")
+	if h := s.only(workflow.HeldNowhere); h.Node != "b" || h.Turn.Response != "from b" {
+		t.Errorf("held %+v", h)
+	}
+	s.is(workflow.Running)
+
+	s = newSim(t)
+	s.begin(ending(0, kb.ThenAsk, ""), task)
+	s.answer("impl", "v1")
+	s.answer("rev", "CHANGES REQUIRED")
+	s.only(workflow.HeldLimit)
+}
+
+// nowhere returns a sim of the loop with ends holding the reviewer's response
+// with nowhere to go, and what it holds.
+func nowhere(t *testing.T) (*sim, workflow.Held) {
+	s := newSim(t)
+	s.begin(ending(2, kb.ThenAsk, "close"), task)
+	s.answer("impl", "v1")
+	s.answer("rev", " Unsure. ")
+	s.choose(s.only(workflow.HeldPhrase).ID, "")
+	s.log = nil
+	return s, s.only(workflow.HeldNowhere)
+}
+
+func TestARouteGoesToAnEndAlongAnEdgeOrStraight(t *testing.T) {
+	s, h := nowhere(t)
+	s.route(h.ID, "done", "")
+	s.took()
+	s.ended(workflow.OutcomeSuccess, "ok")
+	equal(t, "reached", reached(s), []string{"ok|rev|done|Result of Loop · Reviewer:  Unsure."})
+	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 1 {
+		t.Errorf("sent %v, delivered %d", s.r.Sent, s.r.Delivered)
+	}
+
+	s, h = nowhere(t)
+	s.route(h.ID, "", "no")
+	s.took()
+	s.ended(workflow.OutcomeFailure, "no")
+	equal(t, "reached", reached(s), []string{"no|rev||Unsure."})
+}
+
+func TestARouteIsRefusedForWhatItCannotDo(t *testing.T) {
+	s, h := nowhere(t)
+	for _, c := range []struct{ name, held, edge, end string }{
+		{"nothing held by that id", "nope", "back", ""},
+		{"neither an edge nor an end", h.ID, "", ""},
+		{"both an edge and an end", h.ID, "back", "ok"},
+		{"an edge out of another node", h.ID, "go", ""},
+		{"an edge the workflow lacks", h.ID, "nope", ""},
+		{"a node that is not an end", h.ID, "", "impl"},
+		{"an end the workflow lacks", h.ID, "", "nope"},
+	} {
+		if err := s.try("Route", func(r workflow.Run) (workflow.Run, []workflow.Act, error) {
+			return workflow.Route(r, c.held, c.edge, c.end, s.now)
+		}); err == nil {
+			t.Errorf("a route to %s was taken", c.name)
+		}
+	}
+	if err := s.try("Send", func(r workflow.Run) (workflow.Run, []workflow.Act, error) { return workflow.Send(r, h.ID, "x", s.now) }); err == nil {
+		t.Error("a response with nowhere to go was sent")
+	}
+	if err := s.try("Choose", func(r workflow.Run) (workflow.Run, []workflow.Act, error) { return workflow.Choose(r, h.ID, "", s.now) }); err == nil {
+		t.Error("a response with nowhere to go was answered with a phrase")
+	}
+
+	s = newSim(t)
+	s.begin(ending(0, kb.ThenAsk, ""), task)
+	s.answer("impl", "v1")
+	s.answer("rev", "CHANGES REQUIRED")
+	limit := s.only(workflow.HeldLimit)
+	if err := s.try("Route", func(r workflow.Run) (workflow.Run, []workflow.Act, error) {
+		return workflow.Route(r, limit.ID, "", "ok", s.now)
+	}); err == nil {
+		t.Error("a handoff held at its limit was routed")
+	}
+}
+
+func TestWhatIsDroppedIsLost(t *testing.T) {
+	s, h := nowhere(t)
+	s.drop(h.ID)
+	s.ended(workflow.OutcomeIncomplete, "")
+	equal(t, "lost", lost(s), []string{"dropped|rev|"})
+
+	s = newSim(t)
+	s.begin(ending(0, kb.ThenAsk, ""), task)
+	s.answer("impl", "v1")
+	s.answer("rev", "CHANGES REQUIRED")
+	s.drop(s.only(workflow.HeldLimit).ID)
+	s.ended(workflow.OutcomeIncomplete, "")
+	equal(t, "lost", lost(s), []string{"dropped|rev|back"})
+}
+
+func TestAStoppedRunHasNoOutcome(t *testing.T) {
+	s := newSim(t)
+	s.begin(branches(kb.EndSuccess, kb.EndFailure), task)
+	s.answer("split", "go")
+	s.answer("b", "bad")
+	s.log = nil
+	s.stop()
+	s.took("stop a s-a")
+	s.is(workflow.Stopped)
+	if s.r.Outcome != "" || s.r.End != "" || len(s.r.Reached) != 1 {
+		t.Errorf("stopped %q at %q having reached %+v", s.r.Outcome, s.r.End, s.r.Reached)
+	}
+}
+
+func TestBriefBlanksTheTextOfTheEndsReached(t *testing.T) {
+	s := newSim(t)
+	s.begin(ending(2, kb.ThenAsk, "close"), task)
+	s.answer("impl", "Built it.")
+	s.answer("rev", "WORK APPROVED")
+	b := s.r.Brief()
+	if len(b.Reached) != 1 || b.Reached[0].Text != "" || b.Reached[0].End != "ok" || b.Outcome != workflow.OutcomeSuccess {
+		t.Errorf("brief %+v", b.Reached)
+	}
+	if s.r.Reached[0].Text == "" {
+		t.Error("Brief blanked the run's own result")
+	}
+}
+
+func TestAnEndThatIsTheEntryIsNeverStarted(t *testing.T) {
+	w := ending(2, kb.ThenAsk, "")
+	w.Entry = "ok"
+	s := newSim(t)
+	s.begin(w, task)
+	s.took()
+	s.ended(workflow.OutcomeIncomplete, "")
 }
