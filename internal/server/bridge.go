@@ -105,6 +105,10 @@ type bridgeSnapshot struct {
 	// Saying is the keys of what the agent is saying that Said does not
 	// hold yet. Every other block of the session's leaves.
 	Saying []string `json:"saying"`
+	// Ends are how the session's latest turns ended, the latest last, and
+	// each of a turn the session does not keep yet is filed. A plugin that
+	// does not tell of them leaves them out.
+	Ends []hub.Ended `json:"ends"`
 }
 
 func (b *bridgeSnapshot) apply(s *hub.Session) {
@@ -115,6 +119,12 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 		switch b.Status {
 		case hub.Working, hub.Idle, hub.Failed:
 			s.Status, s.WaitingFor = b.Status, first(b.WaitingFor, doingLimit)
+		}
+	}
+	for _, e := range b.Ends[max(0, len(b.Ends)-hub.EndsKept):] {
+		known := slices.ContainsFunc(s.Ends, func(o hub.Ended) bool { return o.Turn == e.Turn })
+		if e.Turn != "" && !known && slices.Contains([]string{hub.EndAnswered, hub.EndInterrupted, hub.EndRefused, hub.EndFailed}, e.Outcome) {
+			s.End(e)
 		}
 	}
 	if b.StartedAt > 0 {

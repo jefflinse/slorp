@@ -8,7 +8,7 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 
 const AGENT = 'opencode'
-const VERSION = '0.8.0'
+const VERSION = '0.9.0'
 const DEFAULT_URL = 'http://127.0.0.1:4747'
 const POLL_MS = 2000
 const REQUEST_MS = 5000
@@ -19,6 +19,13 @@ const SUMMARY_LIMIT = 400
 const REPLY_LIMIT = 30000
 /** How many of the things said in answer to one prompt are passed on. */
 const SAID_LIMIT = 40
+/** How much of what began a turn is passed on with its end, in characters. */
+const PROMPT_LIMIT = 8000
+/** How many of a session's latest turn ends are passed on, and in how many bytes at most. */
+const ENDS_SENT = 4
+const ENDS_BYTES = 256 << 10
+/** The metadata key a message Slorp sent is named under. */
+const MESSAGE_KEY = 'slorpReply'
 /** Inputs longer than this are too much to judge in Slorp; the terminal asks. */
 const INPUT_LIMIT = 8000
 /** How long Slorp may answer a prompt before only the terminal can. */
@@ -31,6 +38,14 @@ const SAY_LIMIT = 256 << 10
 const UNTITLED = /^New session - \d{4}-/
 
 type Reply = { id: string; text: string }
+
+/**
+ * How one execution ended, as Slorp is told it: the id of the idle record
+ * that closes it, the ids of Slorp's messages it took, whether a second
+ * message joined it, the head of what began it, the tail of the message it
+ * ended with, its outcome and when it ended.
+ */
+type End = { turn: string; replies?: string[]; joined?: boolean; prompt: string; answer: string; outcome: string; at: string }
 
 class BridgeHTTPError extends Error {
   readonly status: number
@@ -65,6 +80,8 @@ type Known = {
   replyID?: string
   /** What has been said in answer to the prompt, by message, oldest first. */
   said?: Map<string, string>
+  /** How its latest executions ended, as its last read of the transcript gave them. */
+  ends?: End[]
   contextWindow?: number
   contextTokens?: number
   contextClearedAt?: number
@@ -191,6 +208,42 @@ function runes(text: string, limit: number) {
 
 function validID(id: unknown): id is string {
   return typeof id === 'string' && id !== '' && id !== '.' && id !== '..' && Buffer.byteLength(id) <= 256 && !/[\s\p{Cc}/\\]/u.test(id)
+}
+
+/** The last REPLY_LIMIT characters of text, marked as Slorp marks a reply it cut. */
+function tail(text: string) {
+  const all = Array.from(text)
+  return all.length > REPLY_LIMIT ? '…' + all.slice(-REPLY_LIMIT).join('') : text
+}
+
+/**
+ * How the latest executions in a transcript ended, the latest last: at most
+ * ENDS_SENT of them, and no more than fit in ENDS_BYTES. An execution is what
+ * lies between the idle record that closes it and the idle record before;
+ * its answer is its last assistant message's text, and a failure a content
+ * filter caused is a refusal.
+ */
+function ended(messages: readonly TranscriptMessage[]) {
+  const closes = [...messages.keys()].filter(i => messages[i]!.info.role === 'idle')
+  const ends: End[] = []
+  for (let n = closes.length - 1, room = ENDS_BYTES; n >= 0 && ends.length < ENDS_SENT; n--) {
+    const idle = messages[closes[n]!]!.info
+    if (!idle.id) continue
+    const turn = messages.slice((closes[n - 1] ?? -1) + 1, closes[n])
+    const users = turn.filter(m => m.info.role === 'user')
+    const replies = users.map(m => m.info.metadata?.[MESSAGE_KEY]).filter(validID)
+    const last = turn.findLast(m => m.info.role === 'assistant')
+    const end: End = {
+      turn: idle.id, ...(replies.length ? { replies } : {}), ...(users.length > 1 ? { joined: true } : {}),
+      prompt: runes(users[0] ? textOf(users[0].parts) : '', PROMPT_LIMIT), answer: tail(last ? textOf(last.parts) : ''),
+      outcome: idle.outcome === 'succeeded' ? 'answered' : idle.outcome === 'interrupted' ? 'interrupted'
+        : (idle.error as { type?: unknown } | undefined)?.type === 'provider.content-filter' ? 'refused' : 'failed',
+      at: new Date(idle.time?.created ?? 0).toISOString(),
+    }
+    if ((room -= Buffer.byteLength(JSON.stringify(end))) < 0 && ends.length) break
+    ends.unshift(end)
+  }
+  return ends
 }
 
 async function managedSession(path: string) {
@@ -1006,6 +1059,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
       const partsBefore = refresh ? new Map(s.parts) : undefined
       const records = await native.messages(id, signal())
       if (s.deleted || stopped.signal.aborted || generation !== (s.historyGeneration ?? 0)) return
+      if (!s.parent) s.ends = ended(records)
       // Refresh persisted records without overwriting events received during the read.
       if (refresh) {
         for (const [key, message] of messagesBefore ?? []) if (s.messages?.get(key) === message) {
@@ -1075,6 +1129,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
       model: s.model ? `${s.model.providerID}/${s.model.modelID}` : '', reasoning: s.variant ?? '',
       contextWindow: s.contextWindow ?? 0, contextTokens: s.contextTokens ?? 0,
       ...(s.hydrated && s.treeReady && children.every(child => child.hydrated) ? totals([s, ...children]) : {}), compacted: s.compacted,
+      ends: s.ends ?? [],
     }
   }
 
@@ -1115,7 +1170,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     let state = 'dropped'
     try {
       if (!openRoot(id)) return
-      await ctx.session.prompt({ sessionID: id, text: reply.text }, { signal: signal(managed ? managedActivity.signal : undefined) })
+      await ctx.session.prompt({ sessionID: id, text: reply.text, metadata: { [MESSAGE_KEY]: reply.id } }, { signal: signal(managed ? managedActivity.signal : undefined) })
       state = 'delivered'
     } finally {
       acknowledgements.set(reply.id, state)

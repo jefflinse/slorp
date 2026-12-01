@@ -263,6 +263,18 @@ func TestManagedLifecycleSameIdentityAndMetadata(t *testing.T) {
 	}
 }
 
+func TestAFirstPromptNamesTheMessageItIs(t *testing.T) {
+	a := runtimeFixture(t)
+	if _, err := a.Start(context.Background(), hub.Launch{Dir: a.Home, Prompt: "hello", Message: "first-message"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := requests(t, a, "/api/session/ses_native/prompt")[0]["body"].(map[string]any)
+	metadata, _ := prompt["metadata"].(map[string]any)
+	if prompt["text"] != "hello" || len(prompt) != 2 || len(metadata) != 1 || metadata["slorpReply"] != "first-message" {
+		t.Fatalf("first prompt = %v, want its text and the message's id in its metadata", prompt)
+	}
+}
+
 func TestCatalogAndInvalidLaunchChoices(t *testing.T) {
 	a := runtimeFixture(t)
 	options, err := a.LaunchOptions(context.Background(), a.Home)

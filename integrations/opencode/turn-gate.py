@@ -35,11 +35,13 @@ What it asserts, so that an OpenCode that changes any of it fails here:
 - A session keeps its id through many executions and two compactions.
 
 Lines marked (plugin) assert what this checkout's plugin or Slorp does with
-what OpenCode gives, so that a change to them is made on purpose. NOTE lines
-report timings that are not asserted.
+what OpenCode gives, the end Slorp files for each execution included, so that
+a change to them is made on purpose. NOTE lines report timings that are not
+asserted.
 """
 
 import argparse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
@@ -387,13 +389,40 @@ def main():
                 raise AssertionError(f'{what}: {json.dumps(last.get("s"), ensure_ascii=False)[:3000]}') from None
             return last['s']
 
+        def filed(sid, end, outcome, replies=(), joined=False):
+            """The end Slorp files for the execution end closed, as the plugin told it.
+
+            Slorp shows it under the idle record's id with its outcome, the ids of Slorp's
+            messages it took and whether it was joined, and without its text; every
+            snapshot that tells of it tells the same, at the idle record's time.
+            """
+            turn = 'msg_' + end['id'].removeprefix('evt_')
+            s = until(sid, f'Slorp to file the end of {turn}', lambda s: any(e['turn'] == turn for e in s.get('ends') or []))
+            shown_end = next(e for e in s['ends'] if e['turn'] == turn)
+            assert (shown_end['outcome'], shown_end.get('replies', []), shown_end.get('joined', False)) == (outcome, list(replies), joined), \
+                (shown_end, outcome, replies, joined)
+            assert 'prompt' not in shown_end and 'answer' not in shown_end, shown_end
+            told = [e for r in records('fetch') if r['pid'] == runtime(sid) and (r.get('body') or {}).get('snapshot')
+                    for e in r['body']['snapshot'].get('ends') or [] if e['turn'] == turn]
+            assert told and all(e == told[0] for e in told), told
+            ms = next(m for m in read(end)['messages'] if m['id'] == turn)['time']['created']
+            at = datetime.fromtimestamp(ms // 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S') + f'.{ms % 1000:03d}Z'
+            assert told[0]['at'] == at, (told[0], ms)
+            return told[0]
+
+        def head(text):
+            return text.strip()[:8000]
+
         def start(prompt, name, model_name='mock/fixture'):
             return request(slorp, '/api/sessions', {'agent': 'opencode', 'dir': str(project), 'prompt': prompt, 'name': name,
                                                     'model': model_name, 'requestId': str(uuid.uuid4())}, timeout=120)['sessionId']
 
+        replied = []
+
         def reply(sid, text):
             queued = request(slorp, f'/api/sessions/{sid}/reply', {'text': text})
             assert queued['state'] == 'queued' and queued['text'] == text, queued
+            replied.append(queued['id'])
             return queued
 
         def submitted(sid, text):
@@ -425,6 +454,9 @@ def main():
                       and s['lastPrompt'] == shown_prompt(stored))
             if queued:
                 assert [r['state'] for r in s['replies'] if r['id'] == queued['id']] == ['delivered'], s['replies']
+            assert hook.get('metadata') == ({'slorpReply': queued['id']} if queued else None), hook
+            told = filed(sid, end, 'answered', [queued['id']] if queued else [])
+            assert (told['prompt'], told['answer']) == (head(stored), answer(tag)), told
             return hook['messageID'], s
 
         try:
@@ -436,7 +468,9 @@ def main():
             assert any(r['n'] in polled and r.get('status') == 200 for r in records('fetched') if r['pid'] == runtime(sid)), \
                 'The probe does not see the bridge\'s requests'
             print('PASS: U2 (plugin) a first prompt is stored, hooked and sent as Slorp passes it, which is trimmed of '
-                  'leading and trailing whitespace', flush=True)
+                  'leading and trailing whitespace and carries no metadata when Slorp names no message', flush=True)
+            print('PASS: (plugin) the first execution of a session Slorp started is filed as answered, under its idle record\'s '
+                  'id, with no reply, its prompt and its answer', flush=True)
 
             shown_texts = {}
             for key, text in TEXTS.items():
@@ -447,6 +481,8 @@ def main():
                   'and began one execution of their own: inbox enqueued, execution started, inbox delivered, succeeded', flush=True)
             print('PASS: U2 each reply is stored, hooked and sent to the model exactly as written, a leading /, @, # or ! '
                   'included; the hook\'s messageID is both inbox events\' inboxID and the stored message\'s id', flush=True)
+            print('PASS: (plugin) each reply is submitted with its id in metadata, and its execution is filed as answered, '
+                  'naming that reply, with the prompt trimmed and cut at 8,000 runes and the answer', flush=True)
             long = shown_texts['long']['lastPrompt']
             assert len(long) == 6003 and long.endswith('�') and TEXTS['long'].startswith(long[:-1]), (len(long), long[-3:])
             assert shown_texts['blank']['lastPrompt'] == TEXTS['blank'].strip()
@@ -463,11 +499,11 @@ def main():
             for delivery in ('steer', 'queue'):
                 held, release = model.gate(f'q1{delivery}-HOLD')
                 before = len(ends(sid))
-                reply(sid, f'tg:q1{delivery}-HOLD held')
+                joined = [reply(sid, f'tg:q1{delivery}-HOLD held')['id']]
                 assert held.wait(30), 'The held model was never asked'
                 second = f'tg:q2{delivery} sent while the first runs'
                 if delivery == 'steer':
-                    reply(sid, second)
+                    joined.append(reply(sid, second)['id'])
                 else:
                     opencode_api(sid, f'/api/session/{sid}/prompt', {'text': second, 'delivery': 'queue'})
                 assert submitted(sid, second)['delivery'] == delivery
@@ -481,14 +517,18 @@ def main():
                     ('user', second), ('assistant', answer(f'q2{delivery}'))], turn(end)
                 until(sid, f'Slorp to show the {delivery} execution', lambda s: s['status'] == 'idle' and s['lastPrompt'] == second
                       and s['lastReply'] == answer(f'q2{delivery}'))
+                told = filed(sid, end, 'answered', joined, joined=True)
+                assert (told['prompt'], told['answer']) == (f'tg:q1{delivery}-HOLD held', answer(f'q2{delivery}')), told
             print('PASS: U1 a reply submitted while an execution runs, steered (as the plugin submits it) or queued, joins it: '
                   'one start, one end, two user messages', flush=True)
-            print('PASS: U2 (plugin) Slorp then shows only the second prompt and its answer', flush=True)
+            print('PASS: U2 (plugin) Slorp then shows only the second prompt and its answer, and files one end, joined, naming '
+                  'each reply of Slorp\'s it took (both when steered, the first when the second was queued from OpenCode), with '
+                  'the first prompt and the second answer', flush=True)
 
             held, release = model.gate('c1-HOLD')
             orders.write_text(json.dumps({'sessionID': sid, 'text': 'tg:c2 right behind'}))
             before = len(ends(sid))
-            reply(sid, 'tg:c1-HOLD chased')
+            c1 = reply(sid, 'tg:c1-HOLD chased')
             assert held.wait(30), 'The held model was never asked'
             release.set()
             end = ended(sid, before + 1)
@@ -511,16 +551,23 @@ def main():
             told = [r['body']['snapshot'] for r in records('fetch') if r['pid'] == pid and r['url'].endswith('/api/bridge/event')
                     and r['body'].get('type') == 'snapshot' and heard(end) <= r['at'] <= heard(ends(sid)[before + 1])]
             last_users = ['c2' if [m for m in data if m['type'] == 'user'][-1]['id'] == chased['id'] else 'c1' for data in reads]
+            c1_turn = 'msg_' + end['id'].removeprefix('evt_')
             print(f'NOTE: (plugin) between the two ends the bridge read the whole transcript {len(reads)} times, its last user '
                   f'message being {last_users}, and sent Slorp {len(told)} snapshots, of which '
-                  f'{sum(s["status"] == "idle" and s["lastPrompt"] == "tg:c1-HOLD chased" for s in told)} told it c1 had ended', flush=True)
+                  f'{sum(any(e["turn"] == c1_turn for e in s.get("ends") or []) for s in told)} told it c1 had ended', flush=True)
+            c1_end, c2_end = filed(sid, end, 'answered', [c1['id']]), filed(sid, ends(sid)[before + 1], 'answered')
+            assert (c1_end['prompt'], c1_end['answer'], c2_end['prompt'], c2_end['answer']) == (
+                'tg:c1-HOLD chased', answer('c1-HOLD'), 'tg:c2 right behind', answer('c2')), (c1_end, c2_end)
+            print(f'PASS: (plugin) both executions, ending {heard(ends(sid)[before + 1]) - heard(end)} ms apart, are filed: c1 naming '
+                  'its reply, and c2, submitted from OpenCode, naming none', flush=True)
             print('PASS: U4 a prompt submitted the moment an execution succeeds begins the next execution; a read after the end '
                   'holds the ended execution\'s messages before its idle record and the next user message after it', flush=True)
             print('PASS: U2 ctx.session.prompt resolves to the submitted message, with the id it is stored and delivered under', flush=True)
 
-            for tag in ('FAIL1', 'FILTER1', 'EMPTY1', 'TOOL1'):
+            scripted = {'FAIL1': ('failed', ''), 'FILTER1': ('refused', 'Filtered FILTER1'), 'EMPTY1': ('answered', ''), 'TOOL1': ('answered', '')}
+            for tag, (outcome, said_last) in scripted.items():
                 before = len(ends(sid))
-                reply(sid, f'tg:{tag} scripted')
+                queued = reply(sid, f'tg:{tag} scripted')
                 end = ended(sid, before + 1)
                 time.sleep(1)
                 assert len(ends(sid)) == before + 1, ends(sid)[before:]
@@ -551,18 +598,23 @@ def main():
                     assert any(c['type'] == 'tool' for c in messages[1]['content']), messages[1]
                     until(sid, 'Slorp to show the earlier text', lambda s: s['status'] == 'idle' and s['lastPrompt'] == 'tg:TOOL1 scripted'
                           and s['lastReply'] == 'Before the tool for TOOL1.')
+                told = filed(sid, end, outcome, [queued['id']])
+                assert (told['prompt'], told['answer']) == (f'tg:{tag} scripted', said_last), told
             print('PASS: U4 a model\'s 400 is heard once, unretried, as session.execution.failed carrying the provider\'s error; '
-                  'the read holds an empty assistant message finished "error"; Slorp shows failed with no answer', flush=True)
+                  'the read holds an empty assistant message finished "error"; Slorp shows failed with no answer, and (plugin) '
+                  'files the execution as failed, naming its reply, with no answer', flush=True)
             print('PASS: U4 a content filter\'s stop is heard once, as session.execution.failed with provider.content-filter; '
-                  'the read holds what was written before it, finished "content-filter", which Slorp shows as the answer', flush=True)
+                  'the read holds what was written before it, finished "content-filter", which Slorp shows as the answer; '
+                  '(plugin) Slorp files the execution as refused, with that answer', flush=True)
             print('PASS: U4/U5 an execution whose model writes nothing ends succeeded; Slorp shows no answer, not the last '
-                  'execution\'s', flush=True)
+                  'execution\'s, and (plugin) files it as answered with no answer', flush=True)
             print('PASS: U5 when the last message is empty after a tool call, the execution\'s text is in its earlier '
-                  'assistant message; (plugin) Slorp shows that text as the answer', flush=True)
+                  'assistant message; (plugin) Slorp shows that text as the answer, and files the execution as answered with '
+                  'no answer, the last message\'s', flush=True)
 
             held, release = model.gate('i1-HOLD')
             before = len(ends(sid))
-            reply(sid, 'tg:i1-HOLD interrupted')
+            queued = reply(sid, 'tg:i1-HOLD interrupted')
             assert held.wait(30), 'The held model was never asked'
             wait_for(lambda: [e for e in events(sid, 'session.text.started') if seq(e) > since(sid, before)])
             time.sleep(.5)
@@ -578,9 +630,12 @@ def main():
             assert [(m['type'], said(m), m.get('finish')) for m in messages] == [
                 ('user', 'tg:i1-HOLD interrupted', None), ('assistant', half('i1-HOLD'), 'error')], messages
             until(sid, 'Slorp to show the interrupted execution', lambda s: s['status'] == 'idle' and s['lastReply'] == half('i1-HOLD'))
+            told = filed(sid, end, 'interrupted', [queued['id']])
+            assert (told['prompt'], told['answer']) == ('tg:i1-HOLD interrupted', half('i1-HOLD')), told
             exchange(sid, 'tg:i2 after the interrupt')
             print('PASS: U4 an interrupt is heard once, as session.execution.interrupted with reason "user"; the read holds the '
-                  'half-written answer finished "error", which Slorp shows as the answer; the next reply runs', flush=True)
+                  'half-written answer finished "error", which Slorp shows as the answer and (plugin) files as the answer of '
+                  'an interrupted execution naming its reply; the next reply runs', flush=True)
 
             chosen, marker = 'msg_turngate_' + uuid.uuid4().hex, 'r-' + uuid.uuid4().hex[:8]
             before = len(ends(sid))
@@ -594,15 +649,21 @@ def main():
             messages = turn(end)
             assert [(m['type'], m['id'], m.get('metadata')) for m in messages[:1]] == [('user', chosen, {'slorpReply': marker})], messages
             assert [r['metadata'] for r in model.asked('id1')] == [False], model.asked('id1')
+            told = filed(sid, end, 'answered', [marker])
+            assert (told['prompt'], told['answer']) == ('tg:id1 chosen id', answer('id1')), told
             again = opencode_api(sid, f'/api/session/{sid}/prompt', {'text': 'tg:id2 the same id again', 'id': chosen})
             assert (again['id'], again['payload']) == (sent['id'], sent['payload']), (again, sent)
             woken = ended(sid, before + 2, seconds=20)
             assert woken['type'] == 'session.execution.succeeded' and turn(woken) == [], turn(woken)
             assert not model.asked('id2') and not [r for r in records('prompt') if r['text'] == 'tg:id2 the same id again']
+            told = filed(sid, woken, 'answered')
+            assert (told['prompt'], told['answer']) == ('', ''), told
             print('PASS: U2 a prompt can carry an id of the caller\'s choosing (msg_...) and metadata: the id is the inboxID, '
-                  'the hook\'s messageID and the stored id; the metadata is stored with it and never sent to the model', flush=True)
+                  'the hook\'s messageID and the stored id; the metadata is stored with it and never sent to the model; '
+                  '(plugin) its execution is filed naming the id the metadata gives', flush=True)
             print('PASS: U4 the same id again is answered with the first message and stores nothing, but wakes an execution '
-                  'with no messages that ends succeeded', flush=True)
+                  'with no messages that ends succeeded; (plugin) it is filed as answered, naming nothing, with no prompt '
+                  'and no answer', flush=True)
 
             previous = until(sid, 'Slorp to settle on the chosen-id prompt', lambda s: s['status'] == 'idle'
                              and s['lastPrompt'] == 'tg:id1 chosen id' and s['lastReply'] == answer('id1'))
@@ -618,20 +679,25 @@ def main():
             time.sleep(3)
             s = shown(sid)
             assert (s['status'], s['lastPrompt'], s['lastReply']) == ('idle', previous['lastPrompt'], previous['lastReply']), s
+            told = filed(sid, end, 'answered')
+            assert (told['prompt'], told['answer']) == ('', ''), told
             print('PASS: U4/U7 a manual compaction is an execution no user message began, and ends succeeded; its read holds '
-                  'only the compaction record; (plugin) Slorp goes on showing the previous prompt and answer', flush=True)
+                  'only the compaction record; (plugin) Slorp goes on showing the previous prompt and answer, and files the '
+                  'execution as answered, naming nothing', flush=True)
 
             exchange(sid, 'tg:k1-FULL nearly full')
             before = len(ends(sid))
-            reply(sid, 'tg:k2 after a full context')
+            queued = reply(sid, 'tg:k2 after a full context')
             end = ended(sid, before + 1)
             assert end['type'] == 'session.execution.succeeded', end
             auto = [e['data']['reason'] for e in events(sid, 'session.compaction.started') if seq(e) > since(sid, before)]
             assert auto == ['auto'], auto
             assert [(m['type'], said(m)) for m in turn(end)] == [
                 ('user', 'tg:k2 after a full context'), ('compaction', ''), ('assistant', answer('k2'))], turn(end)
+            told = filed(sid, end, 'answered', [queued['id']])
+            assert (told['prompt'], told['answer']) == ('tg:k2 after a full context', answer('k2')), told
             print('PASS: U7 an automatic compaction runs inside the execution of the prompt that found the context full, '
-                  'between its user message and its answer', flush=True)
+                  'between its user message and its answer; (plugin) the execution is filed with its reply and answer', flush=True)
 
             pid = runtime(sid)
             assert {r['event']['data']['sessionID'] for r in records('event') if r['pid'] == pid
@@ -652,6 +718,8 @@ def main():
                 assert [(m['type'], said(m)) for m in turn(end)] == [('user', text), ('assistant', answer(tag))]
                 assert [r['user'] for r in model.asked(tag)] == [text]
                 until(big, 'Slorp to show the big prompt', lambda s: s['status'] == 'idle' and s['lastPrompt'] == text[:8000])
+                told = filed(big, end, 'answered')
+                assert (told['prompt'], told['answer']) == (head(text), answer(tag)), (told['prompt'][:40], told['answer'])
                 runes[key] = len(text)
                 assert request(slorp, f'/api/sessions/{big}/stop', {}, timeout=60) is True
             try:
@@ -665,6 +733,8 @@ def main():
             fails = start('tg:FAIL0 the first prompt fails', 'Fails first')
             end = ended(fails, 1)
             assert end['type'] == 'session.execution.failed', end
+            told = filed(fails, end, 'failed')
+            assert (told['prompt'], told['answer']) == ('tg:FAIL0 the first prompt fails', ''), told
             time.sleep(4)
             print(f'NOTE: (plugin) a first execution that failed before the bridge\'s first request shows in Slorp as '
                   f'{shown(fails)["status"]!r}', flush=True)
@@ -676,6 +746,10 @@ def main():
                 gaps.append(None if bridged is None else bridged - heard(ends(first)[0]))
             print(f'NOTE: (plugin) the first execution of each session Slorp started ended this many ms before its bridge '
                   f'made any request, of Slorp or of the transcript: {gaps}', flush=True)
+            early = sum(gap is not None and gap > 0 for gap in gaps)
+            assert early, gaps
+            print(f'PASS: (plugin) the first execution of each of the {len(gaps)} sessions Slorp started is filed, {early} of '
+                  'them having ended before their bridge made any request; the one that failed is filed as failed', flush=True)
 
             stopped = start('tg:s1-HOLD stopped', 'Stopped')
             held, release = model.gate('s1-HOLD')
@@ -712,16 +786,21 @@ def main():
             if args.retries:
                 retried = start('tg:r0 first', 'Retried')
                 ended(retried, 1)
-                reply(retried, 'tg:E500 a server error')
+                queued = reply(retried, 'tg:E500 a server error')
                 end = ended(retried, 2, seconds=180)
                 retries = [e['data'] for e in events(retried, 'session.retry.scheduled')]
                 assert [r['attempt'] for r in retries] == list(range(2, 12)), retries
                 assert {r['error']['type'] for r in retries} == {'provider.internal'} and len(model.asked('E500')) == 11
                 assert end['type'] == 'session.execution.failed' and end['data']['error']['status'] == 500, end
                 assert len(ends(retried)) == 2 and [(m['type'], m['finish']) for m in turn(end)[1:]] == [('assistant', 'error')]
+                assert filed(retried, end, 'failed', [queued['id']])['answer'] == ''
                 print(f'PASS: U4 a model\'s 500 is retried {len(retries)} times, session.retry.scheduled each time, and is then '
                       f'heard once as session.execution.failed, {(heard(end) - heard(ends(retried)[0])) / 1000:.0f} s after the '
-                      'previous end', flush=True)
+                      'previous end; (plugin) it is filed as failed', flush=True)
+            hooked = {r['metadata']['slorpReply'] for r in records('prompt') if (r.get('metadata') or {}).get('slorpReply')}
+            assert set(replied) <= hooked and not any(r['metadata'] for r in model.records), (replied, hooked)
+            print(f'PASS: (plugin) each of the {len(replied)} replies Slorp delivered was submitted with its id in metadata, '
+                  'and no model request carried any', flush=True)
             print(f'PASS: {opencode}; {len(model.records)} loopback model requests; no account and no other model configured', flush=True)
         except BaseException:
             log.flush()

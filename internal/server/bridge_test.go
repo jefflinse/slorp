@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,66 @@ func TestBridgeSnapshotRestoresStateWithoutReplayingTurns(t *testing.T) {
 	poll()
 	if s := f.state().Sessions[0]; s.CostUSD != 0 || s.Used != (hub.Tokens{}) || s.LastReply != "" {
 		t.Fatalf("zero readings were not applied: %+v", s)
+	}
+}
+
+func TestABridgeSnapshotFilesTurnEndsInOrderWithItsStatus(t *testing.T) {
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	end := func(turn, outcome string, replies ...string) hub.Ended {
+		return hub.Ended{Turn: turn, Replies: replies, Prompt: "asked " + turn, Answer: "said " + turn, Outcome: outcome, At: at}
+	}
+	s := hub.Session{Status: hub.Working}
+	(&bridgeSnapshot{Status: hub.Idle, Ends: []hub.Ended{end("t1", hub.EndAnswered, "r1"), end("t2", hub.EndRefused)}}).apply(&s)
+	if s.Status != hub.Idle || len(s.Ends) != 2 || s.Ends[0].Turn != "t1" || s.Ends[0].Replies[0] != "r1" || s.Ends[1].Turn != "t2" || s.Ends[1].Outcome != hub.EndRefused {
+		t.Fatalf("one snapshot set %q and filed %+v, want idle and both ends in order", s.Status, s.Ends)
+	}
+
+	f := newFixture(t)
+	poll := func(ends ...hub.Ended) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"agent": "opencode", "sessionId": "ses_1", "snapshot": bridgeSnapshot{Status: hub.Idle, Ends: ends}})
+		if code := f.post("/api/bridge/poll", string(body)); code != 200 {
+			t.Fatalf("poll = %d", code)
+		}
+	}
+	turns := func() (got []string) {
+		for _, e := range f.hub.Ends("ses_1") {
+			got = append(got, e.Turn)
+		}
+		return got
+	}
+	poll(end("t1", hub.EndAnswered, "r1"), end("t2", hub.EndInterrupted))
+	poll(end("t1", hub.EndAnswered, "r1"), end("t2", hub.EndInterrupted), end("t3", hub.EndFailed))
+	poll(end("t2", hub.EndFailed), end("", hub.EndAnswered), end("t4", "unknown"))
+	if got := turns(); !slices.Equal(got, []string{"t1", "t2", "t3"}) {
+		t.Fatalf("turns = %v, want each told once, the latest last, and none without a turn or an outcome", got)
+	}
+	if e := f.hub.Ends("ses_1")[1]; e.Outcome != hub.EndInterrupted || e.Prompt != "asked t2" || e.Answer != "said t2" || !e.At.Equal(at) {
+		t.Errorf("a turn already kept was filed again or lost its text: %+v", e)
+	}
+	if shown := f.state().Sessions[0]; shown.Status != hub.Idle || len(shown.Ends) != 3 || shown.Ends[0].Answer != "" {
+		t.Errorf("session = %q with ends %+v, want idle and three ends without their text", shown.Status, shown.Ends)
+	}
+
+	event := `{"agent":"opencode","sessionId":"ses_1","type":"snapshot","snapshot":{"status":"idle","ends":[` +
+		`{"turn":"t4","replies":["r4","r5"],"joined":true,"prompt":"p","answer":"a","outcome":"answered","at":"2026-11-30T10:00:00.5Z"}]}}`
+	if code := f.post("/api/bridge/event", event); code != 204 {
+		t.Fatalf("event = %d", code)
+	}
+	if e := f.hub.Ends("ses_1")[3]; e.Turn != "t4" || !e.Joined || !slices.Equal(e.Replies, []string{"r4", "r5"}) || !e.At.Equal(at.Add(500*time.Millisecond)) {
+		t.Errorf("an event's snapshot filed %+v", e)
+	}
+}
+
+func TestAnOldPluginsSnapshotFilesNoTurnEnds(t *testing.T) {
+	f := newFixture(t)
+	old := `{"agent":"opencode","sessionId":"ses_1","pluginVersion":"0.8.0","snapshot":{"status":"idle","promptAt":1700000000000,"lastPrompt":"asked","lastReply":"said"}}`
+	if code := f.post("/api/bridge/poll", old); code != 200 {
+		t.Fatalf("poll = %d", code)
+	}
+	s := f.state().Sessions[0]
+	if len(f.hub.Ends("ses_1")) != 0 || s.Ends != nil || s.Status != hub.Idle || s.LastPrompt != "asked" || s.LastReply != "said" || s.PluginVersion != "0.8.0" {
+		t.Fatalf("an old plugin's snapshot: %+v", s)
 	}
 }
 

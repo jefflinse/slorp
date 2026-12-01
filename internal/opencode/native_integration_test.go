@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -168,6 +169,63 @@ func TestNativeConfigPrecedenceAndBundledRuntime(t *testing.T) {
 		if err != nil || string(b) != want {
 			t.Fatalf("native runtime changed source config %s: %s %v", path, b, err)
 		}
+	}
+}
+
+func TestNativeFirstTurnNamesTheMessageThatBeganIt(t *testing.T) {
+	if os.Getenv("SLORP_NATIVE_TEST") != "1" {
+		t.Skip("set SLORP_NATIVE_TEST=1 to test the installed OpenCode in an isolated environment")
+	}
+	bin, err := exec.LookPath("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearEnv(t)
+	a := fixture(t)
+	a.Bin = bin
+	t.Setenv("HOME", a.Home)
+	for _, key := range []string{"XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, filepath.Join(a.Home, key))
+	}
+	t.Setenv("OPENCODE_DISABLE_MODELS_FETCH", "true")
+	t.Setenv("OPENCODE_DISABLE_UPDATE_CHECK", "true")
+	told := make(chan []hub.Ended, 64)
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Snapshot *struct{ Ends []hub.Ended } }
+		if json.NewDecoder(r.Body).Decode(&in) == nil && in.Snapshot != nil && len(in.Snapshot.Ends) > 0 {
+			select {
+			case told <- in.Snapshot.Ends:
+			default:
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"replies":[],"fresh":false,"epoch":"test"}`))
+	}))
+	defer bridge.Close()
+	a.URL = bridge.URL
+	model, _ := configPromptModel(t)
+	put(t, filepath.Join(a.ConfigDir, "opencode.json"), `{"model":"mock/fixture","providers":{"mock":{"name":"Mock provider","package":"aisdk:@ai-sdk/openai-compatible","settings":{"apiKey":"test-only","baseURL":`+stringJSON(model.URL+"/v1")+`},"models":{"fixture":{"name":"Fixture"}}}}}`)
+	dir := filepath.Join(a.Home, "project")
+	setup, stopSetup := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopSetup()
+	if out, err := exec.CommandContext(setup, "git", "init", "--quiet", dir).CombinedOutput(); err != nil {
+		t.Fatalf("isolating project config discovery: %s %v", out, err)
+	}
+	t.Cleanup(a.Shutdown)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if _, err := a.Start(ctx, hub.Launch{Dir: dir, Prompt: "The first message.", Message: "first-message", Model: "mock/fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ends := <-told:
+		e := ends[0]
+		if len(ends) != 1 || !strings.HasPrefix(e.Turn, "msg_") || len(e.Replies) != 1 || e.Replies[0] != "first-message" || e.Joined ||
+			e.Prompt != "The first message." || e.Answer != "ok" || e.Outcome != hub.EndAnswered || e.At.IsZero() {
+			t.Fatalf("the first turn's end = %+v, want it to name the first message, answered", ends)
+		}
+	case <-ctx.Done():
+		t.Fatal("the bundled plugin never told how the first turn ended")
 	}
 }
 

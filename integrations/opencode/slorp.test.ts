@@ -152,7 +152,7 @@ test('V2 definition, idle presence discovery and retained snapshot contract', as
   await o.open()
   await o.tick()
   const poll = o.to('/api/bridge/poll').at(-1)
-  assert.equal(poll.pluginVersion, '0.8.0')
+  assert.equal(poll.pluginVersion, '0.9.0')
   assert.equal(poll.pluginRevision, 'revision')
   assert.equal(poll.pluginTui, true)
   assert.equal(poll.branch, 'main')
@@ -208,7 +208,7 @@ test('only durable delivered user input starts turns; replies use current V2 ses
   assert.equal(o.to('/api/bridge/event').filter(e => e.type === 'turn.start').at(-1).text, 'durable prompt')
   o.w.replies['/api/bridge/poll'] = () => ({ replies: [{ id: 'reply1', text: 'from Slorp' }] })
   await o.tick()
-  assert.deepEqual(o.w.prompts, [{ sessionID: SID, text: 'from Slorp' }])
+  assert.deepEqual(o.w.prompts, [{ sessionID: SID, text: 'from Slorp', metadata: { slorpReply: 'reply1' } }])
   assert.deepEqual(o.to('/api/bridge/ack'), [{ id: 'reply1', state: 'delivered' }])
 })
 
@@ -902,4 +902,124 @@ test('nothing is sent of what a subagent writes, nor of a session Slorp is not s
   await o.tick(100)
   assert.deepEqual(writes(o), [])
   assert.ok(shots(o).every(([, saying]) => saying.length === 0))
+})
+
+/** The record OpenCode leaves in a transcript where an execution ends. */
+const idle = (id: string, outcome: string, at: number, error?: object) => ({ id, type: 'idle', outcome, time: { created: at }, ...(error ? { error } : {}) })
+/** A user message a reply of Slorp's was submitted as. */
+const sent = (id: string, text: string, reply: string, at: number) => ({ ...user(id, text, at), metadata: { slorpReply: reply } })
+const when = (ms: number) => new Date(ms).toISOString()
+/** The ends the latest snapshot sent tells of. */
+const told = (o: Awaited<ReturnType<typeof world>>) => o.w.posts.filter(p => p.body?.snapshot).at(-1)!.body.snapshot.ends
+/** How many times the whole transcript has been read. */
+const wholeReads = (o: Awaited<ReturnType<typeof world>>) => o.w.requests.filter(r => r.path.startsWith(HISTORY + '?') && r.path.includes('order=asc')).length
+
+test('how each execution ended is read from the idle record that closes it', async t => {
+  const o = await world(t, undefined, w => {
+    w.messages[SID] = [
+      sent('msgU1', 'answer this', 'reply1', 300), assistant('msgA1', 'answered', 310), idle('msgEnd1', 'succeeded', 320),
+      sent('msgU2', 'interrupt this', 'reply2', 400), assistant('msgA2', 'half of', 410, { finish: 'error' }), idle('msgEnd2', 'interrupted', 420),
+      sent('msgU3', 'fail this', 'reply3', 500), assistant('msgA3', '', 510, { finish: 'error' }),
+      idle('msgEnd3', 'failed', 520, { type: 'provider.invalid-request', message: 'Fixture 400' }),
+      sent('msgU4', 'filter this', 'reply4', 600), assistant('msgA4', 'Filtered', 610, { finish: 'content-filter' }),
+      idle('msgEnd4', 'failed', 620, { type: 'provider.content-filter', message: 'Provider blocked the response' }),
+    ]
+  })
+  await o.open()
+  await o.tick()
+  assert.deepEqual(o.snapshot().ends, [
+    { turn: 'msgEnd1', replies: ['reply1'], prompt: 'answer this', answer: 'answered', outcome: 'answered', at: when(320) },
+    { turn: 'msgEnd2', replies: ['reply2'], prompt: 'interrupt this', answer: 'half of', outcome: 'interrupted', at: when(420) },
+    { turn: 'msgEnd3', replies: ['reply3'], prompt: 'fail this', answer: '', outcome: 'failed', at: when(520) },
+    { turn: 'msgEnd4', replies: ['reply4'], prompt: 'filter this', answer: 'Filtered', outcome: 'refused', at: when(620) },
+  ])
+})
+
+test('a turn tells every message of Slorp\'s it took, one no message began tells none, and an empty last message is no answer', async t => {
+  const tool = { type: 'tool', id: 'call1', name: 'glob', time: { created: 1, completed: 2 }, state: { status: 'completed', input: {}, content: [] } }
+  const o = await world(t, undefined, w => {
+    w.messages[SID] = [
+      sent('msgU1', 'first', 'reply1', 300), assistant('msgA1', 'to the first', 310),
+      sent('msgU2', 'second', 'reply2', 320), assistant('msgA2', 'to the second', 330), idle('msgJoined', 'succeeded', 340),
+      { id: 'msgCompact', type: 'compaction', status: 'completed', reason: 'manual', summary: 'Summary', time: { created: 400 } },
+      idle('msgCompacted', 'succeeded', 410),
+      user('msgTyped', 'typed in the terminal', 500), assistant('msgTool', '', 510, { content: [{ type: 'text', text: 'Before the tool.' }, tool] }),
+      assistant('msgAfter', '', 520), idle('msgToolEnd', 'succeeded', 530),
+      idle('msgWoken', 'succeeded', 600),
+    ]
+  })
+  await o.open()
+  await o.tick()
+  assert.deepEqual(o.snapshot().ends, [
+    { turn: 'msgJoined', replies: ['reply1', 'reply2'], joined: true, prompt: 'first', answer: 'to the second', outcome: 'answered', at: when(340) },
+    { turn: 'msgCompacted', prompt: '', answer: '', outcome: 'answered', at: when(410) },
+    { turn: 'msgToolEnd', prompt: 'typed in the terminal', answer: '', outcome: 'answered', at: when(530) },
+    { turn: 'msgWoken', prompt: '', answer: '', outcome: 'answered', at: when(600) },
+  ])
+  assert.equal(o.snapshot().lastReply, 'Before the tool.')
+})
+
+test('an end over before the plugin connected is told at its first read, and ends no event announced at the next read', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'slorp-v2-ends-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'control.json')
+  const o = await world(t, { file, run: 'private-run' }, w => {
+    w.messages[SID] = [sent('msgFirst', 'the first prompt', 'message1', 300), assistant('msgA1', 'first answer', 310), idle('msgEnd1', 'succeeded', 320)]
+  })
+  await o.emit('session.execution.succeeded', { sessionID: SID })
+  await o.tick()
+  assert.equal(o.w.posts.length, 0)
+  await writeFile(file, JSON.stringify({ sessionId: SID, opencodeURL: 'http://127.0.0.1:4096' }))
+  await o.tick()
+  await o.tick()
+  assert.deepEqual(o.snapshot().ends, [{ turn: 'msgEnd1', replies: ['message1'], prompt: 'the first prompt', answer: 'first answer', outcome: 'answered', at: when(320) }])
+
+  const reads = wholeReads(o)
+  o.w.messages[SID]!.push(sent('msgU2', 'held', 'reply2', 400), assistant('msgA2', 'held answer', 410), idle('msgEnd2', 'succeeded', 420),
+    user('msgU3', 'right behind', 421), assistant('msgA3', 'behind answer', 430), idle('msgEnd3', 'succeeded', 431))
+  await o.emit('session.execution.succeeded', { sessionID: SID })
+  assert.deepEqual(told(o).map((e: any) => [e.turn, e.replies, e.answer]), [
+    ['msgEnd1', ['message1'], 'first answer'], ['msgEnd2', ['reply2'], 'held answer'], ['msgEnd3', undefined, 'behind answer']])
+  assert.equal(wholeReads(o), reads + 1)
+  await o.tick()
+  await o.tick()
+  assert.equal(wholeReads(o), reads + 1)
+  assert.deepEqual(o.snapshot().ends.map((e: any) => e.turn), ['msgEnd1', 'msgEnd2', 'msgEnd3'])
+
+  o.w.messages[SID]!.push(sent('msgU4', 'unheard', 'reply4', 500), assistant('msgA4', 'unheard answer', 510), idle('msgEnd4', 'succeeded', 520),
+    sent('msgU5', 'next', 'reply5', 600), assistant('msgA5', 'on its way', 610))
+  await o.emit('session.step.ended', { sessionID: SID })
+  assert.deepEqual(told(o).map((e: any) => e.turn), ['msgEnd1', 'msgEnd2', 'msgEnd3', 'msgEnd4'])
+})
+
+test('a long text is cut as Slorp cuts one, and no more ends are sent than fit', async t => {
+  const o = await world(t, undefined, w => {
+    w.messages[SID] = [1, 2, 3, 4, 5].flatMap(n => [sent(`msgU${n}`, `prompt ${n}`, `reply${n}`, n * 100), assistant(`msgA${n}`, `answer ${n}`, n * 100 + 10), idle(`msgEnd${n}`, 'succeeded', n * 100 + 20)])
+  })
+  await o.open()
+  await o.tick()
+  assert.deepEqual(o.snapshot().ends.map((e: any) => e.turn), ['msgEnd2', 'msgEnd3', 'msgEnd4', 'msgEnd5'])
+  const messages = o.w.messages[SID]!
+  messages[12] = sent('msgU5', '𝄞'.repeat(8001), 'reply5', 500)
+  for (const n of [10, 13]) messages[n] = assistant(messages[n].id, 'x' + '\u0001'.repeat(40000), messages[n].time.created)
+  await o.emit('session.execution.succeeded', { sessionID: SID })
+  const [end, ...rest] = told(o)
+  assert.deepEqual([end.turn, rest.length], ['msgEnd5', 0])
+  assert.equal(end.prompt, '𝄞'.repeat(8000))
+  assert.equal(end.answer, '…' + '\u0001'.repeat(30000))
+})
+
+test('the snapshot gains the ends and nothing else', async t => {
+  const snapshots: any[] = []
+  for (const closed of [false, true]) await t.test(closed ? 'closed' : 'open', async t => {
+    const o = await world(t, undefined, w => { if (closed) w.messages[SID]!.push(idle('msgEnd', 'succeeded', 401)) })
+    await o.open()
+    await o.tick()
+    snapshots.push(o.snapshot())
+  })
+  const [open, closed] = snapshots
+  assert.deepEqual([open.ends, closed.ends], [[], [{ turn: 'msgEnd', prompt: 'hello', answer: 'answer', outcome: 'answered', at: when(401) }]])
+  delete open.ends
+  delete closed.ends
+  assert.deepEqual(closed, open)
 })

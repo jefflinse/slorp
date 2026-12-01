@@ -67,7 +67,7 @@ func TestAcceptedPromptIsNotFailedByLaterContextCancellation(t *testing.T) {
 		cancel()
 		return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	if err := a.activate(ctx, r, "accepted"); err != nil {
+	if err := a.activate(ctx, r, "accepted", ""); err != nil {
 		t.Fatalf("accepted prompt reported as failure: %v", err)
 	}
 	a.Hub.CloseManaged("token")

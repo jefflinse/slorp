@@ -434,7 +434,7 @@ func (r *runtime) pluginsReady(ctx context.Context) error {
 	}
 }
 
-func (a *Adapter) activate(ctx context.Context, r *runtime, prompt string) error {
+func (a *Adapter) activate(ctx context.Context, r *runtime, prompt, message string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -467,6 +467,9 @@ func (a *Adapter) activate(ctx context.Context, r *runtime, prompt string) error
 	}
 	if prompt != "" {
 		body := map[string]any{"text": prompt}
+		if message != "" {
+			body["metadata"] = map[string]string{"slorpReply": message}
+		}
 		if err := r.request(ctx, http.MethodPost, "/api/session/"+s.ID+"/prompt", body, nil); err != nil {
 			return err
 		}
@@ -525,7 +528,7 @@ func (a *Adapter) Start(ctx context.Context, l hub.Launch) (id string, err error
 	if r.session.Agent == "" {
 		r.session.Agent = l.AgentName
 	}
-	err = a.activate(ctx, r, l.Prompt)
+	err = a.activate(ctx, r, l.Prompt, l.Message)
 	if err == nil {
 		hub.ReportLaunchJob(ctx, id, r.job)
 		slog.Info("OpenCode session started", "session_id", id)
@@ -565,7 +568,7 @@ func (a *Adapter) Resume(ctx context.Context, id, dir, prompt string) (err error
 	if r.session.ID != id || r.session.ParentID != "" {
 		return errors.New("OpenCode did not return the requested root session")
 	}
-	err = a.activate(ctx, r, prompt)
+	err = a.activate(ctx, r, prompt, "")
 	if err == nil {
 		slog.Info("OpenCode session reopened", "session_id", id)
 		r.busy.Store(false)

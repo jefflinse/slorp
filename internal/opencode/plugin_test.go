@@ -157,7 +157,7 @@ func TestBundledPresenceAffectsRevisionAndUpdateDetection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != "0.8.0" || len(files["presence.ts"]) == 0 {
+	if version != "0.9.0" || len(files["presence.ts"]) == 0 {
 		t.Fatalf("missing presence runtime or version: %q", version)
 	}
 	written, err := os.ReadFile(filepath.Join(a.managedPath(), "presence.ts"))
@@ -188,7 +188,7 @@ func TestBundledQuotasRuntimePackaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != "0.8.0" || len(files["quotas.ts"]) == 0 || !strings.Contains(string(files["slorp.ts"]), "'./quotas.ts'") {
+	if version != "0.9.0" || len(files["quotas.ts"]) == 0 || !strings.Contains(string(files["slorp.ts"]), "'./quotas.ts'") {
 		t.Fatalf("missing quotas runtime/import or version: %q", version)
 	}
 	written, err := os.ReadFile(filepath.Join(a.managedPath(), "quotas.ts"))

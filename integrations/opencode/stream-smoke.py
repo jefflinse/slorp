@@ -190,7 +190,7 @@ def main():
             wait_for(lambda: request(slorp, '/api/sessions').get('plugins', {}).get('opencode'))
             request(slorp, '/api/plugins/opencode', {}, timeout=120)
             plugin = request(slorp, '/api/sessions')['plugins']['opencode']
-            assert plugin['installed'] and plugin['version'] == '0.8.0', plugin
+            assert plugin['installed'] and plugin['version'] == '0.9.0', plugin
 
             with server(executable, root, env) as base:
                 sid = native(base, '/api/session', {'title': 'Terminal', 'location': {'directory': str(root)}})['id']
