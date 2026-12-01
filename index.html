@@ -5011,9 +5011,10 @@ const WF_MARGIN = 60;
    loop; the nodes of a column are ordered to cross fewer edges, and keep the order they had, top to bottom, where that
    does not; a column is as far from the last as the widest chip between them needs, and a row as far from the last as
    a node's loops on itself need. A column an edge passes over holds a place for it, which is level with it, and the
-   column moves for that. What the entry does not lead to goes in a row below. The gaps are as wide as there is room
-   for, and no narrower than the labels and loops need. Nothing but the order the nodes had top to bottom is taken
-   from where they are, so that what has been arranged is arranged again to where it is. */
+   column moves for that. What the entry does not lead to goes in a row below, each beside what it is joined to where it
+   can be, and set lower where it cannot. The gaps are as wide as there is room for, and no narrower than
+   the labels and loops need. Nothing but the order the nodes had top to bottom is taken from where they are, so that
+   what has been arranged is arranged again to where it is. */
 function wfLayout(w, wide) {
   const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), next = {}, loops = {};
   for (const e of w.edges) if (by[e.from] && by[e.to]) {
@@ -5099,7 +5100,23 @@ function wfLayout(w, wide) {
 
   const gap = ([least, most], t) => Math.floor(least + t * (most - least)), fits = (end, limit) => { for (let k = 16; k >= 0; k--) if (end(k / 16) <= limit) return k / 16; return -1; };
   const room = id => loops[id] ? 21 + 30 * loops[id] : 0;
-  const lost = w.nodes.filter(n => !(n.id in col)).map(n => n.id).sort((a, b) => by[a].x - by[b].x || cmp(a, b));
+  const joined = (a, b) => w.edges.filter(e => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+  /* The nodes the entry does not lead to, in the order they had left to right but for each being followed by the first
+     after it that it is joined to, where there is one not yet placed. */
+  const lost = [], unled = w.nodes.filter(n => !(n.id in col)).map(n => n.id).sort((a, b) => by[a].x - by[b].x || cmp(a, b));
+  for (const id of unled) for (let at = id; at && !lost.includes(at); at = unled.find(o => !lost.includes(o) && joined(at, o).length)) lost.push(at);
+  /* A card joined to one that is not beside it is set lower, by steps of drop, so that the label, halfway between their
+     heights, is not level with a card between: each is as high as it can be that is not a height that would put the
+     label of an edge it ends level with one. A step is room for a card, a margin, and every label among them or the
+     loops on the card, since labels that fan apart or are moved off each other can be anywhere in the gap. */
+  const lower = lost.map(() => 0);
+  lost.forEach((id, j) => {
+    const no = new Set();
+    for (let i = 0; i < j; i++) if (joined(lost[i], id).length) for (let k = i + 1; k < j; k++) no.add(2 * lower[k] - lower[i]);
+    while (no.has(lower[j])) lower[j]++;
+  });
+  const labels = w.edges.filter(e => e.from !== e.to && lost.includes(e.from) && lost.includes(e.to)).length;
+  const drop = Math.max(84 + 38 * labels, ...lost.map((id, i) => lower[i] ? 84 + room(id) : 0));
   const lostRoom = Math.max(0, ...lost.map(room)), lostTall = Math.max(0, ...lost.map(id => wfSize(by[id]).h));
   const slot = places(), colOf = id => over[id]?.c ?? col[id];
   const rows = t => {
@@ -5111,10 +5128,10 @@ function wfLayout(w, wide) {
     });
     const top = layers.length ? Math.min(...stacks.map((s, c) => shift[c] - s.span / 2 - room(layers[c][0]))) : 0, line = WF_MARGIN - top;
     const bottom = line + Math.max(0, ...stacks.map((s, c) => shift[c] + s.span / 2)), below = layers.length ? bottom + gap([Math.max(48, lostRoom), Math.max(96, lostRoom)], t) : WF_MARGIN + lostRoom;
-    return { stacks, shift, line, below, end: lost.length ? below + lostTall : bottom };
+    return { stacks, shift, line, below, end: lost.length ? below + lostTall + Math.max(0, ...lower) * drop : bottom };
   };
   const colWide = layers.map(l => Math.max(...l.filter(id => by[id]).map(id => wfSize(by[id]).w)));
-  const between = (a, b) => Math.max(0, ...w.edges.filter(e => (e.from === a && e.to === b) || (e.from === b && e.to === a)).map(e => wide[e.id] || 0));
+  const between = (a, b) => Math.max(0, ...joined(a, b).map(e => wide[e.id] || 0));
   const apart = layers.map((_, c) => Math.max(0, ...w.edges.filter(e => e.from in col && e.to in col && Math.min(col[e.from], col[e.to]) === c && Math.max(col[e.from], col[e.to]) === c + 1).map(e => wide[e.id] || 0)));
   const across = t => {
     let x = WF_MARGIN;
@@ -5129,7 +5146,7 @@ function wfLayout(w, wide) {
   layers.forEach((l, c) => l.forEach((id, i) => {
     if (by[id]) out[id] = { x: right.left[c] + Math.floor((colWide[c] - wfSize(by[id]).w) / 2), y: Math.round(down.line + down.shift[c] - down.stacks[c].span / 2 + down.stacks[c].tops[i]) };
   }));
-  lost.forEach((id, i) => { out[id] = { x: right.row[i], y: Math.round(down.below + (lostTall - wfSize(by[id]).h) / 2) }; });
+  lost.forEach((id, i) => { out[id] = { x: right.row[i], y: Math.round(down.below + (lostTall - wfSize(by[id]).h) / 2 + lower[i] * drop) }; });
   return out;
 }
 /* Puts every node of the workflow shown where wfLayout says, as one change, and shows the whole of them; says so where

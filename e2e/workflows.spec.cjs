@@ -2090,6 +2090,96 @@ test('nodes the entry does not lead to go in a row below, in the order of where 
   assert.equal(c.n4.x, c.n1.x)
 })
 
+/* No label over any card. */
+const clearOfLabels = (p, what = '') => { for (const [e, rc] of Object.entries(p.chips)) for (const [id, rd] of Object.entries(p.cards)) assert.ok(!overlap(rc, rd), `${what} the label of ${e} is over the card ${id}`) }
+/* An entry and the node it leads to, and nodes the entry does not lead to, with the edges among them. */
+const unreached = (names, pairs, heights = names.map(() => 800)) => flow([node('e', 'Entry', 'p1', 100, 100), node('f', 'Next', 'p1', 500, 100), ...names.map((id, i) => node(id, id.toUpperCase(), 'p1', 100 + 400 * i, heights[i]))],
+  [edge('ef', 'e', 'f', 'h1'), ...pairs.map(([a, b, more], i) => edge(`${a}${b}${i}`, a, b, 'h2', more))], 'e')
+
+test('in the row of nodes the entry does not lead to, nodes joined are beside each other where they can be, and a label is never over a card between', async t => {
+  /* a to c, with b between them where they were. */
+  const o = await world(t, { workflows: [unreached(['a', 'b', 'c'], [['a', 'c']])] })
+  await arrange(o)
+  const p = await placed(o)
+  clearOfLabels(p)
+  assertClear(p)
+  const row = ['a', 'b', 'c'].sort((x, y) => p.cards[x].x - p.cards[y].x)
+  assert.deepEqual(row, ['a', 'c', 'b'], 'c moved beside a, and b, joined to none, stays after them')
+  assert.equal(new Set(row.map(id => p.cards[id].y)).size, 1, 'in one row')
+
+  /* Where they cannot all be beside each other, the one that is not is set lower, so that its label is clear of the cards between. */
+  for (const [names, pairs] of [[['a', 'b', 'c'], [['a', 'b'], ['b', 'c'], ['a', 'c']]], [['a', 'b', 'c', 'd'], [['b', 'a'], ['b', 'c'], ['b', 'd']]], [['a', 'b', 'c', 'd', 'g'], [['a', 'c'], ['b', 'd'], ['c', 'g'], ['a', 'g'], ['b', 'g']]],
+    /* Four labels between a and c, which fan apart, with b between. */
+    [['a', 'b', 'c'], [['a', 'b', { handoff: 'h1', when: 'ph1', limit: 3 }], ['c', 'a', { handoff: 'h3', when: 'ph2' }], ['c', 'a', { handoff: '', when: 'ph1', limit: 3 }], ['c', 'a', { handoff: 'h1', limit: 3 }], ['a', 'c', { handoff: 'h3', when: 'ph1', limit: 3 }]]],
+    [['l4', 'l2', 'l3', 'l0', 'l1'], [['l4', 'l1'], ['l3', 'l1'], ['l3', 'l0'], ['l0', 'l3'], ['l4', 'l2'], ['l2', 'l3'], ['l3', 'l4']]]]) {
+    const w = await world(t, { workflows: [unreached(names, pairs)] })
+    await arrange(w)
+    const q = await placed(w)
+    clearOfLabels(q, names.join(''))
+    assertClear(q, names.join(''))
+    assert.ok(new Set(names.map(id => q.cards[id].y)).size > 1, `${names.join('')}: some are lower`)
+  }
+})
+
+test('the wide labels of loops on a card set lower rise into the gap above it, clear of the cards there', async t => {
+  const o = await world(t, { workflows: [unreached(['a', 'b', 'c'], [['a', 'b'], ['a', 'c'], ['c', 'c', { handoff: 'hw' }], ['c', 'c', { handoff: 'hw', limit: 2 }], ['c', 'c', { handoff: 'hw', limit: 3 }]])] })
+  o.data.knowledge.handoffs.push({ id: 'hw', name: 'A handoff with a name as long as a label can be and then some', text: '{{response}}' })
+  await o.publish()
+  await arrange(o)
+  const p = await placed(o)
+  assert.ok(Math.max(...Object.values(p.chips).map(r => r.width)) > 300, 'wide labels')
+  assert.ok(p.cards.c.y > p.cards.b.y + p.cards.b.height, 'c is set lower')
+  clearOfLabels(p)
+})
+
+test('nine nodes the entry does not lead to, all joined to each other, are set lower than the canvas has room for, and so none is moved', async t => {
+  const names = ['a', 'b', 'c', 'd', 'g', 'h', 'i', 'j', 'k'], o = await world(t, { workflows: [unreached(names, names.flatMap((a, i) => names.slice(i + 1).map(b => [a, b])))] })
+  const before = await positions(o)
+  await arrangeButton(o).click()
+  await o.toast.getByText('The nodes do not fit the canvas, so none was moved').waitFor()
+  assert.deepEqual(await positions(o), before)
+  assert.equal(o.asked.length, 0)
+})
+
+/* Workflows of an entry and three to six nodes it does not lead to, with random edges among them: loops, edges twice over, and back. */
+function unreachedFlows(seed, count) {
+  let s = seed
+  const next = n => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 2 ** 32) * n) }
+  return Array.from({ length: count }, (_, g) => {
+    const names = Array.from({ length: 3 + next(4) }, (_, i) => `u${i}`), seen = new Set(), pairs = []
+    for (let k = 1 + next(names.length + 2); k > 0; k--) {
+      const a = next(names.length), b = next(names.length), key = `${a}>${b}`
+      if ((a === b && next(3)) || (seen.has(key) && next(2))) continue
+      seen.add(key)
+      pairs.push([names[a], names[b]])
+    }
+    const w = unreached(names, pairs, names.map(() => 700 + 40 * next(5)))
+    w.nodes.slice(2).forEach(n => { n.x = 100 + 300 * next(8) })
+    w.edges.slice(1).forEach(e => { e.handoff = ['h1', 'h2', 'h3', 'h4'][next(4)]; e.limit = 1 + next(3) })
+    return { ...w, id: `u${g}`, name: `Row ${String(g).padStart(2, '0')}` }
+  })
+}
+
+test('on thirty rows of nodes the entry does not lead to, from a seed, no label is over a card, and arranging again moves nothing', async t => {
+  const flows = unreachedFlows(3, 30)
+  const o = await world(t, { workflows: flows })
+  const at = id => o.page.evaluate(id => Object.fromEntries(workflowOf(id).nodes.map(n => [n.id, [n.x, n.y]])), id)
+  const unstable = []
+  for (const w of flows) {
+    await o.page.locator('.kbnav button', { hasText: w.name }).click()
+    await o.page.waitForFunction(id => state.wfSel === id, w.id)
+    await arrangeButton(o).click()
+    await o.settled()
+    clearOfLabels(await placed(o), w.name)
+    const arranged = await at(w.id), sent = o.asked.length
+    await arrangeButton(o).click()
+    const said = await o.toast.getByText('The nodes are arranged already').count()
+    await o.settled()
+    if (!said || o.asked.length !== sent || JSON.stringify(await at(w.id)) !== JSON.stringify(arranged)) unstable.push(w.name)
+  }
+  assert.deepEqual(unstable, [])
+})
+
 test('Arrange puts ends beside the nodes that lead to them, smaller, and keeps a long edge\'s label off the cards between', async t => {
   const long = { ...ENDED, nodes: [...ENDED.nodes, node('n5', 'Fixer', 'p1', 1400, 100)], edges: [...ENDED.edges, edge('e5', 'n1', 'n3', 'h4'), edge('e6', 'n2', 'n5', 'h1')] }
   const o = await world(t, { workflows: [long] })
