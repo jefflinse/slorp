@@ -174,6 +174,30 @@ func TestAStartAnsweredWithOtherPermissionsLetsItsThreadGo(t *testing.T) {
 	}
 }
 
+// A Start asking for workspace-write is answered with the sandbox's type
+// alone compared: network access and writable roots beyond the workspace are
+// the user's configuration's to decide, and a start answered with them goes on.
+func TestAStartComparesTheSandboxsTypeAlone(t *testing.T) {
+	f := newFake(t)
+	a, h := adapter(t, f)
+	p := f.accept()
+	p.connect()
+	ready(t, a)
+	answer := with(answers(t)[[2]string{"workspace-write", "never"}], "sandbox", map[string]any{
+		"type": "workspaceWrite", "networkAccess": true, "writableRoots": []any{"/elsewhere"}, "excludeSlashTmp": false, "excludeTmpdirEnvVar": false})
+	started := make(chan outcome, 1)
+	go func() {
+		id, err := a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go", CodexSandbox: "workspace-write", CodexApprovals: "never"})
+		started <- outcome{id, err}
+	}()
+	p.reply(p.expect("thread/start"), answer)
+	p.reply(p.expect("turn/start"), map[string]any{"turn": map[string]any{"id": turn1, "status": "inProgress", "items": []any{}}})
+	if o := <-started; o.err != nil || o.id != threadA {
+		t.Fatalf("Start = %q, %v; want it to go on", o.id, o.err)
+	}
+	session(t, h, threadA, "started", func(s hub.Session) bool { return s.Job != "" })
+}
+
 // A Start that names a permission mode, a sandbox or approvals a profile
 // cannot have, or a sandbox without approvals, is refused before anything is
 // sent.

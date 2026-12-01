@@ -139,9 +139,9 @@ var approvals = map[string]struct{ policy, reviewer string }{
 
 // Start begins a session in l.Dir on the app server and owns it, in l's
 // sandbox and with its approvals where it names them; a sandbox without
-// approvals is refused. A thread Codex answers
-// with another sandbox, approval policy or reviewer than the one asked for is
-// let go of before its first prompt, and the start fails naming both.
+// approvals is refused. A thread Codex answers with another sandbox type,
+// approval policy or reviewer than the one asked for is let go of before its
+// first prompt, and the start fails naming both, as unlike compares them.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (string, error) {
 	_, sandboxed := sandboxes[l.CodexSandbox]
 	_, approved := approvals[l.CodexApprovals]
@@ -239,7 +239,10 @@ func asking(params map[string]any, sandbox, approved string) {
 
 // unlike says how the thread/start or thread/resume answer raw differs from
 // the sandbox and approvals asked for, naming both, or returns "" when it has
-// each one asked for. What was not asked for is not compared.
+// each one asked for. Of the sandbox only its type is compared: its network
+// access and writable roots are the user's configuration's, which the request
+// cannot name. The approval policy is compared, and the reviewer when the
+// approvals asked for have one. What was not asked for is not compared.
 func unlike(raw json.RawMessage, sandbox, approved string) string {
 	if sandbox == "" && approved == "" {
 		return ""
