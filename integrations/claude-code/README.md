@@ -65,6 +65,7 @@ It builds Slorp from this checkout, runs it in that home, and drives real sessio
 ```sh
 python3 -B integrations/claude-code/turn-gate.py
 python3 -B integrations/claude-code/turn-gate.py --trace
+python3 -B integrations/claude-code/turn-gate.py --only permissions
 ```
 
 The gate needs what the smoke needs and, like it, uses no account: the same home of its own and loopback model. It answers, for sessions Slorp starts, whether a turn's end and its answer can be tied to the message Slorp delivered. Slorp runs a wrapper in Claude Code's place that adds a probe plugin to each `claude --bg` by a second `--plugin-dir` and changes nothing else. One session is started by the wrapper directly, with Slorp's arguments, to see a first prompt Slorp has not trimmed. The probe posts what `prompt.submit`, `turn.start`, `turn.complete` and the session's own events carry to a loopback listener. The gate asserts:
@@ -75,9 +76,10 @@ The gate needs what the smoke needs and, like it, uses no account: the same home
 - Slorp's Stop ends the session with no `turn.complete`; a reply never joins a running turn, and a prompt typed into one from an attached terminal joins it with no `turn.start` of its own;
 - the end Slorp files of each turn, as `GET /api/sessions` shows it: a turn a reply began names that reply and is `answered`, `failed` or `refused` as its reason says, a session's first turn names none, a turn typed into is joined, and an Esc is `interrupted`;
 - a first prompt of 200,000 bytes starts its session and reaches the model whole. Linux caps one argument at 128 KiB, so expect this to fail there; it has been run on macOS only;
-- a session keeps its id across every turn and an automatic compaction, brought on by a response that reports a nearly full context.
+- a session keeps its id across every turn and an automatic compaction, brought on by a response that reports a nearly full context;
+- `permissions`: with `permissions.defaultMode` `default` in the home's settings, a background session's Write of a file in its directory stops at a permission prompt, and the same session started with `--permission-mode acceptEdits` writes it with nothing asked, the hooks naming the mode each time; so the flag outranks the setting. A session reopened with `--bg --resume`, while the roster lists it and after it has been removed, keeps `acceptEdits`, which its transcript records. It also shows, without asserting, that a background session in a home whose settings name no mode runs in `auto` on Claude Code 2.1.333, and that `--permission-mode auto` starts a session on the loopback model. Whether Auto Mode decides anything is not shown.
 
-The home's settings cap Claude Code's retries of a failed request at one. `--trace` prints every probe event and Slorp's reading of each session in order. Set `SLORP_SMOKE_KEEP=1` to keep the run's files, among them every event the probe heard and every request the model was sent.
+The home's settings cap Claude Code's retries of a failed request at one. `--only` runs the scenarios named: `session`, `first`, `stop`, `attached`, `large` and `permissions`. `--trace` prints every probe event and Slorp's reading of each session in order. Set `SLORP_SMOKE_KEEP=1` to keep the run's files, among them every event the probe heard and every request the model was sent.
 
 ## Workflow smoke
 

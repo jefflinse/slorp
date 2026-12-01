@@ -18,6 +18,27 @@ from fixture import (Client, Model, Terminal, app_server, configure, environment
 
 UNLOAD = 3
 PROFILES = {'readOnly': {'id': ':read-only', 'extends': None}, 'workspaceWrite': {'id': ':workspace', 'extends': None}}
+# What a Slorp profile's sandbox and approvals ask of thread/start, and how its answer names each.
+SANDBOXES = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite'}
+APPROVALS = {'ask': {'approvalPolicy': 'on-request', 'approvalsReviewer': 'user'},
+             'auto-review': {'approvalPolicy': 'on-request', 'approvalsReviewer': 'auto_review'},
+             'never': {'approvalPolicy': 'never'}}
+ASKED = ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval')
+
+
+def overrides(sandbox, approvals):
+    """The fields of thread/start a profile with this sandbox and approvals sends, each empty for none."""
+    params = dict(APPROVALS[approvals]) if approvals else {}
+    if sandbox:
+        params['sandbox'] = sandbox
+    return params
+
+
+def answers(started, sandbox, approvals):
+    """Whether a thread/start or thread/resume answer has the sandbox and approvals asked for."""
+    if sandbox and started['sandbox']['type'] != SANDBOXES[sandbox]:
+        return False
+    return all(started.get(key) == value for key, value in (APPROVALS[approvals] if approvals else {}).items())
 
 
 def passed(text):
@@ -640,6 +661,20 @@ def launch_policy(codex):
                     assert mine == other, (label, mine, other)
                     assert unnamed is None and named == profile, (label, named, profile)
                     print(f'  {label}: terminal {policy_text(theirs)}, thread/start {policy_text(ours)}', flush=True)
+                    for sandbox in ('', 'read-only', 'workspace-write'):
+                        for approvals in ('', 'ask', 'auto-review', 'never'):
+                            if not sandbox and not approvals:
+                                continue
+                            got = slorp.call('thread/start', dict(overrides(sandbox, approvals), cwd=str(work)))
+                            assert answers(got, sandbox, approvals), (label, sandbox, approvals, policy(got))
+                            if not sandbox:
+                                assert got['sandbox'] == theirs['sandbox'], (label, approvals, policy(got))
+                            if not approvals:
+                                want = (theirs['approvalPolicy'], theirs['approvalsReviewer'])
+                                if project and not trusted and sandbox == 'workspace-write':
+                                    want = ('never', 'user')
+                                assert (got['approvalPolicy'], got['approvalsReviewer']) == want, (
+                                    label, sandbox, policy(got))
             except BaseException:
                 print(f'=== {label}: app server log ===\n' + (root/'app.log').read_text()[-2000:], flush=True)
                 raise
@@ -651,6 +686,135 @@ def launch_policy(codex):
            f'terminal\'s session in the same directory, under {len(cases)} configurations; where the configuration '
            'sets no sandbox it also names the built-in permission profile for the one it got, which the '
            'terminal\'s session never does')
+    passed('thread/start with a profile\'s sandbox, approvals or both gets what the profile asked under each of '
+           f'the {len(cases)} configurations, a sandbox that configuration sets to none included, and in what the '
+           'profile leaves open the terminal\'s session\'s sandbox, or approval policy and reviewer, but for one '
+           'case: in a directory not trusted whose project configuration asks for approval policy `never`, which '
+           'the terminal\'s session does not take, a profile asking for `workspace-write` alone gets `never`')
+
+
+def asked_anything(client, thread, mark):
+    return [f['method'] for f in client.seen(mark, thread=thread) if f['method'] in ASKED]
+
+
+def permissions(codex, record):
+    """G2 and G3 of the plan's permissions on the profile: what thread/start's sandbox and approvals do to a
+    thread's writes in its directory, on its first turn and its second, and what a reopened thread keeps."""
+    kept = []
+    with workspace() as root:
+        env = environment(root)
+        version(codex, env)
+        model = Model()
+        configure(env, model, extra=f'thread_unload_delay_secs = {UNLOAD}')
+        work = root/'work'
+        try:
+            with app_server(codex, root, env) as socket:
+                slorp, peer = Client(socket, 'slorp-gate'), Client(socket, 'peer')
+
+                def begin(sandbox, approvals):
+                    params = dict(overrides(sandbox, approvals), cwd=str(work))
+                    started = slorp.call('thread/start', params)
+                    assert 'thread' in started and answers(started, sandbox, approvals), (params, started)
+                    kept.append({'shape': f'recv response:thread/start {sandbox or "-"} {approvals or "-"}',
+                                 'asked': params, 'message': {'result': started}})
+                    return started['thread']['id'], started
+
+                thread, started = begin('workspace-write', 'never')
+                for n in (1, 2):
+                    mark, _ = run(slorp, thread, f'patch patched{n}.txt ;; run sh -c "echo ran > ran{n}.txt" ;; '
+                                                 f'say done{n}')
+                    turn = finish(slorp, thread, mark)
+                    assert turn['status'] == 'completed' and not asked_anything(slorp, thread, mark), turn
+                    assert (work/f'patched{n}.txt').read_text() == 'fixture line\n', n
+                    assert (work/f'ran{n}.txt').read_text() == 'ran\n', n
+                passed(f'G2: thread/start with sandbox `workspace-write` and approvalPolicy `never`, in a directory '
+                       f'Codex does not trust, is answered {json.dumps(policy(started), sort_keys=True)}; on its first turn and on a second turn '
+                       f'that names neither, a patch and a shell command each write in the directory with nothing '
+                       f'asked')
+                again = peer.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
+                assert policy(again) == policy(started), (policy(again), policy(started))
+                passed('G2: the thread still loaded, another client\'s thread/resume answers with the same approval '
+                       'policy, reviewer, sandbox and permission profile')
+
+                other, ro = begin('read-only', 'never')
+                mark, _ = run(slorp, other, 'patch refused.txt ;; say after')
+                turn = finish(slorp, other, mark)
+                assert turn['status'] == 'completed' and not asked_anything(slorp, other, mark), turn
+                assert not (work/'refused.txt').exists()
+                told = [i['output'] for q in model.captured()[-1:] for i in q['body']['input']
+                        if i.get('type') == 'function_call_output']
+                passed(f'G2: sandbox `read-only` with approvalPolicy `never` is answered {policy_text(ro)}; a patch in '
+                       f'the directory is not written and nothing is asked, the turn going on to its answer; the '
+                       f'model was told {str(told[-1:])[:200]}')
+
+                asking, ask = begin('read-only', 'ask')
+                mark, _ = run(slorp, asking, 'patch asked.txt ;; say after')
+                request = slorp.wait('item/fileChange/requestApproval', asking, mark)
+                assert not (work/'asked.txt').exists()
+                slorp.respond(request, {'decision': 'decline'})
+                finish(slorp, asking, mark)
+                passed(f'G2: sandbox `read-only` with approvalPolicy `on-request` and reviewer `user` is answered '
+                       f'{policy_text(ask)}, reviewer {ask["approvalsReviewer"]!r}, and a patch asks the user')
+
+                for sandbox in ('read-only', 'workspace-write'):
+                    review, reviewed = begin(sandbox, 'auto-review')
+                    print(f'  auto-review with {sandbox}: {json.dumps(policy(reviewed), sort_keys=True)}', flush=True)
+                passed('G2: approvalPolicy `on-request` with approvalsReviewer `auto_review` is taken and answered as '
+                       'asked, under either sandbox; whether the reviewer decides anything is not shown here')
+
+                for n in (1, 2):
+                    for sandbox in ('', 'read-only', 'workspace-write'):
+                        for approvals in ('', 'ask', 'auto-review', 'never'):
+                            begin(sandbox, approvals)
+                passed('G2: every combination of the profile\'s sandbox and approvals is answered as asked')
+
+                # G3: closed, as Slorp's Stop leaves it, and reopened as Slorp's Reopen does.
+                mark, _ = run(slorp, review, 'say reviewed')
+                finish(slorp, review, mark)
+                mark = slorp.mark()
+                for client in (slorp, peer):
+                    client.call('thread/unsubscribe', {'threadId': thread})
+                slorp.call('thread/unsubscribe', {'threadId': review})
+                slorp.wait('thread/closed', thread, mark, UNLOAD + 5)
+                slorp.wait('thread/closed', review, mark, UNLOAD + 5)
+                fresh = Client(socket, 'fresh')
+                reopened = fresh.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
+                kept.append({'shape': 'recv response:thread/resume workspace-write never', 'asked': {},
+                             'message': {'result': reopened}})
+                mark, _ = run(fresh, thread, 'patch reopened.txt ;; say reopened')
+                asked = fresh.wait(None, thread, mark, where=lambda f: f['method'] in ASKED + ('turn/completed',))
+                if asked['method'] in ASKED:
+                    fresh.respond(asked, {'decision': 'decline'})
+                    finish(fresh, thread, mark)
+                kept_policy = (reopened['approvalPolicy'], reopened['approvalsReviewer'], reopened['sandbox']['type'])
+                assert kept_policy == ('never', 'user', 'readOnly'), policy(reopened)
+                assert asked['method'] == 'turn/completed' and not (work/'reopened.txt').exists(), asked
+                passed(f'G3: a thread started with `workspace-write` and `never`, closed and reopened by thread/resume '
+                       f'with no overrides on the same app server, as Slorp\'s Reopen does, keeps approval policy '
+                       f'`never` and loses its sandbox to the configuration\'s: '
+                       f'{json.dumps(policy(reopened), sort_keys=True)}; a patch then asks nothing and is not written')
+                reviewed = fresh.call('thread/resume', {'threadId': review, 'excludeTurns': True})
+                assert (reviewed['approvalPolicy'], reviewed['approvalsReviewer'], reviewed['sandbox']['type']) == (
+                    'on-request', 'auto_review', 'readOnly'), policy(reviewed)
+                passed('G3: one started with `workspace-write` and auto-review, reopened likewise, keeps approval policy '
+                       '`on-request` and reviewer `auto_review` and loses its sandbox to the configuration\'s `readOnly`')
+                fresh.close()
+                slorp.close()
+                peer.close()
+            with app_server(codex, root, env, name='second') as socket:
+                fresh = Client(socket, 'fresh')
+                reopened = fresh.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
+                assert (reopened['approvalPolicy'], reopened['sandbox']['type']) == ('never', 'readOnly'), reopened
+                passed(f'G3: on a new app server likewise: {json.dumps(policy(reopened), sort_keys=True)}')
+                fresh.close()
+        except BaseException:
+            (root/'model-requests.json').write_text(json.dumps(model.captured()[-5:], indent=1))
+            print('=== app server log ===\n' + (root/'app.log').read_text()[-3000:], flush=True)
+            raise
+        finally:
+            model.close()
+        if record:
+            passed(f'recorded {write(kept, root, record)} answers to {record}')
 
 
 def shape_of(message):
@@ -723,14 +887,18 @@ def main():
     parser.add_argument('--record', metavar='PATH', help='write representative frames, scrubbed, to PATH')
     parser.add_argument('--record-stream', metavar='PATH',
                         help='write every frame of one streamed turn, scrubbed, to PATH')
-    parser.add_argument('--only', choices=('protocol', 'policy'), help='run one half of the gate')
+    parser.add_argument('--record-permissions', metavar='PATH',
+                        help='write the answers to thread/start of each sandbox and approvals, scrubbed, to PATH')
+    parser.add_argument('--only', choices=('protocol', 'policy', 'permissions'), help='run one part of the gate')
     args = parser.parse_args()
     codex = shutil.which('codex')
     assert codex, 'codex is not on PATH'
-    if args.only != 'policy':
+    if args.only in (None, 'protocol'):
         protocol(codex, args.record, args.record_stream)
-    if args.only != 'protocol':
+    if args.only in (None, 'policy'):
         launch_policy(codex)
+    if args.only in (None, 'permissions'):
+        permissions(codex, args.record_permissions)
 
 
 if __name__ == '__main__':

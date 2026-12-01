@@ -42,6 +42,7 @@ class Model:
       stream N [NAME]     final answer of N pieces, each sent PACE seconds after the last; with NAME, the second
                           half waits for release(NAME)
       read FILE           the Read tool on FILE
+      write FILE TEXT     the Write tool, writing TEXT to FILE
       spawn TASK          the Agent tool, starting a subagent whose prompt is TASK; it runs beside its session,
                           which is answered at once and woken when the subagent ends
       refuse TEXT         final answer, stopped as a refusal
@@ -217,6 +218,9 @@ class Model:
                 last = {'type': 'text', 'text': self.pieces(int(count))}
             elif verb == 'read':
                 last = dict(use, name='Read', input={'file_path': rest})
+            elif verb == 'write':
+                path, _, text = rest.partition(' ')
+                last = dict(use, name='Write', input={'file_path': path, 'content': text})
             elif verb == 'spawn':
                 last = dict(use, name='Agent', input={'description': 'fixture task', 'prompt': rest,
                                                       'subagent_type': 'general-purpose'})

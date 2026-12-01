@@ -5,8 +5,9 @@ machine, and the real home's settings, sessions and plugins play no part. A Slor
 runs in that home and starts every session itself, with POST /api/sessions as the page does, carrying this
 checkout's plugin by --plugin-dir. The Claude Code it runs is a wrapper that adds a probe plugin, by a second
 --plugin-dir and installed nowhere, to each `claude --bg` and changes nothing else. The probe posts what
-`session.start`, `prompt.submit`, `turn.start`, `turn.complete`, `session.compact`, `session.stop` and
-`session.end` carry to a loopback listener. Replies go through POST /api/sessions/{id}/reply. One session
+`session.start`, `prompt.submit`, `turn.start`, `turn.complete`, `session.compact`, `session.stop`,
+`session.end` and the classic UserPromptSubmit, PermissionRequest and PostToolUse carry to a loopback
+listener. Replies go through POST /api/sessions/{id}/reply. One session
 is started by the wrapper directly, with Slorp's arguments, to see a first prompt Slorp has not trimmed.
 
 It relies on, and asserts:
@@ -28,12 +29,15 @@ It relies on, and asserts:
   session Slorp started names none; a turn typed into is `joined`; an Esc is `interrupted`;
 - U6: a first prompt of 200,000 bytes starts its session and reaches the model whole (run on macOS only;
   Linux caps one argument at 128 KiB);
-- U7: a session keeps its id across every turn and across a compaction.
+- U7: a session keeps its id across every turn and across a compaction;
+- G1: with the user's settings asking, a background session's Write in its directory stops at a permission
+  prompt, and with `--permission-mode acceptEdits` it is made with nothing asked, the hooks naming the mode;
+- G3: a session reopened with `--bg --resume`, listed or removed from the roster, keeps that mode.
 
 The home's settings cap Claude Code's retries of a failed request at one, so a 5xx ends its turn at once.
 At the end every session is stopped and removed, and the home's daemon is waited for until it exits.
 `--trace` prints every probe event and Slorp's reading of each session in order; SLORP_SMOKE_KEEP=1 keeps
-the run's files.
+the run's files; `--only` runs the scenarios named.
 """
 
 import argparse
@@ -104,6 +108,18 @@ export const register = (on: any) => {
   })
   on('session.end', async ($: any, e: any, next: any) => {
     await note($, 'session.end', { reason: e.reason, ended: e.sessionId })
+    return next(e)
+  })
+  on('classic.UserPromptSubmit', ($: any, e: any, next: any) => {
+    note($, 'classic.UserPromptSubmit', { mode: e.permission_mode ?? null })
+    return next(e)
+  })
+  on('classic.PermissionRequest', ($: any, e: any, next: any) => {
+    note($, 'classic.PermissionRequest', { tool: e.tool_name, mode: e.permission_mode ?? null, agentId: e.agent_id ?? null })
+    return next(e)
+  })
+  on('classic.PostToolUse', ($: any, e: any, next: any) => {
+    note($, 'classic.PostToolUse', { tool: e.tool_name, mode: e.permission_mode ?? null, agentId: e.agent_id ?? null })
     return next(e)
   })
 }
@@ -621,6 +637,132 @@ def large(g):
            f'whole and the model is sent it whole; a byte more is refused by Slorp')
 
 
+def background(g, prompt, *args, bin=None):
+    """Start a background session as Slorp's adapter does, with args ahead of the prompt: its job, its id and
+    the recorder's mark before it. The wrapper adds the probe; with bin the real Claude Code, it does not."""
+    mark = g.rec.mark()
+    ran = subprocess.run([str(bin or g.wrapper), '--bg', *args, '--', prompt], cwd=g.work, env=g.env,
+                         capture_output=True, text=True, timeout=60)
+    assert 'backgrounded · ' in ran.stdout, ran.stdout + ran.stderr
+    job = ran.stdout.split('backgrounded · ', 1)[1].split()[0]
+    sid = g.rec.wait('classic.UserPromptSubmit', mark, 60)['sessionId']
+    return job, sid, mark
+
+
+def halted(g, job, sid, mark):
+    """Stop a session as Slorp's Stop does and wait for it to end; a turn it cut short is noted."""
+    claude(g.env, 'stop', job)
+    g.rec.wait('session.end', mark, 30, sessionId=sid)
+    ended = {e['turnId'] for e in g.rec.all('turn.complete', mark, sessionId=sid)}
+    g.cut |= {e['turnId'] for e in g.rec.all('turn.start', mark, sessionId=sid)} - ended
+
+
+def edits(g, sid, mark, target, text, mode, seconds=60):
+    """See a session's Write of target answered with nothing asked, under mode."""
+    start, done = g.turn(sid, mark, seconds)
+    assert (done['reason'], done['answer']) == ('answer', 'wrote'), done
+    assert target.read_text() == text, target
+    used = g.rec.all('classic.PostToolUse', mark, sessionId=sid)
+    assert [(e['tool'], e['mode']) for e in used] == [('Write', mode)], used
+    assert not g.rec.all('classic.PermissionRequest', mark, sessionId=sid), 'a permission was asked for'
+    prompt = g.rec.all('classic.UserPromptSubmit', mark, sessionId=sid)
+    assert [e['mode'] for e in prompt] == [mode], prompt
+    return start, done
+
+
+def asks(g, sid, mark, target, mode):
+    """See a session's Write of target stop at a permission prompt, under mode unless that is None."""
+    asked = g.rec.wait('classic.PermissionRequest', mark, 60, sessionId=sid)
+    assert asked['tool'] == 'Write' and mode in (None, asked['mode']), asked
+    time.sleep(3)
+    assert not target.exists() and not g.rec.all('turn.complete', mark, sessionId=sid), 'the edit went ahead'
+    assert not g.rec.all('classic.PostToolUse', mark, sessionId=sid)
+    return asked
+
+
+def permissions(g):
+    """G1 and G3 of the plan's permissions on the profile: what `--permission-mode` does to a background
+    session's edit in its directory, against what the home's own settings do, and what a reopened session keeps
+    of it."""
+    bare = g.work/'bare.txt'
+    job, sid, mark = background(g, f'write {bare} bare ;; say wrote', '--model', 'haiku')
+    start, done = g.turn(sid, mark, 60)
+    modes = [e['mode'] for e in g.rec.all('classic.UserPromptSubmit', mark, sessionId=sid)]
+    asked = g.rec.all('classic.PermissionRequest', mark, sessionId=sid)
+    seen(f'G1: a background session started with no flag, in a home whose settings name no mode, is in '
+         f'`permission_mode` {modes}; its Write {"asked" if asked else "asked nothing"} and the file was '
+         f'{"written" if bare.exists() else "not written"}')
+    halted(g, job, sid, mark)
+
+    settings = Path(g.env['HOME'])/'.claude/settings.json'
+    kept = json.loads(settings.read_text())
+    settings.write_text(json.dumps(dict(kept, permissions={'defaultMode': 'default'})))
+    try:
+        asked_at = g.work/'asked.txt'
+        job, sid, mark = background(g, f'write {asked_at} asked ;; say wrote', '--model', 'haiku')
+        asks(g, sid, mark, asked_at, 'default')
+        row = g.row(sid) or {}
+        halted(g, job, sid, mark)
+        passed('G1: with `permissions.defaultMode` `default` in the user\'s settings, a background session started '
+               'with no flag stops at a permission prompt for the Write, whose PermissionRequest names '
+               '`permission_mode` `default`, and the file is not written')
+        seen(f'G1: the roster row of the session at that prompt read status {row.get("status")!r}, '
+             f'state {row.get("state")!r}')
+
+        manual = g.work/'manual.txt'
+        job, sid, mark = background(g, f'write {manual} manual ;; say wrote', '--model', 'haiku',
+                                    '--permission-mode', 'manual')
+        said = asks(g, sid, mark, manual, None)
+        halted(g, job, sid, mark)
+        seen(f'G1: `--permission-mode manual` asks for the Write too, its PermissionRequest naming '
+             f'`permission_mode` {said["mode"]!r}')
+
+        target = g.work/'accepted.txt'
+        job, sid, mark = background(g, f'write {target} accepted ;; say wrote', '--model', 'haiku',
+                                    '--permission-mode', 'acceptEdits')
+        edits(g, sid, mark, target, 'accepted', 'acceptEdits')
+        passed('G1: under the same settings, the same session started with `--permission-mode acceptEdits` writes the '
+               'file with nothing asked: no PermissionRequest, and the Write\'s PostToolUse and the prompt\'s '
+               'UserPromptSubmit each name `permission_mode` `acceptEdits`. The flag made the difference, and '
+               'outranks the setting')
+
+        # G3: reopened as Slorp's Resume does: while the roster still lists the session, `--bg --resume` alone.
+        halted(g, job, sid, mark)
+        again = g.work/'resumed.txt'
+        mark = g.rec.mark()
+        ran = subprocess.run([g.real, '--bg', '--resume', sid, '--', f'write {again} resumed ;; say wrote'],
+                             cwd=g.work, env=g.env, capture_output=True, text=True, timeout=60)
+        assert 'backgrounded · ' in ran.stdout, ran.stdout + ran.stderr
+        job = ran.stdout.split('backgrounded · ', 1)[1].split()[0]
+        edits(g, sid, mark, again, 'resumed', 'acceptEdits')
+        passed('G3: a stopped session reopened with `--bg --resume <id>` while the roster lists it, as Slorp\'s Reopen '
+               'does, keeps its id and its `acceptEdits`: it writes with nothing asked')
+
+        # Once it has left the roster, Slorp's Resume passes the plugin, and Claude Code keeps no option it was
+        # started with but what the transcript holds.
+        halted(g, job, sid, mark)
+        claude(g.env, 'rm', job)
+        assert not g.row(sid), g.row(sid)
+        removed = g.work/'removed.txt'
+        job, rsid, mark = background(g, f'write {removed} removed ;; say wrote', '--resume', sid)
+        assert rsid == sid, (rsid, sid)
+        edits(g, sid, mark, removed, 'removed', 'acceptEdits')
+        halted(g, job, sid, mark)
+        modes = [r['permissionMode'] for r in g.transcript(sid) if r.get('type') == 'permission-mode']
+        assert modes and set(modes) == {'acceptEdits'}, modes
+        passed('G3: once it has been removed from the roster, a session reopened with `--bg --resume <id>` and no '
+               '`--permission-mode` still keeps its id and its `acceptEdits`, over the settings\' `default`: the '
+               'transcript records the mode, and a resume takes it from there')
+    finally:
+        settings.write_text(json.dumps(kept))
+
+    job, sid, mark = background(g, 'say automatic', '--model', 'haiku', '--permission-mode', 'auto')
+    g.turn(sid, mark, 60)
+    modes = [e['mode'] for e in g.rec.all('classic.UserPromptSubmit', mark, sessionId=sid)]
+    seen(f'G1: `--permission-mode auto` on the loopback model starts a session that answers, its UserPromptSubmit '
+         f'naming `permission_mode` {modes}; whether Auto Mode decides anything is not shown here')
+
+
 def invariants(g):
     """U3 over every turn the run heard."""
     starts, completes = g.rec.all('turn.start'), g.rec.all('turn.complete')
@@ -635,8 +777,12 @@ def invariants(g):
     ended = {e['turnId'] for e in completes}
     assert {i for i in ids if i not in ended} == g.cut, {i for i in ids if i not in ended}
     passed(f'U3: over all {len(starts)} turns heard, every turnId is its own, every `turn.complete` follows the '
-           f'`turn.start` of its turnId in the same session, and only the turn Slorp\'s Stop cut short has no '
+           f'`turn.start` of its turnId in the same session, and only the turns a Stop cut short have no '
            f'`turn.complete`')
+
+
+SCENARIOS = {'session': one_session, 'first': first_prompts, 'stop': stopped, 'attached': attached, 'large': large,
+             'permissions': permissions}
 
 
 def trace(rec, watcher):
@@ -654,7 +800,7 @@ def trace(rec, watcher):
             print(f'  {at - first:9.0f} ms  {line}', flush=True)
 
 
-def gate(show):
+def gate(show, only):
     with workspace() as root:
         model = Model()
         env = environment(root, model)
@@ -687,11 +833,9 @@ def gate(show):
             assert claude(env, 'agents', '--json', '--all').stdout.strip() == '[]', 'the home is not this run\'s own'
             watcher = Watcher(slorp)
             g = Gate(root, model, env, real, wrapper, rec, slorp, watcher, work)
-            one_session(g)
-            first_prompts(g)
-            stopped(g)
-            attached(g)
-            large(g)
+            for name, scenario in SCENARIOS.items():
+                if not only or name in only:
+                    scenario(g)
             invariants(g)
             print('ALL PASS', flush=True)
         finally:
@@ -722,7 +866,9 @@ def gate(show):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--trace', action='store_true', help='print every probe event and Slorp\'s reading of each session in order')
-    gate(parser.parse_args().trace)
+    parser.add_argument('--only', nargs='+', choices=list(SCENARIOS), help='run these scenarios alone')
+    args = parser.parse_args()
+    gate(args.trace, args.only)
 
 
 if __name__ == '__main__':
