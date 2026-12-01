@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -414,5 +415,48 @@ func TestWhatKeepsARunsSessionsFromStarting(t *testing.T) {
 		if got := s.Ready(c.setup.dir, c.setup.profiles, c.setup.startRuntime); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// GET /api/sessions says which agents' sessions this service starts with a
+// permission mode or a sandbox and approvals, and whether a run can begin
+// from a session, so a page newer than the service asks for neither when the
+// service would ignore it.
+func TestTheStateSaysWhatPermissionsAndRunsThisServiceTakes(t *testing.T) {
+	state := func(t *testing.T, handler http.Handler) (map[string]map[string]bool, json.RawMessage) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/api/sessions", nil))
+		var out struct {
+			Capabilities map[string]map[string]bool `json:"capabilities"`
+			RunsFrom     json.RawMessage            `json:"runsFrom"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("state = %d %s", w.Code, w.Body.String())
+		}
+		return out.Capabilities, out.RunsFrom
+	}
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	handler := New(h, k, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil,
+		map[string]Launcher{"claude": &launcher{}, "codex": &codexLauncher{h: h}, "opencode": &launcher{}}, nil, nil, nil, nil, nil, Page(nil, ""))
+	capabilities, runsFrom := state(t, handler)
+	for agent, want := range map[string]bool{"claude": true, "codex": true, "opencode": false} {
+		if got, said := capabilities[agent]["permissions"]; !said || got != want {
+			t.Errorf("%s permissions = %v (said %v), want %v", agent, got, said, want)
+		}
+	}
+	if string(runsFrom) != "false" {
+		t.Errorf("runsFrom = %s with no runs, want false", runsFrom)
+	}
+
+	f := newRunFixture(t)
+	capabilities, runsFrom = state(t, f.handler)
+	if string(runsFrom) != "true" {
+		t.Errorf("runsFrom = %s with runs, want true", runsFrom)
+	}
+	if got, said := capabilities["opencode"]["permissions"]; !said || got {
+		t.Errorf("opencode permissions with runs = %v (said %v), want false", got, said)
 	}
 }

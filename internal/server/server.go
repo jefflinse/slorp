@@ -114,6 +114,9 @@ type agentCapabilities struct {
 	// Attach is whether a session of its running in the background can be
 	// opened in a terminal.
 	Attach bool `json:"attach"`
+	// Permissions is whether its sessions are started with the permission
+	// mode, or the Codex sandbox and approvals, a start request names.
+	Permissions bool `json:"permissions"`
 }
 
 // Launcher starts, reopens and stops one agent's sessions in the background.
@@ -304,6 +307,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		c.ResumeCommand = c.ResumeCommand || agent == claude.Agent && launcher != nil
 		_, c.Attach = launcher.(attachCommander)
 		c.Attach = c.Attach || agent == claude.Agent && launcher != nil
+		c.Permissions = (agent == claude.Agent || agent == codex.Agent) && launcher != nil
 		capabilities[agent] = c
 	}
 	lifecycleRoutes(mux, h, k, launchers, terminals)
@@ -323,8 +327,10 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			machine
 			Integrations []integrations.Status        `json:"integrations"`
 			Capabilities map[string]agentCapabilities `json:"capabilities"`
-			Runs         []workflow.Run               `json:"runs"`
-		}{h.State(), here, m.Status(r.Context()), capabilities, kept})
+			// RunsFrom is whether POST /api/runs takes from.
+			RunsFrom bool           `json:"runsFrom"`
+			Runs     []workflow.Run `json:"runs"`
+		}{h.State(), here, m.Status(r.Context()), capabilities, runs != nil, kept})
 	})
 	if runs != nil {
 		runRoutes(mux, runs)
