@@ -163,6 +163,8 @@ python3 -B integrations/opencode/native-smoke.py --integration
 python3 -B integrations/opencode/native-smoke.py --integration --attach
 python3 -B integrations/opencode/text-smoke.py
 python3 -B integrations/opencode/stream-smoke.py
+python3 -B integrations/opencode/turn-gate.py
+python3 -B integrations/opencode/turn-gate.py --retries
 python3 -B integrations/opencode/smoke.py --exercise
 python3 -B integrations/opencode/smoke.py --shared --exercise
 python3 -B integrations/opencode/history-smoke.py
@@ -181,6 +183,8 @@ Run these from the repository root. The native contract gate checks real prompt 
 The text gate loads a probe plugin into an isolated server and checks what a plugin's own event subscription hears while loopback models write in pieces: a text part starting, growing while its model is held half-way, and ending with the joined text; text after a tool call arriving as a new assistant message; and a message of two text parts as ordinals 0 and 1. It also checks that a transcript read of an unfinished part holds no text.
 
 The stream smoke runs a Slorp built from the checkout against the text gate's models and reads everything from Slorp's `/api/sessions`: a terminal's session and one Slorp started show half an answer while its model is held and say it once at its end, with no reading holding it twice or not at all; a message of two text parts is shown part by part; a plugin reloaded mid-message leaves nothing behind, nor does an answer interrupted half-way; and a Slorp without the route is asked once.
+
+The turn gate starts sessions from a Slorp built from the checkout, with a probe plugin beside the bundled one, and checks what ties an ended execution and its answer to the message Slorp delivered. A reply submitted after an execution ends begins one of its own; one submitted while it runs joins it. Text is stored and sent as written, a leading `/`, `@`, `#` or `!` included. An execution has no id: its end is a transcript `idle` record named after the end event, and the next execution's prompt can already follow it when the end is read. A prompt can carry an id and metadata of the caller's. A model error, a content filter's stop and an interrupt are each heard once, Slorp's Stop not at all, and a manual compaction also ends `succeeded`. A 200,000-byte first prompt starts a session, and the session keeps its id throughout. Lines marked (plugin) check what this checkout's plugin and Slorp make of it. `--retries` also waits out the ten retries of a model's 500, about ninety seconds, before it is heard as a failure.
 
 The terminal smoke builds Slorp, installs its bundled plugin into native V2 configuration, verifies JSONC comments and nested plugin-object options are preserved, and opens two idle conversations in pseudoterminals. It checks discovery, restart recovery, and retirement. `--exercise` adds a loopback prompt/reply and transcript/usage checks. `--shared` uses normal shared-service discovery and verifies another reply after both TUIs exit; the default tests standalone TUI transport. Neither injects an OpenCode URL.
 

@@ -17,7 +17,7 @@ import termios
 import threading
 import time
 
-VERSION = '2.1.332'
+VERSION = '2.1.333'
 # How long after one piece of a streamed answer the next is sent, in seconds.
 PACE = 0.05
 KEY = 'sk-ant-fixture-0000000000000000000000000000'
@@ -44,6 +44,11 @@ class Model:
       read FILE           the Read tool on FILE
       spawn TASK          the Agent tool, starting a subagent whose prompt is TASK; it runs beside its session,
                           which is answered at once and woken when the subagent ends
+      refuse TEXT         final answer, stopped as a refusal
+      empty               no content at all
+      fail STATUS         an API error of that HTTP status in place of a response
+    and ahead of a response, 'hold NAME' keeps all of it back until release(NAME)
+    and 'weigh N' has it report N input tokens in place of 10.
     Which response is sent is the count of responses already made to the last
     prompt, so one follows each tool result and each time a subagent ending
     wakes its session. A prompt with no step left, and any request that offers
@@ -85,11 +90,18 @@ class Model:
                     return self.answer(200, b'{"input_tokens": 10}')
                 if not path.endswith('/messages') or body is None:
                     return self.answer(404)
-                blocks, pause = outer.respond(body)
+                reply = outer.respond(body)
+                if reply['hold']:
+                    outer.wait(reply['hold'])
+                if reply['status']:
+                    kind = 'invalid_request_error' if reply['status'] < 500 else 'api_error'
+                    error = {'type': 'error', 'error': {'type': kind, 'message': f'fixture error {reply["status"]}'}}
+                    return self.answer(reply['status'], json.dumps(error).encode())
+                blocks, pause = reply['blocks'], reply['pause']
                 message = {'id': f'msg_fixture{len(outer.requests):04d}', 'type': 'message', 'role': 'assistant',
                            'model': body.get('model', 'fixture'), 'content': [], 'stop_reason': None, 'stop_sequence': None,
-                           'usage': {'input_tokens': 10, 'output_tokens': 1}}
-                stop = 'tool_use' if any(b['type'] == 'tool_use' for b in blocks) else 'end_turn'
+                           'usage': {'input_tokens': reply['tokens'], 'output_tokens': 1}}
+                stop = reply['stop'] or ('tool_use' if any(b['type'] == 'tool_use' for b in blocks) else 'end_turn')
                 if not body.get('stream'):
                     whole = [dict(b, text=''.join(b['text'])) if b['type'] == 'text' else b for b in blocks]
                     return self.answer(200, json.dumps(dict(message, content=whole, stop_reason=stop)).encode())
@@ -174,8 +186,9 @@ class Model:
         send({'type': 'content_block_stop', 'index': index})
 
     def respond(self, body):
-        """The content blocks of the response to a request, a text block's text in pieces, and the gate its
-        last block waits at half-way."""
+        """How to answer a request: its content blocks, a text block's text in pieces; the gate its last
+        block waits at half-way and the gate all of it waits at; the HTTP status of an error to answer in
+        its place; its stop reason when the blocks do not decide it; and the input tokens it reports."""
         prompt, answered = '', 0
         for message in body.get('messages', []):
             content = message.get('content')
@@ -186,29 +199,37 @@ class Model:
             for part in ([{'type': 'text', 'text': content}] if isinstance(content, str) else content):
                 if part.get('type') == 'text' and not part['text'].lstrip().startswith('<'):
                     prompt, answered = part['text'], 0
-        responses, notes = [], []
+        responses, notes, ahead = [], [], {}
         for step in (s.strip() for s in prompt.split(';;')):
             verb, _, rest = step.partition(' ')
             use = {'type': 'tool_use', 'id': f'toolu_fixture{len(self.requests):04d}{len(responses):02d}'}
             if verb == 'note':
                 notes.append({'type': 'text', 'text': [rest]})
                 continue
-            if verb == 'say':
-                last, pause = {'type': 'text', 'text': [rest]}, None
+            if verb in ('hold', 'weigh'):
+                ahead[verb] = rest
+                continue
+            last, pause, stop, status = None, None, None, None
+            if verb in ('say', 'refuse'):
+                last, stop = {'type': 'text', 'text': [rest]}, 'refusal' if verb == 'refuse' else None
             elif verb == 'stream':
                 count, _, pause = rest.partition(' ')
                 last = {'type': 'text', 'text': self.pieces(int(count))}
             elif verb == 'read':
-                last, pause = dict(use, name='Read', input={'file_path': rest}), None
+                last = dict(use, name='Read', input={'file_path': rest})
             elif verb == 'spawn':
-                last, pause = dict(use, name='Agent', input={'description': 'fixture task', 'prompt': rest,
-                                                              'subagent_type': 'general-purpose'}), None
-            else:
+                last = dict(use, name='Agent', input={'description': 'fixture task', 'prompt': rest,
+                                                      'subagent_type': 'general-purpose'})
+            elif verb == 'fail':
+                status = int(rest)
+            elif verb != 'empty':
                 continue
-            responses.append((notes + [last], pause or None))
-            notes = []
+            responses.append({'blocks': notes + ([last] if last else []), 'pause': pause or None, 'stop': stop,
+                              'status': status, 'hold': ahead.get('hold'), 'tokens': int(ahead.get('weigh', 10))})
+            notes, ahead = [], {}
         if not body.get('tools') or answered >= len(responses):
-            return [{'type': 'text', 'text': ['fixture answer']}], None
+            return {'blocks': [{'type': 'text', 'text': ['fixture answer']}], 'pause': None, 'stop': None,
+                    'status': None, 'hold': None, 'tokens': 10}
         return responses[answered]
 
 

@@ -49,7 +49,7 @@ The folder is watched, so saving `hooks/register.ts` reloads the plugin in that 
 python3 -B integrations/claude-code/slorp-smoke.py
 ```
 
-The smoke needs Python 3, Go and Claude Code 2.1.332 on macOS or Linux. It uses no account: Claude Code runs with a home of its own under the temporary directory and a loopback model that answers from directions written in the prompt, so nothing leaves this machine and the real home's settings, sessions and plugins play no part. Set `SLORP_SMOKE_KEEP=1` to keep a run's files, among them Slorp's log, every request the model was sent and what each terminal showed, and `TMPDIR` to choose their parent. Claude Code reads a `CLAUDE.md` in any folder above the one it works in, so keep `TMPDIR` out from under one.
+The smoke needs Python 3, Go and Claude Code 2.1.333 on macOS or Linux. It uses no account: Claude Code runs with a home of its own under the temporary directory and a loopback model that answers from directions written in the prompt, so nothing leaves this machine and the real home's settings, sessions and plugins play no part. Set `SLORP_SMOKE_KEEP=1` to keep a run's files, among them Slorp's log, every request the model was sent and what each terminal showed, and `TMPDIR` to choose their parent. Claude Code reads a `CLAUDE.md` in any folder above the one it works in, so keep `TMPDIR` out from under one.
 
 It builds Slorp from this checkout, runs it in that home, and drives real sessions that carry this checkout's plugin by `--plugin-dir`, asserting everything through Slorp's HTTP API:
 
@@ -59,6 +59,24 @@ It builds Slorp from this checkout, runs it in that home, and drives real sessio
 - a subagent's answer is never shown as its session's;
 - a session without the plugin is read from its transcript as before, with nothing shown as it is written;
 - the transcript holds what the model sent, byte for byte, with the plugin as without.
+
+## Turn gate
+
+```sh
+python3 -B integrations/claude-code/turn-gate.py
+python3 -B integrations/claude-code/turn-gate.py --trace
+```
+
+The gate needs what the smoke needs and, like it, uses no account: the same home of its own and loopback model. It answers, for sessions Slorp starts, whether a turn's end and its answer can be tied to the message Slorp delivered. Slorp runs a wrapper in Claude Code's place that adds a probe plugin to each `claude --bg` by a second `--plugin-dir` and changes nothing else. One session is started by the wrapper directly, with Slorp's arguments, to see a first prompt Slorp has not trimmed. The probe posts what `prompt.submit`, `turn.start`, `turn.complete` and the session's own events carry to a loopback listener. The gate asserts:
+
+- once a turn has ended the roster row reads status `idle`, state `working`, and each reply queued then is delivered and begins a turn of its own;
+- a reply comes back as its turn's `turn.start` text byte for byte, and a first prompt likewise once Slorp has trimmed the space round it, which Claude Code itself keeps; a reply beginning with `/` is never delivered, and a first prompt `/x` runs as a command;
+- every turn has one turnId from `turn.start` to `turn.complete`, the first prompt's included, and what `reason` and `answer` are for an answer, a tool call then an answer, an empty response, an API error, a refusal and an Esc from an attached terminal; a refused session's roster row reads state `blocked`;
+- Slorp's Stop ends the session with no `turn.complete`; a reply never joins a running turn, and a prompt typed into one from an attached terminal joins it with no `turn.start` of its own;
+- a first prompt of 200,000 bytes starts its session and reaches the model whole. Linux caps one argument at 128 KiB, so expect this to fail there; it has been run on macOS only;
+- a session keeps its id across every turn and an automatic compaction, brought on by a response that reports a nearly full context.
+
+The home's settings cap Claude Code's retries of a failed request at one. `--trace` prints every probe event and Slorp's reading of each session in order. Set `SLORP_SMOKE_KEEP=1` to keep the run's files, among them every event the probe heard and every request the model was sent.
 
 ## Stream gate
 
