@@ -31,6 +31,17 @@ What it proves, one PASS line for each:
 - deep: a splitter, three reviewers on Claude Code, OpenCode and Codex and a gathering aggregator: the
   aggregator is started once, only after all three have ended, with all three reviews in the order of the
   workflow's edges;
+- end: the loop with a success end "Approved" reached on the approval phrase through a closing handoff, and a
+  failure end it never reaches: the run finishes `success` at Approved, its one `reached` holds the closing
+  handoff filled in with the reviewer's whole last response (blank in /api/sessions), the ends count toward
+  neither `sent` nor `delivered`, no model is asked anything after the approval, and the run's item says where
+  it ended;
+- end-incomplete: a reviewer that never approves, its way back to the implementer stopping after one send:
+  the run finishes `incomplete` with no end and nothing reached, the edge named as lost at its limit, and its
+  item says it ended without reaching an end;
+- nowhere: a reviewer whose response no edge out of it waits on is held as `nowhere` with the run still running,
+  sending it is refused, and routing it to the failure end finishes the run `failure` with the response as
+  written and no edge, the item saying where it ended;
 - interrupt-claude, interrupt-opencode, interrupt-codex: a turn interrupted the harness's own way (Esc in an
   attached terminal; OpenCode's interrupt; Codex's turn/interrupt) while its model is held half-way is not
   handed on to the Claude Code node after it, its node is stuck as `interrupted`, and Use Latest Response
@@ -467,6 +478,7 @@ def review_text(mode=''):
 
 
 FIX_TEXT = 'wf:impl\nFix what the reviewer found:\n\n{{response}}'
+CLOSING_TEXT = 'Approved: {{response}}'
 
 
 # ---- the world -----------------------------------------------------------------------------------------
@@ -501,12 +513,13 @@ class World:
     def handoff(self, name, text):
         return self.make('/api/handoffs', {'name': name, 'text': text})['id']
 
-    def workflow(self, name, nodes, edges, entry, **more):
-        """Save a workflow whose nodes are (id, harness, gather) and edges (id, from, to, handoff, when, limit,
-        then), and return its id; it must check clean of errors."""
+    def workflow(self, name, nodes, edges, entry, ends=(), **more):
+        """Save a workflow whose nodes are (id, harness, gather), ends (id, label, kind) and edges (id, from, to,
+        handoff, when, limit, then), and return its id; it must check clean of errors."""
         body = dict({'name': name, 'entry': entry,
                      'nodes': [{'id': n, 'label': n, 'profile': self.profiles[h], 'gather': g, 'x': 40 + 220 * i, 'y': 40}
-                               for i, (n, h, g) in enumerate(nodes)],
+                               for i, (n, h, g) in enumerate(nodes)]
+                     + [{'id': n, 'label': label, 'end': kind, 'x': 40 + 220 * i, 'y': 160} for i, (n, label, kind) in enumerate(ends)],
                      'edges': [{'id': i, 'from': f, 'to': t, 'handoff': h, 'when': self.phrases.get(w, ''), 'limit': limit, 'then': then}
                                for i, f, t, h, w, limit, then in edges]}, **more)
         out = self.make('/api/workflows', body)
@@ -544,6 +557,11 @@ class World:
 
     def finished(self, run, seconds=WAIT * 2):
         return self.wait_run(run, 'the run to finish', lambda r: r['state'] == 'finished', seconds)
+
+    def item(self, run):
+        """The Attention item of a finished run, once it is there."""
+        return cc.wait_for(lambda: next((i for i in self.slorp.state()['items'] if i['id'] == f'run-{run}'), None), 30,
+                           'the run\'s item under Attention')
 
     def session(self, run, node):
         sid = self.get(run)['nodes'][node].get('session')
@@ -787,6 +805,107 @@ def deep(w):
     w.stop_sessions(run)
 
 
+def end_setup(w, name, mode, limits, then='ask', back=True, closing=True):
+    """The loop with ends: a success end, "Approved", on the approval phrase, through a closing handoff when
+    `closing`, and a failure end, "Failed", on a phrase no reviewer says. Without `back` the reviewer has no
+    edge on the changes phrase. Returns the workflow."""
+    if 'broken' not in w.phrases:
+        w.phrases['broken'] = w.make('/api/phrases', {'name': 'broken', 'text': 'WORK BROKEN'})['id']
+    h_rev = w.handoff(f'{name}: review', review_text(mode))
+    h_fix = w.handoff(f'{name}: fix', FIX_TEXT)
+    h_done = w.handoff(f'{name}: approved', CLOSING_TEXT) if closing else ''
+    edges = [('e_ir', 'impl', 'rev', h_rev, '', limits[0], 'ask')]
+    if back:
+        edges.append(('e_ri', 'rev', 'impl', h_fix, 'changes_required', limits[1], then))
+    edges += [('e_ra', 'rev', 'approved', h_done, 'work_approved', 1, 'ask'), ('e_rf', 'rev', 'failed', '', 'broken', 1, 'ask')]
+    return w.workflow(name, [('impl', 'claude', False), ('rev', 'opencode', False)], edges, 'impl',
+                      ends=[('approved', 'Approved', 'success'), ('failed', 'Failed', 'failure')])
+
+
+def end(w):
+    """The loop that reaches its success end."""
+    flow = end_setup(w, 'End', '', (3, 2))
+    run, watch = w.begin(flow, 'wf:impl Build the feature.')
+    r = w.finished(run, 300)
+    watch.stop()
+    final = f'Findings for v2: all of it is handled.\n\n{APPROVED}'
+    result = expand(CLOSING_TEXT, final)
+    reached, = r['reached']
+    assert r['outcome'] == 'success' and r['end'] == 'approved' and r['state'] == 'finished' and r['held'] == [] and not r.get('lost'), r
+    assert (reached['end'], reached['node'], reached['edge']) == ('approved', 'rev', 'e_ra') and reached['text'] == result, reached
+    assert result.startswith('Approved: Findings for v2') and result.endswith(APPROVED), result
+    passed(f'the loop finished `success` at the end Approved, reached once from the reviewer on edge e_ra, its text the closing '
+           f'handoff filled in with the reviewer\'s whole last response ({result!r})')
+
+    assert r['sent'] == {'e_ir': 2, 'e_ri': 1} and r['delivered'] == 3 and (r['nodes']['impl']['entered'], r['nodes']['rev']['entered']) == (2, 2), r
+    asked = (len(w.asked('claude')), len(w.asked('opencode')))
+    time.sleep(3)
+    assert asked == (2, 2) == (len(w.asked('claude')), len(w.asked('opencode'))), (asked, w.asked('claude'), w.asked('opencode'))
+    passed('reaching the end counted toward neither `sent` nor `delivered`, which hold only the three handoffs between the two '
+           'sessions, and no model was asked anything after the approval')
+
+    copy = next(x for x in w.slorp.state()['runs'] if x['id'] == run)
+    assert copy['outcome'] == 'success' and [(x['end'], x['node'], x['edge']) for x in copy['reached']] == [('approved', 'rev', 'e_ra')], copy
+    assert not copy['reached'][0].get('text'), copy
+    item = w.item(run)
+    assert item['ask'] == 'The run ended at "Approved".' and item['urgency'] == 'whenever', item
+    passed('the run in /api/sessions has the reached end without its text, and the finished run\'s item says '
+           'The run ended at "Approved". whenever the user likes')
+    w.stop_sessions(run)
+
+
+def end_incomplete(w):
+    """The loop that stops at its limit before it reaches an end."""
+    flow = end_setup(w, 'End incomplete', 'strict', (3, 1), then='stop', closing=False)
+    run, watch = w.begin(flow, 'wf:impl Build the feature.')
+    r = w.finished(run, 300)
+    watch.stop()
+    assert r['outcome'] == 'incomplete' and not r.get('end') and not r.get('reached') and r['held'] == [], r
+    assert [(x['kind'], x['node'], x['edge']) for x in r['lost']] == [('limit', 'rev', 'e_ri')], r
+    assert r['sent'] == {'e_ir': 2, 'e_ri': 1} and r['delivered'] == 3 and r['nodes']['rev']['entered'] == 2, r
+    passed('a reviewer that never approves, its edge back stopping after one send: the run finished `incomplete`, with no end, '
+           'nothing reached, and the edge from the reviewer to the implementer lost as `limit`')
+
+    item = w.item(run)
+    assert item['ask'] == 'The run ended without reaching an end.' and item['urgency'] == 'awaiting', item
+    passed('the finished run\'s item says The run ended without reaching an end., awaiting the user')
+    w.stop_sessions(run)
+
+
+def nowhere(w):
+    """A response that goes along no edge, in a workflow that has an end."""
+    flow = end_setup(w, 'Nowhere', '', (1, 1), back=False, closing=False)
+    run, watch = w.begin(flow, 'wf:impl Build the feature.')
+    r = w.wait_run(run, 'the response to be held', lambda r: r['held'], 300)
+    held, = r['held']
+    response = f'Findings for v1: handle the error case.\n\n{CHANGES}'
+    assert r['state'] == 'running' and held['kind'] == 'nowhere' and held['node'] == 'rev' and held['turn']['response'] == response, r
+    assert r['sent'] == {'e_ir': 1} and not r.get('outcome') and not r.get('reached'), r
+    ask = next(i for i in w.slorp.state()['items'] if i['id'] == f'run-{run}-{held["id"]}')
+    assert ask['ask'] == 'rev\'s response has nowhere to go. Say where to send it.' and ask['urgency'] == 'awaiting', ask
+    passed('a reviewer whose response ends with a phrase no edge out of it waits on is held as `nowhere`, with the run still '
+           '`running` and an item under Attention asking where it goes')
+
+    status, out = w.slorp.post(f'/api/runs/{run}/held/{held["id"]}', {'do': 'send', 'text': response})
+    assert status == 400, (status, out)
+    assert w.get(run)['held'] == [held] and w.get(run)['state'] == 'running'
+    passed('sending a response that has nowhere to go is refused with a 400, and it is still held')
+
+    status, out = w.slorp.post(f'/api/runs/{run}/held/{held["id"]}', {'do': 'route', 'end': 'failed'})
+    assert status == 204, (status, out)
+    r = w.finished(run, 30)
+    watch.stop()
+    reached, = r['reached']
+    assert r['outcome'] == 'failure' and r['end'] == 'failed' and r['held'] == [] and not r.get('lost'), r
+    assert reached['end'] == 'failed' and reached['node'] == 'rev' and not reached.get('edge') and reached['text'] == response, reached
+    assert r['sent'] == {'e_ir': 1} and r['delivered'] == 1, r
+    item = w.item(run)
+    assert item['ask'] == 'The run ended at "Failed".' and item['urgency'] == 'awaiting', item
+    passed('routing it to the failure end finished the run `failure` there, the response as written and no edge, and the '
+           'finished run\'s item says The run ended at "Failed"., awaiting the user')
+    w.stop_sessions(run)
+
+
 def interrupted(harness):
     """A turn interrupted the harness's own way is not handed on."""
     sink = 'claude'
@@ -879,6 +998,9 @@ SCENARIOS = {
     'limit': (limit, {'claude', 'opencode'}),
     'phrase': (phrase, {'claude', 'opencode'}),
     'deep': (deep, {'claude', 'opencode', 'codex'}),
+    'end': (end, {'claude', 'opencode'}),
+    'end-incomplete': (end_incomplete, {'claude', 'opencode'}),
+    'nowhere': (nowhere, {'claude', 'opencode'}),
     'interrupt-claude': (interrupted('claude'), {'claude'}),
     'interrupt-opencode': (interrupted('opencode'), {'opencode', 'claude'}),
     'interrupt-codex': (interrupted('codex'), {'codex', 'claude'}),

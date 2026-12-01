@@ -95,6 +95,9 @@ It builds Slorp from this checkout and drives everything through its HTTP API: p
 - `limit`: a reviewer that never approves holds the loop at its edge's limit, sending what is held delivers it, and dropping the next one finishes the run;
 - `phrase`: a response that ends with none of the phrases asked for is held, and answering it with one moves the run on;
 - `deep`: three reviewers, on Claude Code, OpenCode and Codex, hand to a gathering node that is started once, after all three have ended, with all three reviews in the order of the edges;
+- `end`: the loop with a success end and a failure end finishes as a success at the end its approval leads to, with the reviewer's last response wrapped in the closing handoff as its result, and reaching the end counts as no handoff sent;
+- `end-incomplete`: a reviewer that never approves, whose edge back stops at its limit, finishes the run as incomplete, with that edge named as lost;
+- `nowhere`: a response no edge out of its node waits on is held with nowhere to go, cannot be sent as a held handoff is, and is routed to the failure end, which finishes the run as a failure with the response as written;
 - `interrupt-claude`, `interrupt-opencode`, `interrupt-codex`: a turn interrupted the agent's own way is not handed on, its node is stuck as interrupted, and Use Latest Response moves the run on with what the session last said;
 - `stop`: a run stopped while a node works delivers nothing afterwards, stops the working session and leaves a resting node's session open.
 
