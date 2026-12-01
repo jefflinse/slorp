@@ -47,7 +47,11 @@ What it proves, one PASS line for each:
   handed on to the Claude Code node after it, its node is stuck as `interrupted`, and Use Latest Response
   moves the run on with the text the session last said;
 - stop: a run stopped while a node works delivers nothing afterwards, stops the working session and leaves
-  a resting node's session open.
+  a resting node's session open;
+- begun: a Claude Code session started by hand cannot begin a run while a turn typed into it is under way, and
+  once that turn has ended the loop begun from it as its implementer sends its latest response to the reviewer,
+  sends nothing to the entry, brings each of the reviewer's findings back to that same session as a reply, and
+  finishes, with no other Claude Code session started.
 
 Usage: python3 integrations/workflow-smoke.py [--only NAME ...]. SLORP_SMOKE_KEEP=1 keeps the temporary
 directory; SLORP_SMOKE_PATIENCE=0.3 waits a third as long for a run to move, to look at a failure sooner. A failure prints the run's JSON, the sessions of its nodes, what the models were asked and the
@@ -529,9 +533,12 @@ class World:
 
     # Runs
 
-    def begin(self, workflow, input):
-        status, out = self.slorp.post('/api/runs', {'workflow': workflow, 'dir': str(self.work), 'effort': '', 'input': input,
-                                                    'startRuntime': False})
+    def begin(self, workflow, input, origin=None):
+        """Begin a run from input or, with origin, from an open session as one of its nodes, {node, session}."""
+        body = {'workflow': workflow, 'dir': str(self.work), 'effort': '', 'input': input, 'startRuntime': False}
+        if origin:
+            body['from'] = origin
+        status, out = self.slorp.post('/api/runs', body)
         assert status == 202, (status, out)
         self.runs.append(out['id'])
         watch = Watch(self.slorp, out['id'])
@@ -953,6 +960,75 @@ def interrupted(harness):
     return scenario
 
 
+def begun(w):
+    """The loop begun from a session started by hand, as its implementer."""
+    claude = w.models['claude']
+    known = {s['id'] for s in w.slorp.sessions()}
+    status, out = w.slorp.post('/api/sessions', {'agent': 'claude', 'dir': str(w.work), 'model': 'haiku', 'name': 'By hand',
+                                                 'prompt': 'wf:impl Build the feature.'})
+    assert status == 202, (status, out)
+    sid = out.get('sessionId') or cc.wait_for(lambda: [s['id'] for s in w.slorp.sessions() if s['id'] not in known and s['agent'] == 'claude'],
+                                              60, 'the session started by hand to be listed')[0]
+    v1 = 'Implementation v1 done.'
+    s = w.slorp.until(sid, 'the first answer, its end told', lambda s: s['lastReply'] == v1 and len(s.get('ends', [])) == 1
+                      and s.get('canReply'), WAIT * 2)
+    assert s['agent'] == 'claude' and s['kind'] == 'background' and s['ends'][0]['outcome'] == 'answered', s
+    flow = loop_setup(w, 'Begun', '', (3, 2))
+
+    busy = 'wf:impl gate:busy Keep going.'
+    status, reply = w.slorp.post(f'/api/sessions/{sid}/reply', {'text': busy})
+    assert status == 202, (status, reply)
+    cc.wait_for(lambda: claude.held('busy'), WAIT, 'the second turn by hand to be held half-way')
+    w.slorp.until(sid, 'Slorp to hear that the second turn began', lambda s: s['lastPrompt'] == busy)
+    origin = {'node': 'impl', 'session': sid}
+    status, out = w.slorp.post('/api/runs', {'workflow': flow, 'dir': str(w.work), 'from': origin})
+    assert (status, out) == (400, ['The session is at work.']), (status, out)
+    passed('a run is not begun from a Claude Code session started by hand while a turn typed into it by hand is under way: '
+           'The session is at work.')
+
+    claude.release('busy')
+    s = w.slorp.until(sid, 'the second answer, its end told', lambda s: len(s.get('ends', [])) == 2 and s['lastReply'] == whole('impl'))
+    assert s['ends'][-1]['outcome'] == 'answered' and s['ends'][-1]['replies'] == [reply['id']], s['ends']
+    # Claude Code's roster reads a session in the background `working` between its turns (WORKFLOWS-PLAN §8, U1).
+    s = w.slorp.until(sid, 'the session to read working between its turns', lambda s: s['status'] == 'working', 60)
+    w.mark()
+    run, watch = w.begin(flow, '', origin)
+    r = w.finished(run, 300)
+    watch.stop()
+    impl, rev = r['nodes']['impl'], r['nodes']['rev']
+    assert impl.get('bound') and impl['session'] == sid and impl['state'] == 'resting' and not rev.get('bound'), r
+    assert impl['entered'] == 2 and rev['entered'] == 3 and r['held'] == [] and not r['input'], r
+    assert r['sent'] == {'e_ir': 3, 'e_ri': 2} and r['delivered'] == 5, r
+    passed(f'the loop begun from that session as its implementer, once its turn had ended (the session reading {s["status"]!r}), '
+           'ran to its end: the implementer node bound to the session and resting, entered only by the two fixes, the reviewer '
+           'entered three times, and nothing held')
+
+    found = [f'Findings for v{n}: handle the error case.\n\n{CHANGES}' for n in (0, 1)]
+    texts = {'impl': [expand(FIX_TEXT, f) for f in found],
+             'rev': [expand(review_text(), whole('impl')), expand(review_text(), v1), expand(review_text(), 'Implementation v2 done.')]}
+    assert [t for _, t in watch.messages['impl']] == texts['impl'], watch.messages['impl']
+    assert [t for _, t in watch.messages['rev']] == texts['rev'], watch.messages['rev']
+    assert w.asked('claude', 'impl') == texts['impl'], w.asked('claude', 'impl')
+    assert w.asked('opencode', 'review') == texts['rev'], w.asked('opencode', 'review')
+    claudes = [x['id'] for x in w.slorp.sessions() if x['agent'] == 'claude' and x['id'] not in known]
+    assert claudes == [sid], claudes
+    passed('the session\'s latest response went to the reviewer as its first handoff, rendered, the entry was sent nothing, '
+           'and each of the reviewer\'s findings came back to that same session as a reply; no other Claude Code session was started')
+
+    s = w.slorp.session(sid)
+    ends = s['ends'][-2:]
+    assert [e.get('replies') for e in ends] == [[m[0]] for m in watch.messages['impl']], (ends, watch.messages['impl'])
+    assert all(e['outcome'] == 'answered' and not e.get('joined') for e in ends), ends
+    for rid, _ in watch.messages['impl']:
+        queued = next((x for x in s.get('replies', []) if x['id'] == rid), None)
+        assert queued and queued['state'] == 'delivered', (rid, s.get('replies'))
+    copy = next(x for x in w.slorp.state()['runs'] if x['id'] == run)
+    assert copy['nodes']['impl'].get('bound') and not copy['nodes']['rev'].get('bound'), copy['nodes']
+    passed('each turn the run began in the bound session ended answered, naming the reply Slorp queued, delivered; and the run '
+           'in /api/sessions says the node is bound')
+    w.stop_sessions(run)
+
+
 def stopped(w):
     """A run stopped while a node is working."""
     opencode = w.models['opencode']
@@ -1005,6 +1081,7 @@ SCENARIOS = {
     'interrupt-opencode': (interrupted('opencode'), {'opencode', 'claude'}),
     'interrupt-codex': (interrupted('codex'), {'codex', 'claude'}),
     'stop': (stopped, {'claude', 'opencode'}),
+    'begun': (begun, {'claude', 'opencode'}),
 }
 
 

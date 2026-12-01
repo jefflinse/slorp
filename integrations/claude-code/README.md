@@ -103,7 +103,8 @@ It builds Slorp from this checkout and drives everything through its HTTP API: p
 - `end-incomplete`: a reviewer that never approves, whose edge back stops at its limit, finishes the run as incomplete, with that edge named as lost;
 - `nowhere`: a response no edge out of its node waits on is held with nowhere to go, cannot be sent as a held handoff is, and is routed to the failure end, which finishes the run as a failure with the response as written;
 - `interrupt-claude`, `interrupt-opencode`, `interrupt-codex`: a turn interrupted the agent's own way is not handed on, its node is stuck as interrupted, and Use Latest Response moves the run on with what the session last said;
-- `stop`: a run stopped while a node works delivers nothing afterwards, stops the working session and leaves a resting node's session open.
+- `stop`: a run stopped while a node works delivers nothing afterwards, stops the working session and leaves a resting node's session open;
+- `begun`: a Claude Code session started by hand is refused as a run's node while a turn is under way in it, and once the turn has ended the loop begun from it as its implementer hands its latest response to the reviewer, sends the entry nothing, brings the reviewer's findings back to that same session, and finishes.
 
 ## Stream gate
 
