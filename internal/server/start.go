@@ -196,7 +196,11 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	// Without an id there is nothing to file yet; the session still
 	// shows up, sorted the way any other would be.
 	if id != "" {
-		err = k.File(id, in.Effort, in.Role, permissions)
+		unkept := permissions
+		if k.CodexPermissionsOf(id) == permissions {
+			unkept = kb.CodexPermissions{}
+		}
+		err = k.File(id, in.Effort, in.Role, unkept)
 	}
 	if err != nil {
 		if agent != claude.Agent {

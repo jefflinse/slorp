@@ -3,15 +3,19 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
+	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/store"
 	"github.com/jefflinse/slorp/internal/testdb"
 )
 
@@ -225,5 +229,86 @@ func TestACodexSessionIsReopenedWithThePermissionsItStartedWith(t *testing.T) {
 	}
 	if want := [][2]string{{"workspace-write", "never"}, {"", ""}}; !reflect.DeepEqual(l.reopenedWith, want) {
 		t.Errorf("reopened with %q, want %q", l.reopenedWith, want)
+	}
+}
+
+// unsavedKB keeps the knowledge base in a store, counting its writes and
+// failing each one after the first failAfter once failAfter is set.
+type unsavedKB struct {
+	*store.Store
+	puts, failAfter int
+}
+
+func (p *unsavedKB) Put(kind, id string, v any) error {
+	if kind == "kb" {
+		p.puts++
+		if p.failAfter > 0 && p.puts > p.failAfter {
+			return errors.New("disk full")
+		}
+	}
+	return p.Store.Put(kind, id, v)
+}
+
+// elsewhere starts a Codex session whose launch checkpoint names checkpointed
+// and which it reports, and returns, as started.
+type elsewhere struct{ checkpointed, started string }
+
+func (l *elsewhere) Start(ctx context.Context, _ hub.Launch) (string, error) {
+	if err := hub.CheckpointLaunch(ctx, l.checkpointed); err != nil {
+		return "", err
+	}
+	hub.ReportLaunchJob(ctx, l.started, "job-"+l.started)
+	return l.started, nil
+}
+func (l *elsewhere) Resume(context.Context, string, string, string) error { return nil }
+func (l *elsewhere) Stop(context.Context, string) error                   { return nil }
+
+// A Codex start's sandbox and approvals, kept at its launch checkpoint, are
+// not written again when it is filed: with nothing else to file it makes no
+// second write, so a failing one cannot stop it; an effort is filed on its
+// own, and failing to file it stops the session as before; and a session
+// started under another id than its checkpoint's has them kept for its own.
+func TestACodexStartDoesNotWriteAgainWhatItsCheckpointKept(t *testing.T) {
+	st := testdb.Open(t)
+	p := &unsavedKB{Store: st}
+	k, err := kb.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hub.New(k, st)
+	effort, err := k.Create("Widgets", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &codexLauncher{h: h, dir: t.TempDir(), running: true}
+	starter := NewStarter(h, k, map[string]Launcher{codex.Agent: l}, "127.0.0.1:4")
+	want := kb.CodexPermissions{Sandbox: "workspace-write", Approvals: "never"}
+	request := func(effort string) StartRequest {
+		return StartRequest{Agent: codex.Agent, Dir: t.TempDir(), Prompt: "go", Effort: effort, CodexSandbox: want.Sandbox, CodexApprovals: want.Approvals}
+	}
+
+	p.puts, p.failAfter = 0, 1
+	id, _, err := starter.Start(context.Background(), request(""))
+	if err != nil || len(l.stops) != 0 || p.puts != 1 || k.CodexPermissionsOf(id) != want {
+		t.Fatalf("nothing else to file: Start = %q, %v, stopped %q, %d writes, kept %+v; want it started with one write", id, err, l.stops, p.puts, k.CodexPermissionsOf(id))
+	}
+
+	p.puts, p.failAfter = 0, 0
+	id, _, err = starter.Start(context.Background(), request(effort.ID))
+	if filed, _, _ := k.Resolve(id, ""); err != nil || p.puts != 2 || filed != effort.ID || k.CodexPermissionsOf(id) != want {
+		t.Fatalf("with an effort: Start = %q, %v, %d writes, filed under %q, kept %+v; want it filed with two writes", id, err, p.puts, filed, k.CodexPermissionsOf(id))
+	}
+
+	p.puts, p.failAfter = 0, 1
+	id, _, err = starter.Start(context.Background(), request(effort.ID))
+	if !errors.Is(err, ErrNotFiled) || !slices.Contains(l.stops, "job-"+id) {
+		t.Fatalf("an effort that could not be filed: Start = %q, %v, stopped %q; want it not filed and stopped", id, err, l.stops)
+	}
+
+	p.failAfter = 0
+	moved := &elsewhere{checkpointed: "01a220a9-5a85-7c20-a7f4-5a3d59dfb9a1", started: "01a220a9-5a85-7c20-a7f4-5a3d59dfb9a2"}
+	starter = NewStarter(h, k, map[string]Launcher{codex.Agent: moved}, "127.0.0.1:4")
+	if id, _, err := starter.Start(context.Background(), request("")); err != nil || id != moved.started || k.CodexPermissionsOf(id) != want {
+		t.Fatalf("started under another id: Start = %q, %v, kept %+v; want them kept for it", id, err, k.CodexPermissionsOf(id))
 	}
 }
