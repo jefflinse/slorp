@@ -95,6 +95,9 @@ type Launch struct {
 	// Dir is the directory it works in, Name what it is called unless
 	// that is empty, and Prompt the first thing said in it.
 	Dir, Name, Prompt string
+	// Message is Slorp's id for Prompt, which the end of the turn it begins
+	// names among its Replies. It is empty when nothing waits on that turn.
+	Message string
 	// Model is the model it runs on and Effort how hard that model works,
 	// both in its agent's own words and empty for the agent's usual ones.
 	Model, Effort      string

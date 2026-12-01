@@ -92,6 +92,10 @@ type Session struct {
 	// Saying is what its agent is saying that Said does not hold yet, the
 	// first begun first. It is never stored.
 	Saying []Saying `json:"saying,omitempty"`
+	// Ends are how its last turns ended, the latest last, where its agent
+	// tells of each. A snapshot carries them without their text, and they
+	// are never stored.
+	Ends []Ended `json:"ends,omitempty"`
 	// PromptAt is when the user said LastPrompt, zero when its agent did not say.
 	PromptAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
@@ -1169,6 +1173,9 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
 			s.persisted, s.indexed = old.persisted, old.indexed
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
+			if s.Ends == nil {
+				s.Ends = old.Ends
+			}
 			// The roster stops saying "waiting" once the terminal's dialog is
 			// answered. A request it has not caught up with yet is kept.
 			if p := old.Pending; p != nil && (s.Status == Waiting || time.Since(p.At) < pendingGrace) {
@@ -2468,6 +2475,10 @@ func (h *Hub) snapshot() []Session {
 		c.Saying = nil
 		for _, b := range s.Saying {
 			c.Saying = append(c.Saying, Saying{Key: b.Key})
+		}
+		c.Ends = slices.Clone(s.Ends)
+		for i := range c.Ends {
+			c.Ends[i].Prompt, c.Ends[i].Answer = "", ""
 		}
 		c.CanStop = s.CanStop || s.Agent == "claude" && s.Job != ""
 		c.CanReply = time.Since(s.bridgeSeen) < bridgeTTL
