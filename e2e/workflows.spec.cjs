@@ -654,17 +654,28 @@ test('the choice to start Codex is offered only when a node runs on Codex and it
   const dialog = o.page.getByRole('dialog', { name: 'Run Implement and Review' })
   await dialog.getByLabel('Input', { exact: false }).fill('Add a cache')
   await dialog.getByLabel('Directory').fill('/work/app')
+  /* Left unticked, no consent is sent; the service refuses, and the dialog stays. */
+  o.refuseNext(400, ['Codex is not running. Choose to start its app server, or open Codex in a terminal first.'])
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.getByRole('alert').waitFor()
+  assert.equal(posted(o).body.startRuntime, false)
   await dialog.getByRole('checkbox', { name: /Start Codex's app server/ }).check()
   await dialog.getByRole('button', { name: 'Start Run' }).click()
   await dialog.waitFor({ state: 'detached' })
   assert.equal(posted(o).body.startRuntime, true)
 
+  /* With Codex running there is nothing to consent to, and none is sent. */
   o.data.plugins.codex.running = true
   await o.publish()
   await o.page.getByRole('button', { name: /^‹ / }).click()
   await o.panel.getByRole('button', { name: 'Run…' }).click()
-  await dialog.getByLabel('Directory').waitFor()
+  await dialog.getByLabel('Input', { exact: false }).fill('Add a cache')
+  await dialog.getByLabel('Directory').fill('/work/app')
   assert.equal(await dialog.getByRole('checkbox').count(), 0)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(o.runAsked.length, 3)
+  assert.equal(posted(o).body.startRuntime, false)
 })
 
 test('a run is watched as the service changes it, to its end', async t => {
@@ -904,6 +915,37 @@ test('a held handoff and a finished run under Attention open what they are about
   await o.page.locator('#wfcanvas.run').waitFor()
   assert.match(await o.panel.locator('.wfacts').textContent(), /Statefinished/)
   assert.equal(await o.page.locator('.kbnav .wrun.on').evaluate(b => b.lastChild.textContent), 'finished')
+})
+
+test('in the Attention view, a held handoff and a finished run are listed, moved between with the keyboard, and open what they are about', async t => {
+  const running = RUN('r1', { held: [{ id: 'h1', kind: 'limit', node: 'n2', edge: 'e2', text: 'Held text' }] })
+  const finished = RUN('r2', { state: 'finished', endedAt: ago(1), startedAt: ago(30) })
+  const items = [
+    { id: 'run-r1-h1', kind: 'handoff', urgency: 'awaiting', title: 'Implement and Review', ask: 'The handoff from Reviewer to Implementer has gone as many times as it may on its own. Send it or drop it.', summary: '', run: 'r1', held: 'h1', at: ago(2), replies: [] },
+    { id: 'run-r2', kind: 'review', urgency: 'whenever', title: 'Implement and Review', ask: 'The run has finished.', run: 'r2', at: ago(1), replies: [] }]
+  const o = await runWorld(t, [running, finished], { items })
+  await o.page.evaluate(() => { state.legacyAttention = true; go('attention'); render() })
+  const rows = o.page.locator('#main .pane.list .row'), detail = o.page.locator('#main .pane.detail')
+  assert.equal(await rows.count(), 2)
+  assert.deepEqual(await rows.evaluateAll(all => all.map(r => r.querySelector('.kind').textContent)), ['Workflow', 'Workflow'])
+  assert.equal(await o.page.locator('#main .pane.side').count(), 0)
+  assert.equal(await detail.locator('.ask').textContent(), items[0].ask)
+
+  await o.page.keyboard.press('j')
+  await detail.getByText('The run has finished.').waitFor()
+  assert.match(await rows.nth(1).getAttribute('class'), /\bsel\b/)
+  await o.page.keyboard.press('k')
+  await detail.getByText(items[0].ask).waitFor()
+  await detail.getByRole('button', { name: 'Open It…' }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'Held at Its Limit' })
+  assert.equal(await dialog.getByLabel(/^Message/).inputValue(), 'Held text')
+  await o.page.keyboard.press('Escape')
+
+  await o.page.goBack()
+  await rows.nth(1).click()
+  await detail.getByRole('button', { name: 'Open the Run ›' }).click()
+  await o.page.locator('#wfcanvas.run').waitFor()
+  assert.match(await o.panel.locator('.wfacts').textContent(), /Statefinished/)
 })
 
 test('a session of a run names its run and node, and leads back to the run', async t => {
