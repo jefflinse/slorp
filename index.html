@@ -5012,7 +5012,8 @@ const WF_MARGIN = 60;
    does not; a column is as far from the last as the widest chip between them needs, and a row as far from the last as
    a node's loops on itself need. A column an edge passes over holds a place for it, which is level with it, and the
    column moves for that. What the entry does not lead to goes in a row below. The gaps are as wide as there is room
-   for, and no narrower than the labels and loops need. */
+   for, and no narrower than the labels and loops need. Nothing but the order the nodes had top to bottom is taken
+   from where they are, so that what has been arranged is arranged again to where it is. */
 function wfLayout(w, wide) {
   const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), next = {}, loops = {};
   for (const e of w.edges) if (by[e.from] && by[e.to]) {
@@ -5029,20 +5030,30 @@ function wfLayout(w, wide) {
   if (by[w.entry]) { col[w.entry] = 0; walk(w.entry); }
   for (const id of post.reverse()) for (const e of next[id] || []) if (!back.has(e.id)) col[e.to] = Math.max(col[e.to] ?? 0, col[id] + 1);
 
-  const cmp = (a, b) => a.localeCompare(b, 'en', { numeric: true }), was = {}, tall = {}, layers = [], segs = [], over = {};
-  for (const n of w.nodes) if (n.id in col) { (layers[col[n.id]] ||= []).push(n.id); was[n.id] = n.y; tall[n.id] = wfSize(n).h; }
-  layers.forEach((_, c) => { segs[c] = []; });
+  const cmp = (a, b) => a.localeCompare(b, 'en', { numeric: true }), was = {}, tall = {}, real = [], held = [], segs = [], over = {};
+  for (const n of w.nodes) if (n.id in col) { (real[col[n.id]] ||= []).push(n.id); was[n.id] = n.y; tall[n.id] = wfSize(n).h; }
+  real.forEach((_, c) => { segs[c] = []; held[c] = []; });
   for (const e of w.edges) if (e.from in col && e.to in col && e.from !== e.to) {
     const [lo, hi] = col[e.from] < col[e.to] ? [e.from, e.to] : [e.to, e.from];
     let from = lo;
     for (let c = col[lo] + 1; c <= col[hi]; c++) {
       const to = c === col[hi] ? hi : `${e.id}~${c}`;
-      if (to !== hi) { layers[c].push(to); was[to] = by[lo].y; tall[to] = CHIP_H; over[to] = { lo, hi, c }; }
+      if (to !== hi) { held[c].push(to); tall[to] = CHIP_H; over[to] = { lo, hi, c }; }
       segs[c - 1].push([from, to]);
       from = to;
     }
   }
-  layers.forEach(l => l.sort((a, b) => was[a] - was[b] || cmp(a, b)));
+  real.forEach(l => l.sort((a, b) => was[a] - was[b] || cmp(a, b)));
+  /* Each column in full from the order of its nodes: the nodes in their order, and among them the places held for the
+     edges over it, each put by start at a place given where its edge ends in that column's order. */
+  const full = (r, start) => {
+    const at = {};
+    r.forEach(l => l.forEach((id, i) => { at[id] = (i + 0.5) / l.length; }));
+    for (const id of held.flat()) at[id] = start(at[over[id].hi]);
+    return r.map((l, c) => [...l, ...held[c]].sort((a, b) => at[a] - at[b] || !!over[a] - !!over[b] || cmp(a, b)));
+  };
+  const starts = [() => -1, () => 2, end => end];
+  let layers = [];
   const places = () => { const at = {}; layers.forEach(l => l.forEach((id, i) => { at[id] = i; })); return at; };
   const crossed = at => segs.reduce((n, list) => n + list.reduce((m, [a, b], i) => m + list.slice(i + 1).filter(([c, d]) => (at[a] - at[c]) * (at[b] - at[d]) < 0).length, 0), 0);
   /* Orders a column by the mean place of what it joins in the column beside it, and the same order where that is the same. */
@@ -5052,14 +5063,39 @@ function wfLayout(w, wide) {
     const mean = id => near[id] ? near[id].reduce((s, v) => s + v, 0) / near[id].length : at[id];
     layers[c].sort((a, b) => mean(a) - mean(b) || at[a] - at[b]);
   };
-  let best = layers.map(l => [...l]), fewest = crossed(places());
-  for (let round = 0; round < 8 && fewest > 0; round++) {
-    for (let c = 1; c < layers.length; c++) sweep(c, c - 1);
-    for (let c = layers.length - 2; c >= 0; c--) sweep(c, c);
-    const n = crossed(places());
-    if (n < fewest) { fewest = n; best = layers.map(l => [...l]); }
+  /* The order of fewest crossings that sweeps find from an order of the nodes, begun with the places held at the top of
+     their columns, at the bottom, and level with where their edge ends, and the first of those that finds the fewest. */
+  const settle = r => {
+    let found = null;
+    for (const start of starts) {
+      layers = full(r, start);
+      let best = layers.map(l => [...l]), fewest = crossed(places());
+      for (let round = 0; round < 8 && fewest > 0; round++) {
+        for (let c = 1; c < layers.length; c++) sweep(c, c - 1);
+        for (let c = layers.length - 2; c >= 0; c--) sweep(c, c);
+        const n = crossed(places());
+        if (n < fewest) { fewest = n; best = layers.map(l => [...l]); }
+      }
+      if (!found || fewest < found.fewest) found = { layers: best, fewest };
+    }
+    return found;
+  };
+  /* What the sweeps begin from is the order of the nodes, never where they are, and they are begun again from the order
+     they leave until one leaves the order it began from, so that arranging what is arranged finds the same layout. Where
+     the orders go round in a ring instead, the layout of the one in it with fewest crossings is taken, which is the same
+     from wherever the ring is entered. */
+  const tried = [];
+  for (let from = real, found = null; !found; ) {
+    const key = JSON.stringify(from), ring = tried.findIndex(t => t.key === key);
+    if (ring >= 0) found = tried.slice(ring).reduce((a, b) => b.fewest < a.fewest || (b.fewest === a.fewest && b.key < a.key) ? b : a);
+    else {
+      const got = { key, ...settle(from) };
+      tried.push(got);
+      from = got.layers.map(l => l.filter(id => !over[id]));
+      if (JSON.stringify(from) === key) found = got;
+    }
+    if (found) layers = found.layers;
   }
-  best.forEach((l, c) => layers[c].splice(0, l.length, ...l));
 
   const gap = ([least, most], t) => Math.floor(least + t * (most - least)), fits = (end, limit) => { for (let k = 16; k >= 0; k--) if (end(k / 16) <= limit) return k / 16; return -1; };
   const room = id => loops[id] ? 21 + 30 * loops[id] : 0;

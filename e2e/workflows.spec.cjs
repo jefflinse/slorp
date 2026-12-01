@@ -1985,7 +1985,78 @@ test('a column is ordered by what it leads to as well as by what leads to it, an
   const many = await world(t, { workflows: [web([900, 700, 500, 700, 300, 500, 500, 500, 100, 900],
     [[0, 1], [0, 2], [0, 6], [0, 7], [0, 9], [1, 4], [1, 5], [1, 7], [2, 4], [2, 6], [2, 7], [2, 8], [3, 5], [3, 8], [4, 6], [4, 7], [5, 6], [5, 7]])] })
   await arrange(many)
-  assert.deepEqual(columnsOf(await placed(many)), [['n0', 'n3'], ['n2', 'n9', 'n1'], ['n8', 'n4', 'n5'], ['n6', 'n7']])
+  assert.deepEqual(columnsOf(await placed(many)), [['n0', 'n3'], ['n9', 'n2', 'n1'], ['n8', 'n4', 'n5'], ['n6', 'n7']])
+
+  /* Crossing nothing takes the place held for the edge from n0 to n4 being level with where it ends, and one crossing is left with it at the top or the bottom. */
+  const level = await world(t, { workflows: [web([800, 100, 700, 300, 400, 400], [[0, 4], [3, 4], [4, 1], [0, 2], [3, 2], [3, 1], [0, 3]])] })
+  await arrange(level)
+  assert.deepEqual(columnsOf(await placed(level)), [['n0', 'n5'], ['n3'], ['n4', 'n2'], ['n1']])
+})
+
+/* Small workflows from a seed: a spine of nodes from the entry with edges that skip ahead, go back and return, loops on a
+   node, ends, and nodes the entry does not lead to. */
+function smallFlows(seed, count) {
+  let s = seed
+  const next = n => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 2 ** 32) * n) }
+  return Array.from({ length: count }, (_, g) => {
+    const size = 4 + next(4), ends = next(3) === 0 ? 1 + next(2) : 0, live = size - ends, spine = Math.max(2, live - next(2))
+    const nodes = Array.from({ length: size }, (_, i) => ({ id: `n${i}`, label: `N${i}`, profile: i < live ? 'p1' : '', gather: false, ...(i >= live ? { end: i % 2 ? 'failure' : 'success' } : {}), x: 100 + i * 40, y: 100 + 50 * next(17) }))
+    const edges = [], seen = new Set()
+    const link = (a, b) => {
+      if (a >= live || seen.has(`${a}>${b}`)) return
+      seen.add(`${a}>${b}`)
+      edges.push({ id: `e${edges.length + 1}`, from: `n${a}`, to: `n${b}`, handoff: 'h1', when: '', limit: 1, then: 'ask' })
+    }
+    for (let i = 0; i + 1 < spine; i++) link(i, i + 1)
+    for (let i = 0; i + 2 < spine; i++) if (next(2)) link(i, i + 2 + next(Math.min(2, spine - i - 2)))
+    for (let k = next(3); k > 0; k--) { const b = next(spine - 1); link(b + 1 + next(spine - b - 1), b) }
+    for (let k = next(3); k > 0; k--) { const e = edges[next(edges.length)]; if (e) link(+e.to.slice(1), +e.from.slice(1)) }
+    if (next(3) === 0) { const a = next(live); link(a, a) }
+    for (let e = live; e < size; e++) for (let a = 0; a < live; a++) if (next(3) === 0) link(a, e)
+    for (let k = next(3); k > 0; k--) link(next(live), next(size))
+    return { id: `g${g}`, name: `Graph ${String(g).padStart(2, '0')}`, about: '', entry: 'n0', opening: '', ceiling: 0, nodes, edges }
+  })
+}
+
+test('Arrange on what it has arranged moves nothing and sends nothing however often it is pressed, where edges skip columns and go back', async t => {
+  /* Pressed again, the layout of the first was another, and a third time the first. The sweeps on the others go round a ring
+     of orders, of which the one with fewest crossings is taken, and the lower where they cross as few. */
+  for (const [flow, columns] of [
+    [web([800, 100, 800, 700, 200], [[4, 2], [3, 0], [3, 4], [0, 1], [2, 3], [3, 1], [0, 2], [2, 1]])],
+    [web([600, 600, 300, 800, 700, 500], [[4, 0], [2, 0], [2, 4], [0, 1], [0, 3], [4, 2], [3, 2], [1, 4], [1, 5]]), [['n0'], ['n1', 'n3'], ['n5', 'n4'], ['n2']]],
+    [web([900, 200, 800, 900, 700, 700, 800], [[2, 1], [5, 1], [3, 2], [2, 5], [3, 4], [1, 5], [5, 3], [3, 0], [0, 5]]), [['n0', 'n6'], ['n5'], ['n3'], ['n2', 'n4'], ['n1']]],
+    [web([200, 200, 700, 700, 800, 800, 700, 100], [[3, 5], [6, 1], [0, 5], [4, 6], [5, 7], [1, 4], [4, 0], [1, 3], [7, 6], [7, 2]]), [['n0'], ['n5'], ['n7'], ['n6', 'n2'], ['n1'], ['n4', 'n3']]]]) {
+    const o = await world(t, { workflows: [flow] })
+    await arrange(o)
+    const arranged = await positions(o)
+    if (columns) assert.deepEqual(columnsOf(await placed(o)), columns)
+    for (let i = 0; i < 3; i++) {
+      await arrangeButton(o).click()
+      await o.toast.getByText('The nodes are arranged already').waitFor()
+      await o.settled()
+      assert.equal(o.asked.length, 1, `press ${i + 2} sent nothing`)
+      assert.deepEqual(await positions(o), arranged, `press ${i + 2} moved nothing`)
+    }
+  }
+})
+
+test('Arrange, pressed twice, moves nothing the second time and sends nothing, on forty small workflows from a seed', async t => {
+  const flows = smallFlows(1, 40)
+  const o = await world(t, { workflows: flows })
+  const at = id => o.page.evaluate(id => Object.fromEntries(workflowOf(id).nodes.map(n => [n.id, [n.x, n.y]])), id)
+  const unstable = []
+  for (const w of flows) {
+    await o.page.locator('.kbnav button', { hasText: w.name }).click()
+    await o.page.waitForFunction(id => state.wfSel === id, w.id)
+    await arrangeButton(o).click()
+    await o.settled()
+    const arranged = await at(w.id), sent = o.asked.length
+    await arrangeButton(o).click()
+    const said = await o.toast.getByText('The nodes are arranged already').count()
+    await o.settled()
+    if (!said || o.asked.length !== sent || JSON.stringify(await at(w.id)) !== JSON.stringify(arranged)) unstable.push(w.name)
+  }
+  assert.deepEqual(unstable, [])
 })
 
 test('a row leaves room for the loops of the node below it, and the top row for its own', async t => {
