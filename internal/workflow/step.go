@@ -1,0 +1,658 @@
+package workflow
+
+import (
+	"cmp"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/kb"
+)
+
+const (
+	// startLimit is how long a session's first message may be, in bytes.
+	startLimit = 200_000
+	// nameLimit is how long a session's name may be, in runes.
+	nameLimit = 80
+)
+
+// What an Act does.
+const (
+	DoStart  = "start"
+	DoQueue  = "queue"
+	DoRead   = "read"
+	DoCancel = "cancel"
+	DoStop   = "stop"
+)
+
+// Seen is what is read of one node's session at a moment.
+type Seen struct {
+	// Listed is whether the session is listed, and Session the ID it is
+	// listed under.
+	Listed  bool
+	Session string
+	// Name, Dir and Branch are what the session is called, the directory it
+	// works in and the branch it is on.
+	Name, Dir, Branch string
+	// Waiting, Failed and Closed are whether it waits on the user, has
+	// failed, or has closed.
+	Waiting, Failed, Closed bool
+	// Reply is the state of the reply queued for the node, and Reason why it
+	// was dropped.
+	Reply  hub.ReplyState
+	Reason string
+	// Ends are how its last turns ended, with their text.
+	Ends []hub.Ended
+}
+
+// Act is something a run needs done outside it. A start's result comes back
+// through Started or StartFailed, a queue's through Queued or QueueFailed, a
+// read's through Read or ReadFailed, and a cancel's through Cancelled.
+type Act struct {
+	// Do is DoStart, DoQueue, DoRead, DoCancel or DoStop.
+	Do      string
+	Node    string
+	Session string
+	// Profile, Name and Message are a start's: the profile its session
+	// starts from, what the session is called, and the ID of its first
+	// message, Text. Text is a queued reply's too.
+	Profile kb.Profile
+	Name    string
+	Text    string
+	Message string
+	// Reply is the reply a cancel takes back.
+	Reply string
+}
+
+// Step returns the run as it stands at now once what is seen of its nodes'
+// sessions, by node, is taken in, and what is to be done. A run that is not
+// running does nothing, except that a stopped run stops a session it was
+// still starting once the session is listed. The run returned holds the
+// change each act goes with, so Step given it and the same seen returns no
+// acts.
+func Step(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
+	if r.State != Running && r.State != Stopped {
+		return r, nil
+	}
+	r = r.clone()
+	var acts []Act
+	for _, node := range r.Graph.Nodes {
+		acts = append(acts, r.see(node.ID, seen[node.ID], now)...)
+	}
+	return r, append(acts, r.advance(now)...)
+}
+
+// Started returns the run once a node's session has begun at now, under id
+// or, while its agent has not listed it, as job. A run stopped meanwhile stops
+// the session once its id is known.
+func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
+	if n := r.Nodes[node]; n == nil || n.State != Starting {
+		return r, nil
+	}
+	if id == "" && job == "" {
+		return StartFailed(r, node, "The session started and cannot be found."), nil
+	}
+	r = r.clone()
+	n := r.Nodes[node]
+	n.Session, n.Job = id, job
+	if id == "" {
+		return r, nil
+	}
+	return r, r.begun(node, now)
+}
+
+// StartFailed returns the run once a node's session could not be started for
+// why: the node is fresh again, and in a running run its message is held as
+// failed.
+func StartFailed(r Run, node, why string) Run {
+	if n := r.Nodes[node]; n == nil || n.State != Starting {
+		return r
+	}
+	r = r.clone()
+	n := r.Nodes[node]
+	n.State = Fresh
+	if r.State == Running {
+		r.fail(node, n.Message.Text, n.Message.Asked, why)
+	}
+	return r
+}
+
+// Queued returns the run once a node's reply is queued under id. A run that
+// is no longer running takes it back.
+func Queued(r Run, node, id string) (Run, []Act) {
+	if n := r.Nodes[node]; n == nil || n.State != Sending || n.Message.ID != "" {
+		return r, nil
+	}
+	r = r.clone()
+	r.Nodes[node].Message.ID = id
+	if r.State != Running {
+		return r, []Act{{Do: DoCancel, Node: node, Reply: id}}
+	}
+	return r, nil
+}
+
+// QueueFailed returns the run once a node's reply could not be queued for
+// why: the node rests again, and in a running run its message is held as
+// failed.
+func QueueFailed(r Run, node, why string) Run {
+	if n := r.Nodes[node]; n == nil || n.State != Sending || n.Message.ID != "" {
+		return r
+	}
+	r = r.clone()
+	n := r.Nodes[node]
+	n.State = Resting
+	if r.State == Running {
+		r.fail(node, n.Message.Text, n.Message.Asked, why)
+	}
+	return r
+}
+
+// Read returns the run once the whole of a node's cut response has been read,
+// and handed on.
+func Read(r Run, node, whole string, now time.Time) (Run, []Act) {
+	return r.read(node, now, func(t *Turn) { t.Response = whole })
+}
+
+// ReadFailed returns the run once the whole of a node's cut response could not
+// be read for why: each handoff that would go out of the node is held as cut,
+// filled in from what there is.
+func ReadFailed(r Run, node, why string, now time.Time) (Run, []Act) {
+	return r.read(node, now, func(t *Turn) { t.Cut = cmp.Or(why, "The whole response could not be read.") })
+}
+
+func (r Run) read(node string, now time.Time, got func(*Turn)) (Run, []Act) {
+	if n := r.Nodes[node]; r.State != Running || n == nil || !n.Reading {
+		return r, nil
+	}
+	r = r.clone()
+	t := *r.Nodes[node].Turn
+	got(&t)
+	r.carry(node, t)
+	return r, r.advance(now)
+}
+
+// Cancelled returns a paused or stopped run once the reply queued for a node
+// was taken back, and the node rests, or could not be, and the node is taken
+// to be working: in a paused run it may have begun a turn, and a stopped run
+// stops its session.
+func Cancelled(r Run, node string, cancelled bool) (Run, []Act) {
+	if n := r.Nodes[node]; (r.State != Paused && r.State != Stopped) || n == nil || n.State != Sending {
+		return r, nil
+	}
+	r = r.clone()
+	n := r.Nodes[node]
+	switch {
+	case cancelled:
+		n.State, n.Stuck = Resting, ""
+	case r.State == Stopped:
+		n.State = Working
+		return r, []Act{{Do: DoStop, Node: node, Session: n.Session}}
+	default:
+		n.State, n.MayHaveBegun = Working, true
+	}
+	return r, nil
+}
+
+// Send sends what is held by that ID with text as its message: a handoff along
+// its edge, which counts toward the run's ceiling, or a message that failed,
+// to its node again. Sending what the ceiling held raises the ceiling by the
+// workflow's own again.
+func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
+	h, err := r.held(id)
+	text = strings.TrimSpace(text)
+	switch {
+	case err != nil:
+		return r, nil, err
+	case h.Kind == HeldPhrase:
+		return r, nil, errors.New("a held phrase is answered by choosing one")
+	case text == "":
+		return r, nil, errors.New("there is nothing to send")
+	}
+	r = r.unheld(id)
+	switch h.Kind {
+	case HeldFailed:
+		return r, append(r.deliver(h.Node, text, h.Asked, now), r.advance(now)...), nil
+	case HeldCeiling:
+		r.Ceiling += cmp.Or(r.Graph.Ceiling, kb.DefaultCeiling)
+	}
+	if h.Own {
+		r.Sent[h.Edge]++
+	}
+	r.send(r.edge(h.Edge).To, Arrival{Edge: h.Edge, Text: text, Asked: h.Asked})
+	return r, r.advance(now), nil
+}
+
+// Drop lets go of what is held by that ID. Dropping the last thing a run
+// waits on finishes it.
+func Drop(r Run, id string, now time.Time) (Run, []Act, error) {
+	if _, err := r.held(id); err != nil {
+		return r, nil, err
+	}
+	r = r.unheld(id)
+	return r, r.advance(now), nil
+}
+
+// Choose answers a held phrase: the response is taken to end with the phrase
+// by that ID, which must be one it was asked for, or with none when phrase is
+// empty, and is handed on as that says.
+func Choose(r Run, id, phrase string, now time.Time) (Run, []Act, error) {
+	h, err := r.held(id)
+	switch {
+	case err != nil:
+		return r, nil, err
+	case h.Kind != HeldPhrase:
+		return r, nil, errors.New("only a held phrase is answered by choosing one")
+	case phrase != "" && !slices.Contains(h.Turn.Asked, phrase):
+		return r, nil, errors.New("that phrase was not asked for")
+	}
+	r = r.unheld(id)
+	r.hand(h.Node, *h.Turn, phrase)
+	return r, r.advance(now), nil
+}
+
+// UseLatest takes text as the response of the turn a node's message began, and
+// hands it on. It is refused where the node's Latest does not offer it.
+func UseLatest(r Run, node, text string, now time.Time) (Run, []Act, error) {
+	n := r.Nodes[node]
+	switch {
+	case r.State != Running:
+		return r, nil, errors.New("the run is not running")
+	case n == nil || n.State != Working || !n.Latest:
+		return r, nil, errors.New("Use Latest Response is not offered on that node")
+	case strings.TrimSpace(text) == "":
+		return r, nil, errors.New("there is no response to use")
+	}
+	r = r.clone()
+	n = r.Nodes[node]
+	t := Turn{Prompt: n.Message.Text, Session: n.Name, Dir: n.Dir, Branch: n.Branch, Asked: n.Message.Asked}
+	if n.Turn != nil {
+		t = *n.Turn
+	}
+	t.Response, t.Cut = text, ""
+	r.carry(node, t)
+	return r, r.advance(now), nil
+}
+
+// Stop returns a running or paused run stopped at now, with what it held
+// dropped, and a stop for the session of each node that is working. Each
+// reply a running run has queued is cancelled (a paused run's were when it
+// paused), and its session is stopped only if Cancelled says it could not be
+// taken back. The session of a node whose reply has no ID and may have begun
+// a turn is stopped, and one the run is still starting is stopped once its id
+// is known, through Started or Step.
+func Stop(r Run, now time.Time) (Run, []Act) {
+	was := r.State
+	if was != Running && was != Paused {
+		return r, nil
+	}
+	r = r.clone()
+	r.State, r.EndedAt, r.Held = Stopped, now, []Held{}
+	var acts []Act
+	for _, node := range r.Graph.Nodes {
+		switch n := r.Nodes[node.ID]; {
+		case n.State == Working:
+			acts = append(acts, Act{Do: DoStop, Node: node.ID, Session: n.Session})
+		case n.State != Sending:
+		case n.Message.ID != "" && was == Running:
+			acts = append(acts, Act{Do: DoCancel, Node: node.ID, Reply: n.Message.ID})
+		case n.Message.ID == "" && n.MayHaveBegun:
+			n.State = Working
+			acts = append(acts, Act{Do: DoStop, Node: node.ID, Session: n.Session})
+		}
+	}
+	return r, acts
+}
+
+// Pause returns a running run paused, as at a restart, and a cancel for each
+// reply it has queued. A node whose reply has no ID yet may have begun a turn.
+func Pause(r Run) (Run, []Act) {
+	if r.State != Running {
+		return r, nil
+	}
+	r = r.clone()
+	r.State = Paused
+	var acts []Act
+	for _, node := range r.Graph.Nodes {
+		switch n := r.Nodes[node.ID]; {
+		case n.State != Sending:
+		case n.Message.ID == "":
+			n.MayHaveBegun = true
+		default:
+			acts = append(acts, Act{Do: DoCancel, Node: node.ID, Reply: n.Message.ID})
+		}
+	}
+	return r, acts
+}
+
+// see takes in what is seen of a node's session at now.
+func (r *Run) see(id string, s Seen, now time.Time) []Act {
+	n := r.Nodes[id]
+	if n == nil || n.State == Fresh {
+		return nil
+	}
+	if s.Listed && s.Session != "" {
+		n.Session, n.Name, n.Dir, n.Branch = s.Session, s.Name, s.Dir, s.Branch
+	}
+	var acts []Act
+	if n.State == Starting && n.Session != "" {
+		acts = r.begun(id, now)
+	}
+	if r.State != Running {
+		return acts
+	}
+	if n.State == Sending && n.Message.ID != "" {
+		if _, ok := ownEnd(s.Ends, n.Message.ID); ok || s.Reply == hub.Delivered {
+			r.begun(id, now)
+		} else if s.Reply == hub.Dropped {
+			n.State, n.Stuck = Resting, ""
+			r.fail(id, n.Message.Text, n.Message.Asked, cmp.Or(s.Reason, "The reply was dropped."))
+		}
+	}
+	switch n.State {
+	case Sending:
+		n.Stuck = ""
+		if s.Closed || s.Failed {
+			n.Stuck = condition(s)
+		}
+	case Working:
+		acts = append(acts, r.watch(id, s)...)
+	}
+	return acts
+}
+
+// begun has a node's message reach its session at now, and in a stopped run
+// stops the session.
+func (r *Run) begun(id string, now time.Time) []Act {
+	n := r.Nodes[id]
+	n.State, n.Message.ReachedAt = Working, now
+	n.Entered++
+	if r.State == Stopped {
+		return []Act{{Do: DoStop, Node: id, Session: n.Session}}
+	}
+	return nil
+}
+
+// watch looks for the end of the turn a working node's message began, and
+// for what keeps the node from going on.
+func (r *Run) watch(id string, s Seen) []Act {
+	n := r.Nodes[id]
+	var acts []Act
+	if e, ok := ownEnd(s.Ends, n.Message.ID); ok && n.Turn == nil {
+		t := Turn{Response: e.Answer, Prompt: e.Prompt, Session: n.Name, Dir: n.Dir, Branch: n.Branch, Asked: n.Message.Asked}
+		switch why := stuck(e); {
+		case why != "":
+			n.Turn, n.Stuck = &t, why
+		case cut(e.Answer):
+			n.Turn, n.Reading = &t, true
+			acts = []Act{{Do: DoRead, Node: id, Session: n.Session}}
+		default:
+			r.carry(id, t)
+			return nil
+		}
+	}
+	if n.Turn == nil {
+		n.Stuck = condition(s)
+	}
+	n.Latest = n.Stuck != "" || slices.ContainsFunc(s.Ends, func(e hub.Ended) bool {
+		return !slices.Contains(e.Replies, n.Message.ID) && e.At.After(n.Message.ReachedAt)
+	})
+	return acts
+}
+
+// ownEnd returns the latest of ends whose turn took the message with that ID.
+func ownEnd(ends []hub.Ended, id string) (hub.Ended, bool) {
+	for i := len(ends) - 1; i >= 0 && id != ""; i-- {
+		if slices.Contains(ends[i].Replies, id) {
+			return ends[i], true
+		}
+	}
+	return hub.Ended{}, false
+}
+
+// stuck returns why a turn of the run's own cannot be handed on, empty when it
+// can.
+func stuck(e hub.Ended) string {
+	switch {
+	case e.Outcome != hub.EndAnswered:
+		return cmp.Or(e.Outcome, hub.EndFailed)
+	case e.Joined:
+		return StuckJoined
+	case strings.TrimSpace(e.Answer) == "":
+		return StuckNoAnswer
+	}
+	return ""
+}
+
+// condition returns why a session keeps its node from going on, empty when
+// nothing does.
+func condition(s Seen) string {
+	switch {
+	case s.Closed:
+		return StuckClosed
+	case s.Failed:
+		return StuckSessionFailed
+	case s.Waiting:
+		return StuckWaiting
+	}
+	return ""
+}
+
+// cut reports whether an answer is the tail of a longer one, as hub.Tail cuts it.
+func cut(answer string) bool {
+	return strings.HasPrefix(answer, "…") && utf8.RuneCountInString(answer) == hub.ReplyLimit+1
+}
+
+// carry takes t as the response of a node's turn and hands it on, as the phrase
+// it ends with says, or holds it for the user to say which phrase it was.
+func (r *Run) carry(id string, t Turn) {
+	n := r.Nodes[id]
+	n.State, n.Turn, n.Reading, n.Stuck, n.Latest = Resting, nil, false, "", false
+	asked := r.phrases(t.Asked)
+	p, ok := Ending(t.Response, asked)
+	if len(asked) > 0 && !ok {
+		r.hold(Held{Kind: HeldPhrase, Node: id, Turn: &t})
+		return
+	}
+	r.hand(id, t, p.ID)
+}
+
+// hand sends t on along each edge out of a node that goes with phrase, or
+// holds it where the edge's limit, the run's ceiling or a cut response says.
+func (r *Run) hand(id string, t Turn, phrase string) {
+	vars := map[string]string{
+		"response": t.Response, "prompt": t.Prompt, "session": t.Session,
+		"directory": cmp.Or(t.Dir, r.Dir), "branch": t.Branch, "input": r.Input,
+	}
+	for _, e := range r.Graph.Edges {
+		if e.From != id || (e.When != "" && e.When != phrase) {
+			continue
+		}
+		h, _ := r.handoff(e.Handoff)
+		a := Arrival{Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
+		own := r.Sent[e.ID] < e.Limit
+		held := Held{Node: id, Edge: e.ID, Text: a.Text, Asked: a.Asked, Own: own}
+		switch {
+		case !own && e.Then == kb.ThenStop:
+		case t.Cut != "":
+			held.Kind, held.Why = HeldCut, t.Cut
+			r.hold(held)
+		case !own:
+			held.Kind = HeldLimit
+			r.hold(held)
+		case r.Delivered >= r.Ceiling:
+			held.Kind = HeldCeiling
+			r.hold(held)
+		default:
+			r.Sent[e.ID]++
+			r.send(e.To, a)
+		}
+	}
+}
+
+// send has a handoff arrive for a node.
+func (r *Run) send(to string, a Arrival) {
+	r.Delivered++
+	n := r.Nodes[to]
+	n.Waiting = append(n.Waiting, a)
+}
+
+func (r *Run) hold(h Held) {
+	r.Holds++
+	h.ID = "h" + strconv.Itoa(r.Holds)
+	r.Held = append(r.Held, h)
+}
+
+func (r *Run) fail(node, text string, asked []string, why string) {
+	r.hold(Held{Kind: HeldFailed, Node: node, Text: text, Asked: asked, Why: why})
+}
+
+// held returns what a running run holds by that ID.
+func (r Run) held(id string) (Held, error) {
+	if r.State != Running {
+		return Held{}, errors.New("the run is not running")
+	}
+	i := slices.IndexFunc(r.Held, func(h Held) bool { return h.ID == id })
+	if i < 0 {
+		return Held{}, errors.New("the run holds nothing by that id")
+	}
+	return r.Held[i], nil
+}
+
+// unheld returns r without what it holds by that ID.
+func (r Run) unheld(id string) Run {
+	r = r.clone()
+	r.Held = slices.DeleteFunc(r.Held, func(h Held) bool { return h.ID == id })
+	return r
+}
+
+// advance delivers each message that can go now, and finishes a run that has
+// nothing left to do.
+func (r *Run) advance(now time.Time) []Act {
+	if r.State != Running {
+		return nil
+	}
+	var acts []Act
+	for _, node := range r.Graph.Nodes {
+		n := r.Nodes[node.ID]
+		if (n.State != Fresh && n.State != Resting) || len(n.Waiting) == 0 || r.failed(node.ID) {
+			continue
+		}
+		a := n.Waiting[0]
+		switch {
+		case !node.Gather:
+			n.Waiting = n.Waiting[1:]
+		case r.settled(node.ID):
+			a, n.Waiting = r.gathered(n.Waiting), nil
+		default:
+			continue
+		}
+		acts = append(acts, r.deliver(node.ID, a.Text, a.Asked, now)...)
+	}
+	if r.finished() {
+		r.State, r.EndedAt = Finished, now
+	}
+	return acts
+}
+
+// deliver sends a message to a node that is fresh or resting: it starts the
+// node's session with it, or queues it as a reply. A message the session
+// cannot take is held as failed.
+func (r *Run) deliver(id, text string, asked []string, now time.Time) []Act {
+	n := r.Nodes[id]
+	text = strings.TrimSpace(text)
+	switch {
+	case r.profile(id).Engine == kb.EngineClaude && strings.HasPrefix(text, "/"):
+		r.fail(id, text, asked, `Claude Code takes a message that begins with "/" as a command.`)
+		return nil
+	case n.State == Fresh && len(text) > startLimit:
+		r.fail(id, text, asked, "A session's first message is at most 200,000 bytes.")
+		return nil
+	}
+	n.Message = Message{Text: text, Asked: asked, SentAt: now}
+	if n.State == Resting {
+		n.State = Sending
+		return []Act{{Do: DoQueue, Node: id, Session: n.Session, Text: text}}
+	}
+	n.State, n.Message.ID = Starting, r.ID+"/"+id+"/"+strconv.Itoa(n.Entered+1)
+	return []Act{{Do: DoStart, Node: id, Profile: r.profile(id), Name: r.name(id), Text: text, Message: n.Message.ID}}
+}
+
+// failed reports whether a message for a node is held as failed.
+func (r *Run) failed(node string) bool {
+	return slices.ContainsFunc(r.Held, func(h Held) bool { return h.Kind == HeldFailed && h.Node == node })
+}
+
+// settled reports whether nothing that can reach a gathering node is still
+// under way: no other node from which the graph leads to it is busy, has
+// messages waiting, or has something held.
+func (r *Run) settled(g string) bool {
+	for id := range r.upstream(g) {
+		n := r.Nodes[id]
+		if id != g && (n.busy() || len(n.Waiting) > 0 || slices.ContainsFunc(r.Held, func(h Held) bool { return h.Node == id })) {
+			return false
+		}
+	}
+	return true
+}
+
+// upstream returns the nodes from which the graph leads to a node.
+func (r *Run) upstream(id string) map[string]bool {
+	up := map[string]bool{}
+	for todo := []string{id}; len(todo) > 0; {
+		to := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, e := range r.Graph.Edges {
+			if e.To == to && !up[e.From] {
+				up[e.From] = true
+				todo = append(todo, e.From)
+			}
+		}
+	}
+	return up
+}
+
+// gathered returns what was kept for a gathering node as one message: each in
+// the order of the edges it came along, the run's first message first, a blank
+// line between.
+func (r *Run) gathered(kept []Arrival) Arrival {
+	order := func(a Arrival) int {
+		return slices.IndexFunc(r.Graph.Edges, func(e kb.Edge) bool { return e.ID == a.Edge })
+	}
+	kept = slices.Clone(kept)
+	slices.SortStableFunc(kept, func(a, b Arrival) int { return cmp.Compare(order(a), order(b)) })
+	var out Arrival
+	texts := make([]string, len(kept))
+	for i, a := range kept {
+		texts[i] = strings.TrimSpace(a.Text)
+		for _, p := range a.Asked {
+			if !slices.Contains(out.Asked, p) {
+				out.Asked = append(out.Asked, p)
+			}
+		}
+	}
+	out.Text = strings.Join(texts, "\n\n")
+	return out
+}
+
+// finished reports whether a run has nothing left to do: no node is busy or
+// has messages waiting, and nothing is held.
+func (r *Run) finished() bool {
+	if len(r.Held) > 0 {
+		return false
+	}
+	for _, n := range r.Nodes {
+		if n.busy() || len(n.Waiting) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// busy reports whether a node is in a turn or on its way into one.
+func (n *NodeRun) busy() bool {
+	return n.State == Starting || n.State == Sending || n.State == Working
+}

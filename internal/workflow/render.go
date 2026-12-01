@@ -1,4 +1,5 @@
-// Package workflow fills in a handoff's text and reads how a response ends.
+// Package workflow fills in a handoff's text, reads how a response ends, and
+// decides what a run of a workflow does next.
 package workflow
 
 import (

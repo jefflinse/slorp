@@ -1,0 +1,282 @@
+package workflow
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jefflinse/slorp/internal/kb"
+)
+
+// States of a run.
+const (
+	Running  = "running"
+	Paused   = "paused"
+	Finished = "finished"
+	Stopped  = "stopped"
+)
+
+// States of a node in a run.
+const (
+	Fresh    = "fresh"
+	Starting = "starting"
+	Sending  = "sending"
+	Working  = "working"
+	Resting  = "resting"
+)
+
+// Kinds of Held.
+const (
+	HeldLimit   = "limit"
+	HeldCeiling = "ceiling"
+	HeldPhrase  = "phrase"
+	HeldCut     = "cut"
+	HeldFailed  = "failed"
+)
+
+// Why a node is stuck, beside how its turn ended: hub's EndInterrupted,
+// EndRefused and EndFailed.
+const (
+	StuckJoined        = "joined"
+	StuckNoAnswer      = "no answer"
+	StuckWaiting       = "waiting on the user"
+	StuckSessionFailed = "session failed"
+	StuckClosed        = "session closed"
+)
+
+// Run is one execution of a workflow.
+type Run struct {
+	ID string `json:"id"`
+	// Graph is the workflow as it stood when the run began, and Handoffs,
+	// Phrases and Profiles what it uses of each, as they stood then.
+	Graph    kb.Workflow  `json:"graph"`
+	Handoffs []kb.Handoff `json:"handoffs"`
+	Phrases  []kb.Phrase  `json:"phrases"`
+	Profiles []kb.Profile `json:"profiles"`
+	Dir      string       `json:"dir"`
+	Effort   string       `json:"effort"`
+	Input    string       `json:"input"`
+	// State is Running, Paused, Finished or Stopped.
+	State string              `json:"state"`
+	Nodes map[string]*NodeRun `json:"nodes"`
+	// Sent counts, by edge, the times it has gone on its own.
+	Sent map[string]int `json:"sent"`
+	Held []Held         `json:"held"`
+	// Delivered counts the handoffs the run has sent along its edges, and
+	// Ceiling is how many it may send before it asks.
+	Delivered int       `json:"delivered"`
+	Ceiling   int       `json:"ceiling"`
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt,omitzero"`
+	// Holds counts what the run has held, and names each Held.
+	Holds int `json:"holds"`
+}
+
+// NodeRun is where one node of a run stands.
+type NodeRun struct {
+	// State is Fresh, Starting, Sending, Working or Resting.
+	State string `json:"state"`
+	// Session is the id of the node's session once it is known, and Job what
+	// the session runs as while its agent has not listed it.
+	Session string `json:"session,omitempty"`
+	Job     string `json:"job,omitempty"`
+	// Name, Dir and Branch are its session's, as last seen.
+	Name   string `json:"name,omitempty"`
+	Dir    string `json:"dir,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	// Entered counts the messages that have reached its session.
+	Entered int `json:"entered"`
+	// Waiting are the messages that have come for it and not yet gone to it,
+	// the first to come first.
+	Waiting []Arrival `json:"waiting,omitempty"`
+	// Message is the last that went to it.
+	Message Message `json:"message,omitzero"`
+	// Turn is the end of the turn Message began once it is seen, until the
+	// node goes on; Reading is whether the whole of its response is awaited.
+	Turn    *Turn `json:"turn,omitempty"`
+	Reading bool  `json:"reading,omitempty"`
+	// Stuck is why it cannot go on without the user, empty when it can, and
+	// Latest whether Use Latest Response is offered on it.
+	Stuck  string `json:"stuck,omitempty"`
+	Latest bool   `json:"latest,omitempty"`
+	// MayHaveBegun is whether a reply the run could not take back when it was
+	// paused may have begun a turn.
+	MayHaveBegun bool `json:"mayHaveBegun,omitempty"`
+}
+
+// Arrival is a message that has come for a node, along an edge or, as the
+// run's first message, along none.
+type Arrival struct {
+	Edge string `json:"edge,omitempty"`
+	Text string `json:"text"`
+	// Asked are the phrases, by ID, that the handoff that made it asks for.
+	Asked []string `json:"asked,omitempty"`
+}
+
+// Message is what went to a node's session: the first message it was started
+// with, or a reply.
+type Message struct {
+	// ID is the reply's own, or the one the run gave a first message.
+	ID    string   `json:"id"`
+	Text  string   `json:"text"`
+	Asked []string `json:"asked,omitempty"`
+	// SentAt is when it went, and ReachedAt when it was seen to have reached
+	// the session, zero until it has.
+	SentAt    time.Time `json:"sentAt"`
+	ReachedAt time.Time `json:"reachedAt,omitzero"`
+}
+
+// Turn is what one of a node's turns came to, from which the handoffs out of
+// the node are filled in.
+type Turn struct {
+	Response string   `json:"response"`
+	Prompt   string   `json:"prompt"`
+	Session  string   `json:"session"`
+	Dir      string   `json:"dir"`
+	Branch   string   `json:"branch"`
+	Asked    []string `json:"asked,omitempty"`
+	// Cut is why the whole response could not be read, empty when it was.
+	Cut string `json:"cut,omitempty"`
+}
+
+// Held is something a run will not do until the user says.
+type Held struct {
+	ID string `json:"id"`
+	// Kind is why: HeldLimit, HeldCeiling, HeldPhrase, HeldCut or HeldFailed.
+	Kind string `json:"kind"`
+	// Node is the node whose turn it comes from, or for HeldFailed the node
+	// the message was going to.
+	Node string `json:"node"`
+	Edge string `json:"edge,omitempty"`
+	// Text is the message that would go, as rendered, and Asked the phrases
+	// it asks for.
+	Text  string   `json:"text,omitempty"`
+	Asked []string `json:"asked,omitempty"`
+	Why   string   `json:"why,omitempty"`
+	// Own is whether its edge was within its limit, so that sending it counts
+	// as the edge going on its own.
+	Own bool `json:"own,omitempty"`
+	// Turn is the turn a HeldPhrase asks which phrase it ended with.
+	Turn *Turn `json:"turn,omitempty"`
+}
+
+// Begin returns a run, by that ID, of w in dir under effort with input,
+// begun at now. It keeps its own copy of the graph and of exactly the
+// handoffs, phrases and profiles the graph uses, and has the run's first
+// message wait for the entry node: the opening handoff filled in, or input as
+// written.
+func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, now time.Time) Run {
+	w.Nodes, w.Edges = slices.Clone(w.Nodes), slices.Clone(w.Edges)
+	r := Run{
+		ID: id, Graph: w, Dir: dir, Effort: effort, Input: input, State: Running,
+		Handoffs: []kb.Handoff{}, Phrases: []kb.Phrase{}, Profiles: []kb.Profile{},
+		Nodes: map[string]*NodeRun{}, Sent: map[string]int{}, Held: []Held{},
+		Ceiling: cmp.Or(w.Ceiling, kb.DefaultCeiling), StartedAt: now,
+	}
+	for _, h := range k.Handoffs {
+		if h.ID != "" && (h.ID == w.Opening || slices.ContainsFunc(w.Edges, func(e kb.Edge) bool { return e.Handoff == h.ID })) {
+			r.Handoffs = append(r.Handoffs, h)
+		}
+	}
+	for _, p := range k.Phrases {
+		named := func(h kb.Handoff) bool { return slices.Contains(kb.PhraseNames(h.Text), p.Name) }
+		if slices.ContainsFunc(w.Edges, func(e kb.Edge) bool { return e.When == p.ID }) || slices.ContainsFunc(r.Handoffs, named) {
+			r.Phrases = append(r.Phrases, p)
+		}
+	}
+	for _, p := range k.Profiles {
+		if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.Profile == p.ID }) {
+			r.Profiles = append(r.Profiles, p)
+		}
+	}
+	for _, n := range w.Nodes {
+		r.Nodes[n.ID] = &NodeRun{State: Fresh}
+	}
+	first := Arrival{Text: input}
+	if h, ok := r.handoff(w.Opening); ok {
+		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
+	}
+	if n := r.Nodes[w.Entry]; n != nil {
+		n.Waiting = []Arrival{first}
+	}
+	return r
+}
+
+// clone returns r with nodes, counts and holds of its own.
+func (r Run) clone() Run {
+	nodes := make(map[string]*NodeRun, len(r.Nodes))
+	for id, n := range r.Nodes {
+		c := *n
+		c.Waiting = slices.Clone(n.Waiting)
+		if n.Turn != nil {
+			t := *n.Turn
+			c.Turn = &t
+		}
+		nodes[id] = &c
+	}
+	r.Nodes, r.Sent, r.Held = nodes, maps.Clone(r.Sent), slices.Clone(r.Held)
+	if r.Sent == nil {
+		r.Sent = map[string]int{}
+	}
+	return r
+}
+
+func (r *Run) node(id string) kb.Node {
+	if i := slices.IndexFunc(r.Graph.Nodes, func(n kb.Node) bool { return n.ID == id }); i >= 0 {
+		return r.Graph.Nodes[i]
+	}
+	return kb.Node{ID: id}
+}
+
+func (r *Run) edge(id string) kb.Edge {
+	if i := slices.IndexFunc(r.Graph.Edges, func(e kb.Edge) bool { return e.ID == id }); i >= 0 {
+		return r.Graph.Edges[i]
+	}
+	return kb.Edge{ID: id}
+}
+
+func (r *Run) handoff(id string) (kb.Handoff, bool) {
+	i := slices.IndexFunc(r.Handoffs, func(h kb.Handoff) bool { return h.ID == id })
+	if i < 0 {
+		return kb.Handoff{}, false
+	}
+	return r.Handoffs[i], true
+}
+
+func (r *Run) profile(node string) kb.Profile {
+	id := r.node(node).Profile
+	if i := slices.IndexFunc(r.Profiles, func(p kb.Profile) bool { return p.ID == id }); i >= 0 {
+		return r.Profiles[i]
+	}
+	return kb.Profile{}
+}
+
+// name is what a node's session is called: the workflow's name and the node's
+// label, cut to nameLimit runes.
+func (r *Run) name(node string) string {
+	n := r.node(node)
+	name := []rune(r.Graph.Name + " · " + cmp.Or(n.Label, n.ID))
+	return strings.TrimSpace(string(name[:min(len(name), nameLimit)]))
+}
+
+// asked returns the IDs of the run's phrases that text asks for.
+func (r *Run) asked(text string) []string {
+	var ids []string
+	for _, p := range Asked(text, r.Phrases) {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// phrases returns the run's phrases with those IDs.
+func (r *Run) phrases(ids []string) []kb.Phrase {
+	var out []kb.Phrase
+	for _, p := range r.Phrases {
+		if slices.Contains(ids, p.ID) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
