@@ -39,8 +39,7 @@ type StartRequest struct {
 	// PermissionMode is a Claude Code session's, on the local model or not,
 	// and CodexSandbox and CodexApprovals a Codex session's, each as a
 	// profile names it and empty for the agent's own configuration. Empty,
-	// they are left out of a journaled start's fingerprint, as before they
-	// existed.
+	// they are left out of a journaled start's fingerprint.
 	PermissionMode string `json:"permissionMode,omitempty"`
 	CodexSandbox   string `json:"codexSandbox,omitempty"`
 	CodexApprovals string `json:"codexApprovals,omitempty"`
