@@ -902,6 +902,50 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		edited(w, k.RemovePhrase(r.PathValue("id")))
 	})
 
+	// problems is what the check says of a workflow as it is now kept.
+	problems := func(id string) []kb.Problem {
+		know := k.Knowledge()
+		for _, w := range know.Workflows {
+			if w.ID == id {
+				return kb.Check(w, know)
+			}
+		}
+		return []kb.Problem{}
+	}
+
+	mux.HandleFunc("POST /api/workflows", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Workflow
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id, err := k.AddWorkflow(in)
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "problems": problems(id)})
+	})
+
+	// A change to a workflow says all of it.
+	mux.HandleFunc("POST /api/workflows/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Workflow
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id := r.PathValue("id")
+		if err := k.ReplaceWorkflow(id, in); err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]any{"problems": problems(id)})
+	})
+
+	mux.HandleFunc("DELETE /api/workflows/{id}", func(w http.ResponseWriter, r *http.Request) {
+		edited(w, k.RemoveWorkflow(r.PathValue("id")))
+	})
+
 	mux.HandleFunc("POST /api/sessions/{id}/effort", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Effort string `json:"effort"`

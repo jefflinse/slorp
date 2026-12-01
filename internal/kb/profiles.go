@@ -101,15 +101,20 @@ func (s *Store) EditProfile(id string, edit func(*Profile) error) error {
 	})
 }
 
-// RemoveProfile deletes a profile.
+// RemoveProfile deletes a profile that no workflow's node uses.
 func (s *Store) RemoveProfile(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.update(func(f *file) error {
-		kept, found := without(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id })
-		if !found {
+		if !slices.ContainsFunc(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id }) {
 			return errors.New("no such profile")
 		}
+		if err := f.usedBy("profile", func(w Workflow) bool {
+			return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.Profile == id })
+		}); err != nil {
+			return err
+		}
+		kept, _ := without(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id })
 		f.Knowledge.Profiles = kept
 		return nil
 	})

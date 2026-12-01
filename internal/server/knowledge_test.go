@@ -310,3 +310,93 @@ func TestPhrasesAreAnEmptyListInTheSnapshotUntilOneIsMade(t *testing.T) {
 		t.Errorf("the snapshot has no empty phrases list: %s", body)
 	}
 }
+
+func TestWorkflowsAreAnEmptyListInTheSnapshotUntilOneIsMade(t *testing.T) {
+	f := newFixture(t)
+	_, body := f.do(http.MethodGet, "/api/sessions", "", nil)
+	if !strings.Contains(body, `"workflows":[]`) {
+		t.Errorf("the snapshot has no empty workflows list: %s", body)
+	}
+}
+
+func TestWorkflowsAreMadeReplacedAndRemovedOverTheRoutes(t *testing.T) {
+	f := newFixture(t)
+	add := func(path, body string) string {
+		t.Helper()
+		code, out := f.do(http.MethodPost, path, body, nil)
+		if code != http.StatusOK {
+			t.Fatalf("POST %s = %d %s", path, code, out)
+		}
+		return out
+	}
+	id := func(path, body string) string {
+		var made struct{ ID string }
+		if err := json.Unmarshal([]byte(add(path, body)), &made); err != nil || made.ID == "" {
+			t.Fatalf("POST %s answered no id", path)
+		}
+		return made.ID
+	}
+	prof := id("/api/profiles", `{"name":"Coder","engine":"claude"}`)
+	hand := id("/api/handoffs", `{"name":"Pass on","text":"{{response}}"}`)
+
+	out := add("/api/workflows", `{"name":"Empty"}`)
+	var made struct {
+		ID       string
+		Problems []kb.Problem
+	}
+	if err := json.Unmarshal([]byte(out), &made); err != nil || made.ID == "" || len(made.Problems) != 1 || made.Problems[0].Level != kb.ProblemError {
+		t.Fatalf("adding an incomplete workflow answered %s", out)
+	}
+	if got := f.state().Knowledge.Workflows; len(got) != 1 || got[0].ID != made.ID || got[0].Name != "Empty" {
+		t.Fatalf("knowledge.workflows = %+v", got)
+	}
+
+	clean := `{"name":"Pair","entry":"a","nodes":[{"id":"a","profile":"` + prof + `"},{"id":"b","profile":"` + prof + `"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"` + hand + `","limit":1}]}`
+	out = add("/api/workflows/"+made.ID, clean)
+	if strings.TrimSpace(out) != `{"problems":[]}` {
+		t.Errorf("replacing with a clean workflow answered %s", out)
+	}
+	got := f.state().Knowledge.Workflows
+	if len(got) != 1 || got[0].ID != made.ID || got[0].Name != "Pair" || len(got[0].Nodes) != 2 || got[0].Edges[0].Then != kb.ThenAsk {
+		t.Errorf("after replacing: %+v", got)
+	}
+
+	out = add("/api/workflows/"+made.ID, strings.Replace(clean, `"entry":"a"`, `"entry":""`, 1))
+	var changed struct{ Problems []kb.Problem }
+	if err := json.Unmarshal([]byte(out), &changed); err != nil || len(changed.Problems) != 1 || changed.Problems[0].Text != "The workflow has no entry node." {
+		t.Errorf("replacing with no entry answered %s", out)
+	}
+
+	code, body := f.do(http.MethodPost, "/api/workflows", `{"name":"pair"}`, nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != "a workflow already has that name" {
+		t.Errorf("a name taken = %d %q", code, body)
+	}
+	code, body = f.do(http.MethodPost, "/api/workflows/"+made.ID, `{"name":"x","edges":[{"id":"e","from":"a","to":"b"}]}`, nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != "a workflow's edge starts at a node the workflow does not have" {
+		t.Errorf("an edge between nodes it lacks = %d %q", code, body)
+	}
+	if code := f.post("/api/workflows", `{`); code != http.StatusBadRequest {
+		t.Errorf("a bad body = %d, want 400", code)
+	}
+	if code := f.post("/api/workflows/nope", `{"name":"x"}`); code != http.StatusBadRequest {
+		t.Errorf("replacing a workflow that is not there = %d, want 400", code)
+	}
+
+	code, body = f.do(http.MethodDelete, "/api/handoffs/"+hand, "", nil)
+	if code != http.StatusBadRequest || strings.TrimSpace(body) != `the workflow "pair" uses that handoff` && strings.TrimSpace(body) != `the workflow "Pair" uses that handoff` {
+		t.Errorf("deleting a handoff in use = %d %q", code, body)
+	}
+
+	if code, body := f.do(http.MethodDelete, "/api/workflows/"+made.ID, "", nil); code != http.StatusNoContent {
+		t.Errorf("removing a workflow = %d %s", code, body)
+	}
+	if code, _ := f.do(http.MethodDelete, "/api/workflows/"+made.ID, "", nil); code != http.StatusBadRequest {
+		t.Errorf("removing a workflow that is gone = %d, want 400", code)
+	}
+	if got := f.state().Knowledge.Workflows; len(got) != 0 {
+		t.Errorf("after removing it: %+v", got)
+	}
+	if code, body := f.do(http.MethodDelete, "/api/handoffs/"+hand, "", nil); code != http.StatusNoContent {
+		t.Errorf("deleting the handoff once unused = %d %s", code, body)
+	}
+}

@@ -68,6 +68,8 @@ type Knowledge struct {
 	Handoffs []Handoff `json:"handoffs"`
 	// Phrases are lines a handoff asks a session to end its response with.
 	Phrases []Phrase `json:"phrases"`
+	// Workflows are graphs of sessions a run starts and hands between.
+	Workflows []Workflow `json:"workflows"`
 }
 
 // Sections of the knowledge base, as Add and Remove name them.
@@ -102,6 +104,10 @@ func (s *Store) Knowledge() Knowledge {
 			profiles[i].Temperature = &t
 		}
 	}
+	workflows := make([]Workflow, len(k.Workflows))
+	for i, w := range k.Workflows {
+		workflows[i] = w.clone()
+	}
 	return Knowledge{
 		Questions:  append([]Question{}, k.Questions...),
 		Context:    append([]Fact{}, k.Context...),
@@ -111,6 +117,7 @@ func (s *Store) Knowledge() Knowledge {
 		Profiles:   profiles,
 		Handoffs:   append([]Handoff{}, k.Handoffs...),
 		Phrases:    append([]Phrase{}, k.Phrases...),
+		Workflows:  workflows,
 	}
 }
 

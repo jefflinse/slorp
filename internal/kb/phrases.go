@@ -48,8 +48,8 @@ func (s *Store) AddPhrase(p Phrase) (string, error) {
 
 // EditPhrase changes the phrase with that ID as edit says, and keeps what
 // comes of it as AddPhrase would. A phrase's text may always be changed; its
-// name may not while a handoff's text names it. Nothing is kept when edit
-// fails.
+// name may not while a handoff's text names it or a workflow's edge waits
+// on it. Nothing is kept when edit fails.
 func (s *Store) EditPhrase(id string, edit func(*Phrase) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -69,7 +69,7 @@ func (s *Store) EditPhrase(id string, edit func(*Phrase) error) error {
 			return err
 		}
 		if p.Name != was.Name {
-			if err := f.phraseUnused(was.Name); err != nil {
+			if err := f.phraseUnused(was); err != nil {
 				return err
 			}
 		}
@@ -78,7 +78,8 @@ func (s *Store) EditPhrase(id string, edit func(*Phrase) error) error {
 	})
 }
 
-// RemovePhrase deletes a phrase that no handoff's text names.
+// RemovePhrase deletes a phrase that no handoff's text names and no
+// workflow's edge waits on.
 func (s *Store) RemovePhrase(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -87,7 +88,7 @@ func (s *Store) RemovePhrase(id string) error {
 		if i < 0 {
 			return errors.New("no such phrase")
 		}
-		if err := f.phraseUnused(f.Knowledge.Phrases[i].Name); err != nil {
+		if err := f.phraseUnused(f.Knowledge.Phrases[i]); err != nil {
 			return err
 		}
 		f.Knowledge.Phrases = slices.Delete(f.Knowledge.Phrases, i, i+1)
@@ -126,14 +127,17 @@ func ExpandVariables(text string, resolve func(name string) (string, bool)) stri
 	})
 }
 
-// phraseUnused returns an error naming a handoff whose text names the phrase.
-func (f *file) phraseUnused(name string) error {
+// phraseUnused returns an error naming a handoff whose text names the phrase,
+// or a workflow whose edge waits on it.
+func (f *file) phraseUnused(p Phrase) error {
 	for _, h := range f.Knowledge.Handoffs {
-		if slices.Contains(PhraseNames(h.Text), name) {
+		if slices.Contains(PhraseNames(h.Text), p.Name) {
 			return errors.New("the handoff " + strconv.Quote(h.Name) + " uses that phrase")
 		}
 	}
-	return nil
+	return f.usedBy("phrase", func(w Workflow) bool {
+		return slices.ContainsFunc(w.Edges, func(e Edge) bool { return e.When == p.ID })
+	})
 }
 
 // checkedPhrase returns p as it is kept, or why it cannot be.

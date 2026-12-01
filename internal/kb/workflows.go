@@ -1,0 +1,190 @@
+package kb
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Limits on what a workflow may hold, and what it is given when it says none.
+const (
+	WorkflowNodes  = 24
+	WorkflowEdges  = 64
+	EdgeLimit      = 20
+	CeilingLimit   = 500
+	DefaultCeiling = 50
+)
+
+// What becomes of an edge after its limit.
+const (
+	ThenAsk  = "ask"
+	ThenStop = "stop"
+)
+
+// Workflow is a graph of sessions to start and the handoffs between them.
+type Workflow struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	About string `json:"about"`
+	Nodes []Node `json:"nodes"`
+	Edges []Edge `json:"edges"`
+	// Entry is the node a run's input goes to, and Opening the handoff it is
+	// wrapped in, empty for the input as written.
+	Entry   string `json:"entry"`
+	Opening string `json:"opening"`
+	// Ceiling is how many handoffs a run may send before it asks, zero for
+	// DefaultCeiling.
+	Ceiling int `json:"ceiling"`
+}
+
+// Node is a session a run starts, from a profile.
+type Node struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Profile string `json:"profile"`
+	// Gather has the node wait for all that is on its way to it and take it
+	// as one message.
+	Gather bool `json:"gather"`
+	// X and Y are where its card sits on the canvas.
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+// Edge is a handoff from one node to another, and when it goes.
+type Edge struct {
+	ID      string `json:"id"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Handoff string `json:"handoff"`
+	// When is the phrase the response must end with, empty for always.
+	When string `json:"when"`
+	// Limit is how many times it goes on its own, and Then what becomes of
+	// it after: ThenAsk or ThenStop.
+	Limit int    `json:"limit"`
+	Then  string `json:"then"`
+}
+
+// AddWorkflow keeps a new workflow and returns its ID. Only its shape is
+// checked, so a workflow that cannot yet run is kept; see Check.
+func (s *Store) AddWorkflow(w Workflow) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w.ID = ""
+	err := s.update(func(f *file) error {
+		var err error
+		if w, err = f.checkedWorkflow(w); err != nil {
+			return err
+		}
+		f.Seq++
+		w.ID = "w" + strconv.Itoa(f.Seq)
+		f.Knowledge.Workflows = append(f.Knowledge.Workflows, w)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return w.ID, nil
+}
+
+// ReplaceWorkflow keeps w in place of the workflow with that ID, as
+// AddWorkflow would keep it.
+func (s *Store) ReplaceWorkflow(id string, w Workflow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update(func(f *file) error {
+		i := slices.IndexFunc(f.Knowledge.Workflows, func(o Workflow) bool { return o.ID == id })
+		if i < 0 {
+			return errors.New("no such workflow")
+		}
+		w.ID = id
+		w, err := f.checkedWorkflow(w)
+		if err != nil {
+			return err
+		}
+		f.Knowledge.Workflows[i] = w
+		return nil
+	})
+}
+
+// RemoveWorkflow deletes a workflow.
+func (s *Store) RemoveWorkflow(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update(func(f *file) error {
+		kept, found := without(f.Knowledge.Workflows, func(w Workflow) bool { return w.ID == id })
+		if !found {
+			return errors.New("no such workflow")
+		}
+		f.Knowledge.Workflows = kept
+		return nil
+	})
+}
+
+// clone returns w with lists of its own, empty rather than nil.
+func (w Workflow) clone() Workflow {
+	w.Nodes = append([]Node{}, w.Nodes...)
+	w.Edges = append([]Edge{}, w.Edges...)
+	return w
+}
+
+// usedBy returns an error naming the first workflow for which uses is true.
+func (f *file) usedBy(what string, uses func(Workflow) bool) error {
+	if i := slices.IndexFunc(f.Knowledge.Workflows, uses); i >= 0 {
+		return errors.New("the workflow " + strconv.Quote(f.Knowledge.Workflows[i].Name) + " uses that " + what)
+	}
+	return nil
+}
+
+// checkedWorkflow returns w as it is kept, or why it cannot be.
+func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
+	w = w.clone()
+	w.Name, w.About = strings.TrimSpace(w.Name), strings.TrimSpace(w.About)
+	for i := range w.Nodes {
+		w.Nodes[i].Label = strings.TrimSpace(w.Nodes[i].Label)
+	}
+	for i := range w.Edges {
+		if w.Edges[i].Then == "" {
+			w.Edges[i].Then = ThenAsk
+		}
+	}
+	hasNode := func(id string) bool { return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.ID == id }) }
+	switch {
+	case w.Name == "":
+		return w, errors.New("a workflow needs a name")
+	case slices.ContainsFunc(f.Knowledge.Workflows, func(o Workflow) bool { return o.ID != w.ID && strings.EqualFold(o.Name, w.Name) }):
+		return w, errors.New("a workflow already has that name")
+	case len(w.Nodes) > WorkflowNodes:
+		return w, fmt.Errorf("a workflow has at most %d nodes", WorkflowNodes)
+	case len(w.Edges) > WorkflowEdges:
+		return w, fmt.Errorf("a workflow has at most %d edges", WorkflowEdges)
+	case w.Ceiling < 0 || w.Ceiling > CeilingLimit:
+		return w, fmt.Errorf("a workflow's ceiling is from 0 to %d", CeilingLimit)
+	}
+	for i, n := range w.Nodes {
+		switch {
+		case n.ID == "":
+			return w, errors.New("a workflow's node needs an id")
+		case slices.ContainsFunc(w.Nodes[:i], func(o Node) bool { return o.ID == n.ID }):
+			return w, errors.New("a workflow has two nodes with the same id")
+		}
+	}
+	for i, e := range w.Edges {
+		switch {
+		case e.ID == "":
+			return w, errors.New("a workflow's edge needs an id")
+		case slices.ContainsFunc(w.Edges[:i], func(o Edge) bool { return o.ID == e.ID }):
+			return w, errors.New("a workflow has two edges with the same id")
+		case !hasNode(e.From):
+			return w, errors.New("a workflow's edge starts at a node the workflow does not have")
+		case !hasNode(e.To):
+			return w, errors.New("a workflow's edge ends at a node the workflow does not have")
+		case e.Limit < 0 || e.Limit > EdgeLimit:
+			return w, fmt.Errorf("a workflow's edge goes on its own from 0 to %d times", EdgeLimit)
+		case e.Then != ThenAsk && e.Then != ThenStop:
+			return w, errors.New("a workflow's edge asks or stops after its limit")
+		}
+	}
+	return w, nil
+}
