@@ -58,6 +58,12 @@ func (c *checker) node(id string) (Node, bool) {
 	return c.w.Nodes[i], true
 }
 
+// end reports whether the node by that ID is an end.
+func (c *checker) end(id string) bool {
+	n, _ := c.node(id)
+	return n.End != ""
+}
+
 // name is how a node is called in a problem: its label, or its ID without one.
 func (c *checker) name(id string) string {
 	if n, ok := c.node(id); ok && n.Label != "" {
@@ -127,12 +133,14 @@ func (c *checker) handoffsInto(id string) []Handoff {
 
 func (c *checker) errors() {
 	w := c.w
-	_, entryOK := c.node(w.Entry)
+	entry, entryOK := c.node(w.Entry)
 	switch {
 	case w.Entry == "":
 		c.add(ProblemError, "", "", "The workflow has no entry node.")
 	case !entryOK:
 		c.add(ProblemError, "", "", "The entry is not a node of the workflow.")
+	case entry.End != "":
+		c.add(ProblemError, "", "", "The entry is an end.")
 	default:
 		reached := c.reach([]string{w.Entry}, true)
 		for _, n := range w.Nodes {
@@ -144,6 +152,7 @@ func (c *checker) errors() {
 
 	for _, n := range w.Nodes {
 		switch {
+		case n.End != "":
 		case n.Profile == "":
 			c.add(ProblemError, n.ID, "", "The node "+c.name(n.ID)+" has no profile.")
 		case !slices.ContainsFunc(c.k.Profiles, func(p Profile) bool { return p.ID == n.Profile }):
@@ -151,9 +160,10 @@ func (c *checker) errors() {
 		}
 	}
 	for _, e := range w.Edges {
-		if _, ok := c.handoff(e.Handoff); e.Handoff == "" {
+		switch _, ok := c.handoff(e.Handoff); {
+		case e.Handoff == "" && !c.end(e.To):
 			c.add(ProblemError, "", e.ID, c.edgeName(e)+" has no handoff.")
-		} else if !ok {
+		case e.Handoff != "" && !ok:
 			c.add(ProblemError, "", e.ID, "The handoff of the edge from "+c.name(e.From)+" to "+c.name(e.To)+" is gone.")
 		}
 	}
@@ -218,4 +228,45 @@ func (c *checker) warnings() {
 			c.add(ProblemWarning, "", e.ID, c.edgeName(e)+" goes whatever the answer, though a handoff into "+c.name(e.From)+" asks for a phrase.")
 		}
 	}
+	if _, ok := c.node(c.w.Entry); ok {
+		reached := c.reach([]string{c.w.Entry}, true)
+		if !slices.ContainsFunc(c.w.Nodes, func(n Node) bool { return n.End != "" && reached[n.ID] }) {
+			c.add(ProblemWarning, "", "", "No end can be reached from the entry, so a run cannot say how it ended.")
+		}
+	}
+	if !slices.ContainsFunc(c.w.Nodes, func(n Node) bool { return n.End != "" }) {
+		return
+	}
+	for _, n := range c.w.Nodes {
+		if n.End != "" || slices.ContainsFunc(c.w.Edges, func(e Edge) bool { return e.From == n.ID && e.When == "" }) {
+			continue
+		}
+		for _, name := range c.unheard(n.ID) {
+			c.add(ProblemWarning, n.ID, "", "The node "+c.name(n.ID)+" is asked for the phrase "+strconv.Quote(name)+", which no edge out of it waits on, so a response that ends with it will be held.")
+		}
+	}
+	for _, n := range c.w.Nodes {
+		if n.End == "" && !slices.ContainsFunc(c.w.Edges, func(e Edge) bool { return e.From == n.ID }) {
+			c.add(ProblemWarning, n.ID, "", "The node "+c.name(n.ID)+" has no edge out of it, so its response will be held.")
+		}
+	}
+}
+
+// unheard returns the names of the phrases the knowledge base has that a
+// handoff into a node asks for and no edge out of it waits on, each once, in
+// the order asked.
+func (c *checker) unheard(id string) []string {
+	var out []string
+	for _, h := range c.handoffsInto(id) {
+		for _, name := range PhraseNames(h.Text) {
+			waited := slices.ContainsFunc(c.w.Edges, func(e Edge) bool {
+				p, ok := c.phrase(e.When)
+				return e.From == id && ok && p.Name == name
+			})
+			if !waited && !slices.Contains(out, name) && slices.ContainsFunc(c.k.Phrases, func(p Phrase) bool { return p.Name == name }) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }

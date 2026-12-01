@@ -351,13 +351,13 @@ func TestWorkflowsAreMadeReplacedAndRemovedOverTheRoutes(t *testing.T) {
 		t.Fatalf("knowledge.workflows = %+v", got)
 	}
 
-	clean := `{"name":"Pair","entry":"a","nodes":[{"id":"a","profile":"` + prof + `"},{"id":"b","profile":"` + prof + `"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"` + hand + `","limit":1}]}`
+	clean := `{"name":"Pair","entry":"a","nodes":[{"id":"a","profile":"` + prof + `"},{"id":"b","profile":"` + prof + `"},{"id":"z","end":"success"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"` + hand + `","limit":1},{"id":"f","from":"b","to":"z"}]}`
 	out = add("/api/workflows/"+made.ID, clean)
 	if strings.TrimSpace(out) != `{"problems":[]}` {
 		t.Errorf("replacing with a clean workflow answered %s", out)
 	}
 	got := f.state().Knowledge.Workflows
-	if len(got) != 1 || got[0].ID != made.ID || got[0].Name != "Pair" || len(got[0].Nodes) != 2 || got[0].Edges[0].Then != kb.ThenAsk {
+	if len(got) != 1 || got[0].ID != made.ID || got[0].Name != "Pair" || len(got[0].Nodes) != 3 || got[0].Edges[0].Then != kb.ThenAsk {
 		t.Errorf("after replacing: %+v", got)
 	}
 
@@ -422,7 +422,7 @@ func TestTheSnapshotsProblemsFollowAHandoffsText(t *testing.T) {
 	prof := id("/api/profiles", `{"name":"Coder","engine":"claude"}`)
 	id("/api/phrases", `{"name":"done","text":"DONE"}`)
 	hand := id("/api/handoffs", `{"name":"Pass on","text":"{{response}}"}`)
-	flow := id("/api/workflows", `{"name":"Pair","entry":"a","opening":"`+hand+`","nodes":[{"id":"a","profile":"`+prof+`"},{"id":"b","profile":"`+prof+`"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"`+hand+`","limit":1}]}`)
+	flow := id("/api/workflows", `{"name":"Pair","entry":"a","opening":"`+hand+`","nodes":[{"id":"a","profile":"`+prof+`"},{"id":"b","profile":"`+prof+`"},{"id":"z","end":"success"}],"edges":[{"id":"e","from":"a","to":"b","handoff":"`+hand+`","limit":1},{"id":"f","from":"b","to":"z"}]}`)
 	if got := f.state().Problems[flow]; got == nil || len(got) != 0 {
 		t.Fatalf("problems for a clean workflow = %#v, want an empty list", got)
 	}
@@ -430,7 +430,7 @@ func TestTheSnapshotsProblemsFollowAHandoffsText(t *testing.T) {
 		t.Fatalf("changing the handoff = %d", code)
 	}
 	got := f.state().Problems[flow]
-	if len(got) != 1 || got[0].Level != kb.ProblemWarning || got[0].Edge != "e" {
-		t.Errorf("problems once the opening asks for a phrase = %+v, want one warning about the edge", got)
+	if len(got) != 2 || got[0].Level != kb.ProblemWarning || got[0].Edge != "e" || got[1].Edge != "f" {
+		t.Errorf("problems once the opening asks for a phrase = %+v, want a warning about each edge", got)
 	}
 }

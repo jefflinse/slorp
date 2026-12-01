@@ -23,6 +23,12 @@ const (
 	ThenStop = "stop"
 )
 
+// Kinds of end.
+const (
+	EndSuccess = "success"
+	EndFailure = "failure"
+)
+
 // Workflow is a graph of sessions to start and the handoffs between them.
 type Workflow struct {
 	ID    string `json:"id"`
@@ -50,6 +56,9 @@ type Node struct {
 	// X and Y are where its card sits on the canvas.
 	X int `json:"x"`
 	Y int `json:"y"`
+	// End is EndSuccess or EndFailure for an end, which has no session, and
+	// empty for a node that has one.
+	End string `json:"end,omitempty"`
 }
 
 // Edge is a handoff from one node to another, and when it goes.
@@ -143,6 +152,9 @@ func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 	w.Name, w.About = strings.TrimSpace(w.Name), strings.TrimSpace(w.About)
 	for i := range w.Nodes {
 		w.Nodes[i].Label = strings.TrimSpace(w.Nodes[i].Label)
+		if w.Nodes[i].End != "" {
+			w.Nodes[i].Profile, w.Nodes[i].Gather = "", false
+		}
 	}
 	for i := range w.Edges {
 		if w.Edges[i].Then == "" {
@@ -150,6 +162,9 @@ func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 		}
 	}
 	hasNode := func(id string) bool { return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.ID == id }) }
+	isEnd := func(id string) bool {
+		return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.ID == id && n.End != "" })
+	}
 	switch {
 	case w.Name == "":
 		return w, errors.New("a workflow needs a name")
@@ -168,6 +183,8 @@ func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 			return w, errors.New("a workflow's node needs an id")
 		case slices.ContainsFunc(w.Nodes[:i], func(o Node) bool { return o.ID == n.ID }):
 			return w, errors.New("a workflow has two nodes with the same id")
+		case n.End != "" && n.End != EndSuccess && n.End != EndFailure:
+			return w, errors.New("a workflow's end is a success or a failure")
 		}
 	}
 	for i, e := range w.Edges {
@@ -178,6 +195,8 @@ func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 			return w, errors.New("a workflow has two edges with the same id")
 		case !hasNode(e.From):
 			return w, errors.New("a workflow's edge starts at a node the workflow does not have")
+		case isEnd(e.From):
+			return w, errors.New("a workflow's edge starts at an end")
 		case !hasNode(e.To):
 			return w, errors.New("a workflow's edge ends at a node the workflow does not have")
 		case e.Limit < 0 || e.Limit > EdgeLimit:
