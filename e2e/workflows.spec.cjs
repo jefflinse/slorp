@@ -1617,6 +1617,96 @@ test('a pinch that Safari sends as a gesture zooms about the pointer too', async
   assert.equal(await percent(o), '100%', 'a gesture begins at the zoom the canvas has')
 })
 
+/* Sends n wheel events of deltaY with Ctrl held to whatever is at a point, as a slow pinch does. */
+const pinchBy = (o, at, deltaY, n) => o.page.evaluate(([at, deltaY, n]) => {
+  for (let i = 0; i < n; i++) document.elementFromPoint(at.x, at.y).dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, clientX: at.x, clientY: at.y, deltaY }))
+}, [at, deltaY, n])
+
+test('a slow pinch adds up: a hundred steps too small to show zoom as far as four large ones, about the same point', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  await zoomTo(o, 25)
+  const at = { x: 760, y: 470 }, under = await canvasAt(o, at)
+  await pinchBy(o, at, -2, 100)
+  const slow = await zoomOf(o)
+  assert.ok(slow > 0.25, `a hundred steps of 2 left the canvas at ${slow}`)
+  near(await canvasAt(o, at), under, 1, 'a slow pinch')
+  assert.equal(await keptZoom(o), slow, 'what is kept is a whole percent, as it was')
+  assert.equal(await percent(o), `${Math.round(slow * 100)}%`)
+
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -50, 4)
+  const fast = await zoomOf(o)
+  assert.ok(Math.abs(slow - fast) <= 0.01, `slow ended at ${slow} and fast at ${fast}`)
+  assert.equal(slow, 0.68, 'e to the first, of 25%')
+
+  /* A button, or a pinch going back, starts from what the canvas shows, not from what the pinch had added up to. */
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -2, 10)
+  await zoomButton(o, 'Zoom In').click()
+  const stepped = await zoomOf(o)
+  await pinchBy(o, at, -2, 1)
+  assert.equal(await zoomOf(o), stepped, 'one small step from the button\'s zoom shows nothing')
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -2, 10)
+  await bar(o).getByRole('button', { name: 'Fit' }).click()
+  assert.equal(await zoomOf(o), 1)
+  await pinchBy(o, at, -2, 1)
+  assert.equal(await zoomOf(o), 1.01, 'after Fit, from what Fit left')
+  await pinchBy(o, at, -60, 10)
+  assert.equal(await zoomOf(o), 1.5)
+  await pinchBy(o, at, 60, 1)
+  assert.equal(await zoomOf(o), 1.11, 'past the most, a pinch back is heard at once')
+
+  /* The point held is the one under the pointer once the pointer moves, or the pane is scrolled, between steps. */
+  await zoomTo(o, 50)
+  await pinchBy(o, at, -10, 1)
+  const other = { x: 500, y: 300 }, there = await canvasAt(o, other)
+  await pinchBy(o, other, -20, 1)
+  near(await canvasAt(o, other), there, 1, 'the pointer moved')
+  for (const [by, what] of [[[120, 0], 'across'], [[0, 90], 'down']]) {
+    await o.page.locator('.wscroll').evaluate((el, [x, y]) => { el.scrollLeft += x; el.scrollTop += y }, by)
+    const scrolledTo = await canvasAt(o, other)
+    await pinchBy(o, other, -20, 1)
+    near(await canvasAt(o, other), scrolledTo, 1, `the pane scrolled ${what}`)
+  }
+})
+
+test('the point a pinch holds in one workflow is not held in another that is at the same zoom', async t => {
+  const other = { ...LOOP, id: 'w2', name: 'Other', entry: 'n1', nodes: LOOP.nodes.map(n => ({ ...n })), edges: LOOP.edges.map(e => ({ ...e })) }
+  const o = await world(t, { workflows: [LOOP, other] })
+  const at = { x: 760, y: 470 }
+  /* The pane cannot scroll down at 25%, so the point held is not the one the pane shows. */
+  await zoomTo(o, 25)
+  await pinchBy(o, at, -2, 10)
+  const left = (await scrolled(o))[0]
+  await o.page.getByRole('button', { name: /^Other/ }).click()
+  await o.panel.getByLabel('Name', { exact: true }).waitFor()
+  await o.page.evaluate(() => { state.wfZoom.w2 = state.wfZoom.w1; render() })
+  await o.page.locator('.wscroll').evaluate((el, left) => { el.scrollLeft = left; el.scrollTop = 0 }, left)
+  const under = () => o.page.evaluate(at => { const c = document.querySelector('#wfcanvas').getBoundingClientRect(), z = state.wfZoom.w2; return { x: (at.x - c.x) / z, y: (at.y - c.y) / z } }, at)
+  const was = await under()
+  await pinchBy(o, at, -60, 2)
+  near(await under(), was, 1, 'in the other workflow')
+})
+
+test('a pinch Safari sends as a hundred small gestures zooms as far as one large one, about the same point', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  await zoomTo(o, 25)
+  const at = { x: 760, y: 470 }, under = await canvasAt(o, at)
+  const gesture = (type, scales) => o.page.evaluate(([type, scales, at]) => {
+    for (const scale of scales) document.elementFromPoint(at.x, at.y).dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale, clientX: at.x, clientY: at.y }))
+  }, [type, scales, at])
+  await gesture('gesturestart', [1])
+  await gesture('gesturechange', Array.from({ length: 100 }, (_, i) => Math.exp((i + 1) / 100)))
+  const slow = await zoomOf(o)
+  assert.equal(slow, 0.68)
+  near(await canvasAt(o, at), under, 1, 'a slow gesture')
+  await zoomTo(o, 25)
+  await gesture('gesturestart', [1])
+  await gesture('gesturechange', [Math.E])
+  assert.equal(await zoomOf(o), slow)
+})
+
 test('the buttons zoom about the middle of the pane', async t => {
   const o = await world(t, { workflows: [LOOP] })
   await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = 500; el.scrollTop = 300 })
