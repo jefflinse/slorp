@@ -811,12 +811,16 @@ type Reply struct {
 	// elsewhere. It is empty for a reply queued before Slorp kept it.
 	Owner string `json:"owner,omitempty"`
 	// Reason is why a dropped reply was dropped, as its bridge said, at most
-	// ReasonLimit runes; empty where it did not say.
+	// ReasonLimit runes, or ReasonCancelled for one Cancel took back; empty
+	// where neither said.
 	Reason string `json:"reason,omitempty"`
 }
 
 // ReasonLimit is how much of why a reply was dropped is kept, in runes.
 const ReasonLimit = 300
+
+// ReasonCancelled is the Reason of a reply Cancel took back.
+const ReasonCancelled = "Slorp took it back before its session was given it"
 
 // What ran a session when a reply was queued for it, as a Reply's Owner.
 const (
@@ -2737,6 +2741,49 @@ func (h *Hub) ack(replyID string, state ReplyState, reason string) error {
 		h.changed()
 	}
 	return nil
+}
+
+// ErrNoSuchReply is Cancel's error for a reply the hub does not know.
+var ErrNoSuchReply = errors.New("no such reply")
+
+// Cancel drops a reply that is still queued, with ReasonCancelled, and
+// reports whether it did: one a bridge has claimed, or that was delivered or
+// dropped, is left as it is. It holds the lock Claim holds, so no reply is
+// both cancelled and claimed. The reply is saved as dropped before it is
+// recorded: on an error, which wraps ErrNotSaved, it stays queued.
+func (h *Hub) Cancel(replyID string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.replies, func(r *Reply) bool { return r.ID == replyID })
+	if i < 0 {
+		return false, fmt.Errorf("%w: %s", ErrNoSuchReply, replyID)
+	}
+	r := h.replies[i]
+	if r.State != Queued {
+		return false, nil
+	}
+	dropped := *r
+	dropped.State, dropped.Reason = Dropped, ReasonCancelled
+	if err := h.saveReply(dropped); err != nil {
+		return false, err
+	}
+	*r = dropped
+	h.changed()
+	return true, nil
+}
+
+// Reply returns a reply as it now stands, and false for one the hub does not
+// know. The hub keeps every reply queued in it, whatever became of it, for
+// as long as it runs, and reads them all back when it opens again.
+func (h *Hub) Reply(replyID string) (Reply, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.replies {
+		if r.ID == replyID {
+			return *r, true
+		}
+	}
+	return Reply{}, false
 }
 
 func (h *Hub) saveReply(r Reply) error {

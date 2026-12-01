@@ -269,6 +269,14 @@ func Page(built []byte, path string) http.Handler {
 // has subagents Slorp knows nothing of. With no upgrader, Slorp cannot
 // upgrade itself.
 func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history map[string]History, launchers map[string]Launcher, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	return Handler(NewStarter(h, k, launchers, ""), m, feeds, history, plugins, delegates, prober, terminals, upgrader, page)
+}
+
+// Handler is New with the hub, knowledge base and launchers of starter,
+// through which it starts the sessions the page asks for, and with which it
+// shares what the bridge hears of Claude Code's turns.
+func Handler(starter *Starter, m *integrations.Manager, feeds Feeds, history map[string]History, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	h, k, launchers := starter.hub, starter.kb, starter.launchers
 	mux := http.NewServeMux()
 	here := machine{Platform: runtime.GOOS}
 	here.Terminal.Apps = []terminal.App{}
@@ -276,7 +284,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		here.Terminal.Apps, here.Terminal.Default = terminals.Apps(), terminals.Default()
 	}
 	epoch := strconv.FormatInt(time.Now().UnixNano(), 36)
-	turns := newTurnBook()
+	turns := starter.turns
 	capabilities := map[string]agentCapabilities{}
 	for agent, read := range history {
 		capabilities[agent] = agentCapabilities{History: read.Exchanges != nil}
@@ -382,24 +390,8 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 	// reached through Slorp.
 	mux.HandleFunc("POST /api/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			RequestID   string `json:"requestId"`
-			Agent       string `json:"agent"`
-			Dir         string `json:"dir"`
-			Name        string `json:"name"`
-			Prompt      string `json:"prompt"`
-			Effort      string `json:"effort"`
-			Role        string `json:"role"`
-			Model       string `json:"model"`
-			AgentName   string `json:"agentName"`
-			Variant     string `json:"variant"`
-			EffortLevel string `json:"effortLevel"`
-			Local       *struct {
-				Thinking    bool     `json:"thinking"`
-				Temperature *float64 `json:"temperature"`
-			} `json:"local"`
-			// StartRuntime consents to starting the agent's server when it
-			// is not running. Only Codex has one.
-			StartRuntime bool `json:"startRuntime"`
+			RequestID string `json:"requestId"`
+			StartRequest
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -416,99 +408,18 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			}
 			defer finish()
 		}
-		launcher := launchers[agent]
-		prompt, name := strings.TrimSpace(in.Prompt), []rune(strings.TrimSpace(in.Name))
-		start := hub.Launch{Name: string(name[:min(len(name), nameLimit)]), Prompt: prompt, Model: strings.TrimSpace(in.Model), Effort: in.EffortLevel, AgentName: strings.TrimSpace(in.AgentName), Variant: strings.TrimSpace(in.Variant)}
-		var problem string
+		id, _, err := starter.start(r.Context(), in.StartRequest, r.Host)
+		var refused Refused
 		switch {
-		case launcher == nil:
-			problem = "Slorp cannot start sessions of this agent"
-		case in.Local != nil && agent != claude.Agent:
-			problem = "only Claude Code sessions can run on the local model"
-		case in.EffortLevel != "" && agent != claude.Agent:
-			problem = "effortLevel is only supported for Claude Code"
-		case agent == claude.Agent && (start.AgentName != "" || start.Variant != ""):
-			problem = "agentName and variant are only supported for OpenCode and Codex"
-		case agent == codex.Agent && start.AgentName != "":
-			problem = "agentName is only supported for OpenCode"
-		case in.StartRuntime && agent != codex.Agent:
-			problem = "startRuntime is only supported for Codex"
-		case in.Local != nil && in.Local.Temperature != nil && (*in.Local.Temperature < 0 || *in.Local.Temperature > maxTemperature):
-			problem = "temperature must be between 0 and 2"
-		case agent == claude.Agent && in.Local == nil && start.Model != "" && !modelName.MatchString(start.Model):
-			problem = "that is not the name of a model"
-		case in.Local == nil && start.Effort != "" && !slices.Contains(claude.Efforts, start.Effort):
-			problem = "no such effort level"
-		case prompt == "" && (agent == claude.Agent || agent == codex.Agent):
-			problem = "prompt is required"
-		case len(prompt) > startLimit:
-			problem = "prompt is too long"
-		case in.Effort != "" && !k.Has(in.Effort):
-			problem = "no such effort"
-		case in.Role != "" && !k.HasRole(in.Role):
-			problem = "no such role"
-		}
-		if problem != "" {
-			http.Error(w, problem, http.StatusBadRequest)
-			return
-		}
-		dir, err := directory(in.Dir)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		start.Dir = dir
-		if in.Local != nil {
-			// The session runs on whichever model is in use as it starts,
-			// and keeps to it. Claude Code's effort levels mean nothing to it.
-			start.Model, start.Effort = h.Summarizer().Model, ""
-			if start.Model == "" {
-				http.Error(w, "no local model is in use", http.StatusBadRequest)
-				return
-			}
-			start.Local = &hub.LocalModel{URL: localBase(r.Host, in.Local.Thinking, in.Local.Temperature), Thinking: in.Local.Thinking}
-		}
-		createdID, createdJob := "", ""
-		launchCtx := hub.WithLaunchJob(r.Context(), func(id, job string) {
-			if createdJob == "" {
-				createdID, createdJob = id, job
-			}
-			if agent == claude.Agent && start.Message != "" && job != "" {
-				turns.launched(job, start.Message, start.Prompt)
-			}
-		})
-		if in.StartRuntime {
-			launchCtx = hub.WithRuntimeStart(launchCtx)
-		}
-		id, err := launcher.Start(launchCtx, start)
-		if err != nil {
-			lifecycleError(w, err, id)
-			return
-		}
-		// Without an id there is nothing to file yet; the session still
-		// shows up, sorted the way any other would be.
-		if id != "" {
-			err = k.File(id, in.Effort, in.Role)
-		}
-		if err != nil {
-			if agent != claude.Agent {
-				if createdID == id && createdJob != "" {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					stopErr := launcher.Stop(ctx, createdJob)
-					cancel()
-					if stopErr != nil {
-						err = fmt.Errorf("binding session: %w; stopping created runtime: %v", err, stopErr)
-					}
-				} else {
-					err = fmt.Errorf("binding session: %w; created runtime ownership was not reported", err)
-				}
-			}
-			slog.ErrorContext(r.Context(), "binding launched session", "session_id", id, "error", err)
+		case errors.As(err, &refused):
+			http.Error(w, string(refused), http.StatusBadRequest)
+		case errors.Is(err, ErrNotFiled):
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"sessionId": id, "error": "session was created but its effort/role could not be bound; conversation retained"})
-			return
+		case err != nil:
+			lifecycleError(w, err, id)
+		default:
+			writeJSON(w, http.StatusAccepted, map[string]string{"sessionId": id})
 		}
-		h.Touch()
-		writeJSON(w, http.StatusAccepted, map[string]string{"sessionId": id})
 	})
 
 	mux.Handle("/api/local/{thinking}/{temperature}/{rest...}", localModel(h))
