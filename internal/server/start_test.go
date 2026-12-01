@@ -189,6 +189,8 @@ func TestAStarterStartsOnlyInThePermissionsOffered(t *testing.T) {
 		{"approvals on the local model", StartRequest{CodexApprovals: "never", Local: &LocalStart{}}, notCodex},
 		{"a sandbox on OpenCode", StartRequest{Agent: "opencode", CodexSandbox: "workspace-write"}, notCodex},
 		{"approvals on OpenCode", StartRequest{Agent: "opencode", CodexApprovals: "ask"}, notCodex},
+		{"a sandbox without approvals", StartRequest{Agent: "codex", CodexSandbox: "workspace-write"}, "codexSandbox needs codexApprovals"},
+		{"read-only without approvals", StartRequest{Agent: "codex", CodexSandbox: "read-only"}, "codexSandbox needs codexApprovals"},
 	} {
 		c.in.Dir, c.in.Prompt = dir, "go"
 		var why Refused

@@ -18,6 +18,18 @@ import (
 // replaced by threadA.
 func answers(t *testing.T) map[[2]string]map[string]any {
 	t.Helper()
+	found := recorded(t, "thread/start")
+	if len(found) != 12 {
+		t.Fatalf("read %d answers, want one for each of 12 sandbox and approvals", len(found))
+	}
+	return found
+}
+
+// recorded are Codex 0.172.0's answers to method as the protocol gate kept
+// them, by the sandbox and approvals asked for, "-" for none, each with its
+// thread replaced by threadA.
+func recorded(t *testing.T, method string) map[[2]string]map[string]any {
+	t.Helper()
 	file, err := os.Open("testdata/permissions-0.172.0.jsonl")
 	if err != nil {
 		t.Fatal(err)
@@ -26,6 +38,7 @@ func answers(t *testing.T) map[[2]string]map[string]any {
 	found := map[[2]string]map[string]any{}
 	lines := bufio.NewScanner(file)
 	lines.Buffer(nil, 1<<20)
+	prefix := "recv response:" + method + " "
 	for lines.Scan() {
 		var entry struct {
 			Shape   string
@@ -34,14 +47,11 @@ func answers(t *testing.T) map[[2]string]map[string]any {
 		if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
 			t.Fatal(err)
 		}
-		f := strings.Fields(strings.TrimPrefix(entry.Shape, "recv response:thread/start "))
-		if strings.HasPrefix(entry.Shape, "recv response:thread/start ") && len(f) == 2 {
+		f := strings.Fields(strings.TrimPrefix(entry.Shape, prefix))
+		if strings.HasPrefix(entry.Shape, prefix) && len(f) == 2 {
 			entry.Message.Result["thread"] = th(threadA)
 			found[[2]string{f[0], f[1]}] = entry.Message.Result
 		}
-	}
-	if len(found) != 12 {
-		t.Fatalf("read %d answers, want one for each of 12 sandbox and approvals", len(found))
 	}
 	return found
 }
@@ -71,6 +81,13 @@ func TestAStartAsksForItsSandboxAndApprovals(t *testing.T) {
 		p.connect()
 		ready(t, a)
 		dir := t.TempDir()
+		if sandbox != "" && approved == "" {
+			if _, err := a.Start(context.Background(), hub.Launch{Dir: dir, Prompt: "go", CodexSandbox: sandbox}); !errors.Is(err, hub.ErrLaunchInvalid) {
+				t.Errorf("%v: Start = %v, want a sandbox without approvals refused", asked, err)
+			}
+			p.quiet("thread/start", 50*time.Millisecond)
+			continue
+		}
 		started := make(chan outcome, 1)
 		go func() {
 			id, err := a.Start(context.Background(), hub.Launch{Dir: dir, Prompt: "go", CodexSandbox: sandbox, CodexApprovals: approved})
@@ -104,7 +121,7 @@ func TestAStartAsksForItsSandboxAndApprovals(t *testing.T) {
 // the one asked for lets its thread go before any prompt, is never a session,
 // and fails naming what was asked and what was answered.
 func TestAStartAnsweredWithOtherPermissionsLetsItsThreadGo(t *testing.T) {
-	recorded := answers(t)
+	answered := answers(t)
 	granular := map[string]any{"granular": map[string]any{"sandbox_approval": true, "rules": true}}
 	for _, c := range []struct {
 		name               string
@@ -112,17 +129,17 @@ func TestAStartAnsweredWithOtherPermissionsLetsItsThreadGo(t *testing.T) {
 		answer             map[string]any
 		want               string
 	}{
-		{"another sandbox", "workspace-write", "never", recorded[[2]string{"read-only", "never"}],
+		{"another sandbox", "workspace-write", "never", answered[[2]string{"read-only", "never"}],
 			"Codex did not start the session as asked: asked for sandbox workspace-write and approvals never, it answered sandbox readOnly, approval policy never, reviewer user"},
-		{"a sandbox asked for alone", "workspace-write", "", recorded[[2]string{"-", "-"}],
-			"Codex did not start the session as asked: asked for sandbox workspace-write, it answered sandbox readOnly, approval policy on-request, reviewer user"},
-		{"another policy", "read-only", "never", recorded[[2]string{"read-only", "ask"}],
+		{"the configuration's sandbox", "workspace-write", "ask", answered[[2]string{"-", "ask"}],
+			"Codex did not start the session as asked: asked for sandbox workspace-write and approvals ask, it answered sandbox readOnly, approval policy on-request, reviewer user"},
+		{"another policy", "read-only", "never", answered[[2]string{"read-only", "ask"}],
 			"Codex did not start the session as asked: asked for sandbox read-only and approvals never, it answered sandbox readOnly, approval policy on-request, reviewer user"},
-		{"another reviewer", "", "auto-review", recorded[[2]string{"-", "ask"}],
+		{"another reviewer", "", "auto-review", answered[[2]string{"-", "ask"}],
 			"Codex did not start the session as asked: asked for approvals auto-review, it answered sandbox readOnly, approval policy on-request, reviewer user"},
-		{"the user for the reviewer", "", "ask", recorded[[2]string{"-", "auto-review"}],
+		{"the user for the reviewer", "", "ask", answered[[2]string{"-", "auto-review"}],
 			"Codex did not start the session as asked: asked for approvals ask, it answered sandbox readOnly, approval policy on-request, reviewer auto_review"},
-		{"a granular policy", "", "never", with(recorded[[2]string{"-", "never"}], "approvalPolicy", granular),
+		{"a granular policy", "", "never", with(answered[[2]string{"-", "never"}], "approvalPolicy", granular),
 			`Codex did not start the session as asked: asked for approvals never, it answered sandbox readOnly, approval policy {"granular":{"rules":true,"sandbox_approval":true}}, reviewer user`},
 		{"no policy or sandbox", "read-only", "ask", map[string]any{"thread": th(threadA)},
 			"Codex did not start the session as asked: asked for sandbox read-only and approvals ask, it answered sandbox none, approval policy none, reviewer none"},
@@ -157,8 +174,9 @@ func TestAStartAnsweredWithOtherPermissionsLetsItsThreadGo(t *testing.T) {
 	}
 }
 
-// A Start that names a permission mode, or a sandbox or approvals Codex is
-// not offered by a profile, is refused before anything is sent.
+// A Start that names a permission mode, a sandbox or approvals a profile
+// cannot have, or a sandbox without approvals, is refused before anything is
+// sent.
 func TestAStartRefusesPermissionsNotOffered(t *testing.T) {
 	f := newFake(t)
 	a, _ := adapter(t, f)
@@ -168,6 +186,7 @@ func TestAStartRefusesPermissionsNotOffered(t *testing.T) {
 	for _, l := range []hub.Launch{
 		{PermissionMode: "acceptEdits"}, {PermissionMode: "bypassPermissions"},
 		{CodexSandbox: "danger-full-access"}, {CodexSandbox: "workspaceWrite"},
+		{CodexSandbox: "workspace-write"}, {CodexSandbox: "read-only"},
 		{CodexApprovals: "on-request"}, {CodexApprovals: "untrusted"}, {CodexApprovals: "auto_review"},
 	} {
 		l.Dir, l.Prompt = t.TempDir(), "go"
@@ -192,4 +211,113 @@ func jsonEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// reopening runs a Resume of threadA under ctx, saying prompt, its outcome on
+// the channel once the app server has said the thread is not loaded.
+func reopening(t *testing.T, p *peer, a *Adapter, ctx context.Context, prompt string) (message, chan error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- a.Resume(ctx, threadA, "/work", prompt) }()
+	p.reply(p.expectFor("thread/read", threadA), map[string]any{"thread": th(threadA, "status", map[string]any{"type": "notLoaded"})})
+	return p.expectFor("thread/resume", threadA), done
+}
+
+// A Reopen asks thread/resume for the sandbox and approvals its session was
+// started with, and goes on to its prompt when Codex answers with them; with
+// none, it asks for none.
+func TestAReopenAsksForWhatItsSessionStartedWith(t *testing.T) {
+	resumed := recorded(t, "thread/resume")
+	for asked, want := range map[[2]string]map[string]any{
+		{"workspace-write", "never"}:       {"sandbox": "workspace-write", "approvalPolicy": "never"},
+		{"workspace-write", "auto-review"}: {"sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review"},
+		{"read-only", "ask"}:               {"sandbox": "read-only", "approvalPolicy": "on-request", "approvalsReviewer": "user"},
+		{"-", "-"}:                         {},
+	} {
+		f := newFake(t)
+		a, h := adapter(t, f)
+		p := f.accept()
+		p.connect()
+		ready(t, a)
+		ctx := context.Background()
+		if asked != [2]string{"-", "-"} {
+			ctx = hub.WithCodexPermissions(ctx, asked[0], asked[1])
+		}
+		m, done := reopening(t, p, a, ctx, "carry on")
+		var params map[string]any
+		if err := json.Unmarshal(m.Params, &params); err != nil {
+			t.Fatal(err)
+		}
+		want = with(want, "threadId", threadA)
+		want["excludeTurns"] = true
+		if !jsonEqual(params, want) {
+			t.Errorf("%v: thread/resume %s, want %v", asked, m.Params, want)
+		}
+		answer, ok := resumed[asked]
+		if !ok {
+			t.Fatalf("no recorded answer to a resume asking %v", asked)
+		}
+		p.reply(m, answer)
+		p.reply(p.expect("turn/start"), map[string]any{"turn": map[string]any{"id": turn1, "status": "inProgress", "items": []any{}}})
+		if err := <-done; err != nil {
+			t.Fatalf("%v: Reopen = %v", asked, err)
+		}
+		session(t, h, threadA, "reopened", func(s hub.Session) bool { return s.Job != "" })
+	}
+}
+
+// A Reopen whose answer has another sandbox, approval policy or reviewer
+// than its session was started with lets the thread go before any prompt, is
+// never a session, and fails naming what was asked and what was answered.
+func TestAReopenAnsweredWithOtherPermissionsLetsItsThreadGo(t *testing.T) {
+	resumed := recorded(t, "thread/resume")
+	for _, c := range []struct {
+		name               string
+		sandbox, approvals string
+		answer             map[string]any
+		want               string
+	}{
+		{"the configuration's sandbox", "workspace-write", "never", resumed[[2]string{"-", "-"}],
+			"Codex did not reopen the session as asked: asked for sandbox workspace-write and approvals never, it answered sandbox readOnly, approval policy never, reviewer user"},
+		{"another reviewer", "workspace-write", "auto-review", with(resumed[[2]string{"workspace-write", "auto-review"}], "approvalsReviewer", "user"),
+			"Codex did not reopen the session as asked: asked for sandbox workspace-write and approvals auto-review, it answered sandbox workspaceWrite, approval policy on-request, reviewer user"},
+		{"another policy", "read-only", "ask", with(resumed[[2]string{"read-only", "ask"}], "approvalPolicy", "never"),
+			"Codex did not reopen the session as asked: asked for sandbox read-only and approvals ask, it answered sandbox readOnly, approval policy never, reviewer user"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t)
+			a, h := adapter(t, f)
+			p := f.accept()
+			p.connect()
+			ready(t, a)
+			m, done := reopening(t, p, a, hub.WithCodexPermissions(context.Background(), c.sandbox, c.approvals), "carry on")
+			p.reply(m, c.answer)
+			p.reply(p.expectFor("thread/unsubscribe", threadA), map[string]any{"status": "unsubscribed"})
+			if err := <-done; err == nil || err.Error() != c.want {
+				t.Fatalf("Reopen = %v, want it failed with %q", err, c.want)
+			}
+			never(t, h, threadA, 200*time.Millisecond, "a thread reopened with other permissions")
+			p.quiet("turn/start", 10*time.Millisecond)
+			if err := a.Resume(context.Background(), threadA, "/work", ""); err == nil || !strings.Contains(err.Error(), "still closing") {
+				t.Errorf("Reopen again before Codex has closed it = %v, want it refused as still closing", err)
+			}
+		})
+	}
+}
+
+// A Reopen told of a sandbox or approvals no profile could have, or of a
+// sandbox without approvals, is refused before anything is sent.
+func TestAReopenRefusesPermissionsNotOffered(t *testing.T) {
+	f := newFake(t)
+	a, _ := adapter(t, f)
+	p := f.accept()
+	p.connect()
+	ready(t, a)
+	for _, bad := range [][2]string{{"workspace-write", ""}, {"danger-full-access", "never"}, {"read-only", "on-request"}, {"", "untrusted"}} {
+		ctx := hub.WithCodexPermissions(context.Background(), bad[0], bad[1])
+		if err := a.Resume(ctx, threadA, "/work", "go"); !errors.Is(err, hub.ErrLaunchInvalid) {
+			t.Errorf("Reopen with %q = %v, want it refused as an invalid choice", bad, err)
+		}
+	}
+	p.quiet("thread/read", 50*time.Millisecond)
 }

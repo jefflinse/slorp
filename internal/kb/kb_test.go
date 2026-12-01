@@ -914,7 +914,7 @@ func TestAProfileKeepsOnlyThePermissionsOffered(t *testing.T) {
 		"local":       {Engine: kb.EngineLocal, PermissionMode: kb.PermissionAcceptEdits, CodexSandbox: kb.CodexReadOnly, CodexApprovals: kb.CodexAsk},
 		"OpenCode":    {Engine: kb.EngineOpenCode, PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever},
 		"Codex":       {Engine: kb.EngineCodex, PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever},
-		"engineless":  {PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite},
+		"engineless":  {PermissionMode: kb.PermissionAuto, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexAsk},
 	}
 	want := map[string][3]string{
 		"Claude Code": {kb.PermissionAcceptEdits, "", ""},
@@ -937,6 +937,7 @@ func TestAProfileKeepsOnlyThePermissionsOffered(t *testing.T) {
 	}
 
 	mode, sandbox, approvals := "a profile's permission mode is acceptEdits or auto", "a profile's Codex sandbox is read-only or workspace-write", "a profile's Codex approvals are ask, auto-review or never"
+	alone := "a profile that sets a Codex sandbox sets its Codex approvals too"
 	bad := []struct {
 		name string
 		p    kb.Profile
@@ -960,6 +961,8 @@ func TestAProfileKeepsOnlyThePermissionsOffered(t *testing.T) {
 		{"untrusted", kb.Profile{Engine: kb.EngineCodex, CodexApprovals: "untrusted"}, approvals},
 		{"auto_review", kb.Profile{Engine: kb.EngineCodex, CodexApprovals: "auto_review"}, approvals},
 		{"never on an OpenCode profile in another case", kb.Profile{Engine: kb.EngineOpenCode, CodexApprovals: "Never"}, approvals},
+		{"a sandbox without approvals", kb.Profile{Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite}, alone},
+		{"a sandbox without approvals on a Claude Code profile", kb.Profile{Engine: kb.EngineClaude, CodexSandbox: kb.CodexReadOnly}, alone},
 	}
 	before := k.Knowledge().Profiles
 	first := before[0]
@@ -978,6 +981,34 @@ func TestAProfileKeepsOnlyThePermissionsOffered(t *testing.T) {
 	}
 	if after := testdb.KB(t, st).Knowledge().Profiles; !reflect.DeepEqual(after, before) {
 		t.Errorf("after reopening: %+v, want %+v", after, before)
+	}
+}
+
+// A Codex session's sandbox and approvals are kept with its filing, and
+// outlast the store being opened again.
+func TestACodexSessionsPermissionsAreKeptWithItsFiling(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	writing := kb.CodexPermissions{Sandbox: kb.CodexWorkspaceWrite, Approvals: kb.CodexNever}
+	must(t, k.File("thread-a", "", "", writing))
+	must(t, k.File("thread-b", "", "", kb.CodexPermissions{Approvals: kb.CodexAutoReview}))
+	must(t, k.File("thread-c", "", "", kb.CodexPermissions{}))
+	for _, bad := range []kb.CodexPermissions{
+		{Sandbox: kb.CodexWorkspaceWrite}, {Sandbox: "danger-full-access", Approvals: kb.CodexNever},
+		{Sandbox: kb.CodexReadOnly, Approvals: "on-request"}, {Approvals: "untrusted"},
+	} {
+		if err := k.File("thread-d", "", "", bad); err == nil {
+			t.Errorf("filing a session with %+v was accepted", bad)
+		}
+	}
+	for _, k := range []*kb.Store{k, testdb.KB(t, st)} {
+		for id, want := range map[string]kb.CodexPermissions{
+			"thread-a": writing, "thread-b": {Approvals: kb.CodexAutoReview}, "thread-c": {}, "thread-d": {}, "unknown": {},
+		} {
+			if got := k.CodexPermissionsOf(id); got != want {
+				t.Errorf("%s kept %+v, want %+v", id, got, want)
+			}
+		}
 	}
 }
 

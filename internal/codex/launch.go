@@ -138,7 +138,8 @@ var approvals = map[string]struct{ policy, reviewer string }{
 }
 
 // Start begins a session in l.Dir on the app server and owns it, in l's
-// sandbox and with its approvals where it names them. A thread Codex answers
+// sandbox and with its approvals where it names them; a sandbox without
+// approvals is refused. A thread Codex answers
 // with another sandbox, approval policy or reviewer than the one asked for is
 // let go of before its first prompt, and the start fails naming both.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (string, error) {
@@ -151,6 +152,8 @@ func (a *Adapter) Start(ctx context.Context, l hub.Launch) (string, error) {
 		return "", fmt.Errorf("%w: no such Codex sandbox %q", hub.ErrLaunchInvalid, l.CodexSandbox)
 	case l.CodexApprovals != "" && !approved:
 		return "", fmt.Errorf("%w: no such Codex approvals %q", hub.ErrLaunchInvalid, l.CodexApprovals)
+	case l.CodexSandbox != "" && l.CodexApprovals == "":
+		return "", fmt.Errorf("%w: a Codex sandbox needs approvals", hub.ErrLaunchInvalid)
 	case l.Prompt == "":
 		return "", fmt.Errorf("%w: a Codex session needs a prompt to start", hub.ErrLaunchInvalid)
 	}
@@ -175,16 +178,7 @@ func (a *Adapter) start(ctx context.Context, l hub.Launch, result chan<- outcome
 	if l.Model != "" {
 		params["model"] = l.Model
 	}
-	if l.CodexSandbox != "" {
-		params["sandbox"] = l.CodexSandbox
-	}
-	if l.CodexApprovals != "" {
-		want := approvals[l.CodexApprovals]
-		params["approvalPolicy"] = want.policy
-		if want.reviewer != "" {
-			params["approvalsReviewer"] = want.reviewer
-		}
-	}
+	asking(params, l.CodexSandbox, l.CodexApprovals)
 	gen, gaveUp := a.gen, false
 	a.call("thread/start", params, func(raw json.RawMessage, err error) {
 		if gaveUp {
@@ -228,9 +222,24 @@ func (a *Adapter) start(ctx context.Context, l hub.Launch, result chan<- outcome
 	})
 }
 
-// unlike says how the thread/start answer raw differs from the sandbox and
-// approvals asked for, naming both, or returns "" when it has each one asked
-// for. What was not asked for is not compared.
+// asking adds to the params of thread/start or thread/resume what asks for
+// sandbox and approved, each in a profile's words and empty for none.
+func asking(params map[string]any, sandbox, approved string) {
+	if sandbox != "" {
+		params["sandbox"] = sandbox
+	}
+	if approved != "" {
+		want := approvals[approved]
+		params["approvalPolicy"] = want.policy
+		if want.reviewer != "" {
+			params["approvalsReviewer"] = want.reviewer
+		}
+	}
+}
+
+// unlike says how the thread/start or thread/resume answer raw differs from
+// the sandbox and approvals asked for, naming both, or returns "" when it has
+// each one asked for. What was not asked for is not compared.
 func unlike(raw json.RawMessage, sandbox, approved string) string {
 	if sandbox == "" && approved == "" {
 		return ""
@@ -553,16 +562,24 @@ func (a *Adapter) clocks(now time.Time) {
 }
 
 // Resume reopens a closed session, and says prompt in it unless that is
-// empty.
+// empty. Under hub.WithCodexPermissions it asks for that sandbox and those
+// approvals, and a thread Codex answers with others is let go of before any
+// prompt, and the reopen fails naming both.
 func (a *Adapter) Resume(ctx context.Context, id, dir, prompt string) error {
-	if !threadID.MatchString(id) {
+	sandbox, approved := hub.CodexPermissions(ctx)
+	_, sandboxed := sandboxes[sandbox]
+	_, known := approvals[approved]
+	switch {
+	case !threadID.MatchString(id):
 		return fmt.Errorf("%w: invalid Codex session ID", hub.ErrLaunchInvalid)
+	case sandbox != "" && !sandboxed, approved != "" && !known, sandbox != "" && approved == "":
+		return fmt.Errorf("%w: no such Codex sandbox and approvals", hub.ErrLaunchInvalid)
 	}
 	if err := a.ready(ctx); err != nil {
 		return err
 	}
 	result := make(chan outcome, 1)
-	if !a.post(func() { a.reopen(ctx, id, prompt, result) }) {
+	if !a.post(func() { a.reopen(ctx, id, prompt, sandbox, approved, result) }) {
 		return errors.New("codex: Slorp is shutting down")
 	}
 	return (<-result).err
@@ -570,7 +587,7 @@ func (a *Adapter) Resume(ctx context.Context, id, dir, prompt string) error {
 
 var errStillClosing = fmt.Errorf("%w: Codex is still closing this session; if a terminal has it open it will appear here", hub.ErrLifecycleConflict)
 
-func (a *Adapter) reopen(ctx context.Context, id, prompt string, result chan<- outcome) {
+func (a *Adapter) reopen(ctx context.Context, id, prompt, sandbox, approved string, result chan<- outcome) {
 	if r := a.threads[id]; r != nil {
 		if r.own == released {
 			result <- outcome{err: errStillClosing}
@@ -614,7 +631,9 @@ func (a *Adapter) reopen(ctx context.Context, id, prompt string, result chan<- o
 			return
 		}
 		r.meta = res.Thread
-		a.call("thread/resume", map[string]any{"threadId": id, "excludeTurns": true}, func(raw json.RawMessage, err error) {
+		params := map[string]any{"threadId": id, "excludeTurns": true}
+		asking(params, sandbox, approved)
+		a.call("thread/resume", params, func(raw json.RawMessage, err error) {
 			if err != nil {
 				refuse(fmt.Errorf("codex: reopening the session: %w", err))
 				return
@@ -635,6 +654,11 @@ func (a *Adapter) reopen(ctx context.Context, id, prompt string, result chan<- o
 				return
 			}
 			r.reopening = false
+			if differs := unlike(raw, sandbox, approved); differs != "" {
+				a.abandon(r, op)
+				result <- outcome{err: errors.New("Codex did not reopen the session as asked: " + differs)}
+				return
+			}
 			a.own(ctx, r, op, false, "", prompt, "", "", result)
 		})
 	})

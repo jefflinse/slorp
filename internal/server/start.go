@@ -128,6 +128,8 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 		problem = "permissionMode is only supported for Claude Code"
 	case (in.CodexSandbox != "" || in.CodexApprovals != "") && agent != codex.Agent:
 		problem = "codexSandbox and codexApprovals are only supported for Codex"
+	case in.CodexSandbox != "" && in.CodexApprovals == "":
+		problem = "codexSandbox needs codexApprovals"
 	case in.Local != nil && in.PermissionMode == kb.PermissionAuto:
 		problem = "a session on the local model can only take permissionMode acceptEdits"
 	case in.Local != nil && in.Local.Temperature != nil && (*in.Local.Temperature < 0 || *in.Local.Temperature > maxTemperature):
@@ -181,7 +183,7 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	// Without an id there is nothing to file yet; the session still
 	// shows up, sorted the way any other would be.
 	if id != "" {
-		err = k.File(id, in.Effort, in.Role)
+		err = k.File(id, in.Effort, in.Role, kb.CodexPermissions{Sandbox: in.CodexSandbox, Approvals: in.CodexApprovals})
 	}
 	if err != nil {
 		if agent != claude.Agent {

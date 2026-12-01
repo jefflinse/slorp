@@ -33,6 +33,21 @@ func RuntimeStart(ctx context.Context) bool {
 	return on
 }
 
+type codexPermissionsKey struct{ sandbox, approvals string }
+
+// WithCodexPermissions has the Reopen under ctx ask Codex for the sandbox and
+// approvals its session was started with, in a profile's words.
+func WithCodexPermissions(ctx context.Context, sandbox, approvals string) context.Context {
+	return context.WithValue(ctx, codexPermissionsKey{}, codexPermissionsKey{sandbox, approvals})
+}
+
+// CodexPermissions returns the sandbox and approvals WithCodexPermissions set
+// under ctx, each empty when it set none.
+func CodexPermissions(ctx context.Context) (sandbox, approvals string) {
+	p, _ := ctx.Value(codexPermissionsKey{}).(codexPermissionsKey)
+	return p.sandbox, p.approvals
+}
+
 type checkpointKey struct{}
 type launchJobKey struct{}
 

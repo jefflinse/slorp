@@ -132,16 +132,26 @@ func validAttention(a string) bool {
 	return a == AttentionAll || a == AttentionStopped || a == AttentionNone
 }
 
-// File files a session under an effort and gives it a role on the user's
-// say-so, both in one change or neither. An empty effortID or roleID leaves
-// that as it is.
-func (s *Store) File(sessionID, effortID, roleID string) error {
-	if effortID == "" && roleID == "" {
+// File files a session under an effort, gives it a role on the user's say-so
+// and keeps the Codex sandbox and approvals it was started with, all in one
+// change or none. An empty effortID, roleID or codex leaves that as it is; a
+// codex with values a profile could not have is refused.
+func (s *Store) File(sessionID, effortID, roleID string, codex CodexPermissions) error {
+	if effortID == "" && roleID == "" && codex == (CodexPermissions{}) {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.update(func(f *file) error {
+		if codex != (CodexPermissions{}) {
+			if codex.Sandbox != "" && !slices.Contains(CodexSandboxes, codex.Sandbox) || !slices.Contains(CodexApprovals, codex.Approvals) {
+				return errors.New("no such Codex sandbox and approvals")
+			}
+			if f.CodexPermissions == nil {
+				f.CodexPermissions = map[string]CodexPermissions{}
+			}
+			f.CodexPermissions[sessionID] = codex
+		}
 		if effortID != "" {
 			if f.index(effortID) < 0 {
 				return errors.New("no such effort")
@@ -176,6 +186,14 @@ func (s *Store) SetRole(sessionID, roleID string) error {
 		f.SessionRoles[sessionID] = roleID
 		return nil
 	})
+}
+
+// CodexPermissionsOf returns the Codex sandbox and approvals File kept for a
+// session, empty when it kept none.
+func (s *Store) CodexPermissionsOf(sessionID string) CodexPermissions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.CodexPermissions[sessionID]
 }
 
 // RoleOf reports the role the user gave a session, empty for none. ok is

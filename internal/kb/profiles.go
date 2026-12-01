@@ -39,6 +39,13 @@ var (
 	CodexApprovals  = []string{CodexAsk, CodexAutoReview, CodexNever}
 )
 
+// CodexPermissions are the sandbox and approvals a Codex session was started
+// with, in a profile's words: approvals, and a sandbox only beside them.
+type CodexPermissions struct {
+	Sandbox   string `json:"sandbox,omitempty"`
+	Approvals string `json:"approvals,omitempty"`
+}
+
 // Profile is a named set of what a new session starts with.
 type Profile struct {
 	ID   string `json:"id"`
@@ -84,7 +91,8 @@ type Profile struct {
 // profile has, whatever the case; a directory that is absolute, an effort and
 // a role that exist, where it has them; a temperature from 0 to 2; and a
 // permission mode, sandbox and approvals each empty or one of those offered,
-// a local profile's mode PermissionAcceptEdits alone. Of those three it keeps
+// a local profile's mode PermissionAcceptEdits alone and a sandbox never
+// without approvals. Of those three it keeps
 // only its engine's. Made the default, it takes that from the profile that
 // was.
 func (s *Store) AddProfile(p Profile) (string, error) {
@@ -180,6 +188,8 @@ func (f *file) checked(p Profile) (Profile, error) {
 		return p, errors.New("a profile's Codex sandbox is read-only or workspace-write")
 	case p.CodexApprovals != "" && !slices.Contains(CodexApprovals, p.CodexApprovals):
 		return p, errors.New("a profile's Codex approvals are ask, auto-review or never")
+	case p.CodexSandbox != "" && p.CodexApprovals == "":
+		return p, errors.New("a profile that sets a Codex sandbox sets its Codex approvals too")
 	case p.Engine == EngineLocal && p.PermissionMode == PermissionAuto:
 		return p, errors.New("a local profile's permission mode is acceptEdits")
 	}

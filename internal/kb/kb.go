@@ -77,6 +77,9 @@ type file struct {
 	// role means the user chose to give it none.
 	SessionRoles map[string]string `json:"sessionRoles"`
 	RoleRevision int               `json:"roleRevision"`
+	// CodexPermissions maps a Codex session's ID to the sandbox and
+	// approvals it was started with.
+	CodexPermissions map[string]CodexPermissions `json:"codexPermissions,omitempty"`
 }
 
 type Store struct {

@@ -542,6 +542,9 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		if in.StartRuntime {
 			ctx = hub.WithRuntimeStart(ctx)
 		}
+		if p := k.CodexPermissionsOf(a.ID); a.Agent == codex.Agent && p != (kb.CodexPermissions{}) {
+			ctx = hub.WithCodexPermissions(ctx, p.Sandbox, p.Approvals)
+		}
 		if err := launcher.Resume(ctx, a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
 			lifecycleError(w, err, a.ID)
 			return

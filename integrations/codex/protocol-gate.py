@@ -690,7 +690,20 @@ def launch_policy(codex):
            f'the {len(cases)} configurations, a sandbox that configuration sets to none included, and in what the '
            'profile leaves open the terminal\'s session\'s sandbox, or approval policy and reviewer, but for one '
            'case: in a directory not trusted whose project configuration asks for approval policy `never`, which '
-           'the terminal\'s session does not take, a profile asking for `workspace-write` alone gets `never`')
+           'the terminal\'s session does not take, a profile asking for `workspace-write` alone gets `never`. Slorp '
+           'no longer sends a sandbox without approvals, so a session of its own never meets that case; approvals '
+           'without a sandbox meet no such exception in any of the configurations')
+
+
+def resume(client, thread, sandbox, approvals, kept):
+    """Reopen a closed thread with a profile's sandbox and approvals, see it answered with them, and keep the
+    answer."""
+    params = dict(overrides(sandbox, approvals), threadId=thread, excludeTurns=True)
+    resumed = client.call('thread/resume', params)
+    assert 'thread' in resumed and answers(resumed, sandbox, approvals), (params, resumed)
+    kept.append({'shape': f'recv response:thread/resume {sandbox or "-"} {approvals or "-"}', 'asked': params,
+                 'message': {'result': resumed}})
+    return resumed
 
 
 def asked_anything(client, thread, mark):
@@ -766,7 +779,8 @@ def permissions(codex, record):
                     for sandbox in ('', 'read-only', 'workspace-write'):
                         for approvals in ('', 'ask', 'auto-review', 'never'):
                             begin(sandbox, approvals)
-                passed('G2: every combination of the profile\'s sandbox and approvals is answered as asked')
+                passed('G2: every combination of a sandbox and approvals is answered as asked, a sandbox alone included, '
+                       'which Slorp no longer sends')
 
                 # G3: closed, as Slorp's Stop leaves it, and reopened as Slorp's Reopen does.
                 mark, _ = run(slorp, review, 'say reviewed')
@@ -779,7 +793,7 @@ def permissions(codex, record):
                 slorp.wait('thread/closed', review, mark, UNLOAD + 5)
                 fresh = Client(socket, 'fresh')
                 reopened = fresh.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
-                kept.append({'shape': 'recv response:thread/resume workspace-write never', 'asked': {},
+                kept.append({'shape': 'recv response:thread/resume - -', 'asked': {},
                              'message': {'result': reopened}})
                 mark, _ = run(fresh, thread, 'patch reopened.txt ;; say reopened')
                 asked = fresh.wait(None, thread, mark, where=lambda f: f['method'] in ASKED + ('turn/completed',))
@@ -798,14 +812,47 @@ def permissions(codex, record):
                     'on-request', 'auto_review', 'readOnly'), policy(reviewed)
                 passed('G3: one started with `workspace-write` and auto-review, reopened likewise, keeps approval policy '
                        '`on-request` and reviewer `auto_review` and loses its sandbox to the configuration\'s `readOnly`')
+
+                # Reopened again, now saying what each was started with.
+                mark = fresh.mark()
+                for closing in (thread, review):
+                    fresh.call('thread/unsubscribe', {'threadId': closing})
+                    fresh.wait('thread/closed', closing, mark, UNLOAD + 5)
+                again = Client(socket, 'again')
+                resumed = resume(again, thread, 'workspace-write', 'never', kept)
+                for n in (1, 2):
+                    mark, _ = run(again, thread, f'patch resumed{n}.txt ;; say resumed{n}')
+                    turn = finish(again, thread, mark)
+                    assert turn['status'] == 'completed' and not asked_anything(again, thread, mark), turn
+                    assert (work/f'resumed{n}.txt').read_text() == 'fixture line\n', n
+                resume(again, review, 'workspace-write', 'auto-review', kept)
+                passed(f'G3: thread/resume takes sandbox, approvalPolicy and approvalsReviewer as thread/start does: a '
+                       f'closed thread reopened with `workspace-write` and `never` is answered '
+                       f'{json.dumps(policy(resumed), sort_keys=True)}, and on two turns a patch writes in the '
+                       f'directory with nothing asked, as on a fresh start; one reopened with `workspace-write` and '
+                       f'auto-review is answered with both')
+                again.close()
                 fresh.close()
                 slorp.close()
                 peer.close()
             with app_server(codex, root, env, name='second') as socket:
                 fresh = Client(socket, 'fresh')
+                mark = fresh.mark()
                 reopened = fresh.call('thread/resume', {'threadId': thread, 'excludeTurns': True})
                 assert (reopened['approvalPolicy'], reopened['sandbox']['type']) == ('never', 'readOnly'), reopened
                 passed(f'G3: on a new app server likewise: {json.dumps(policy(reopened), sort_keys=True)}')
+                fresh.call('thread/unsubscribe', {'threadId': thread})
+                fresh.wait('thread/closed', thread, mark, UNLOAD + 5)
+                again = Client(socket, 'again')
+                resume(again, thread, 'read-only', 'ask', kept)
+                mark, _ = run(again, thread, 'patch narrowed.txt ;; say narrowed')
+                request = again.wait('item/fileChange/requestApproval', thread, mark)
+                assert not (work/'narrowed.txt').exists()
+                again.respond(request, {'decision': 'decline'})
+                finish(again, thread, mark)
+                passed('G3: on a new app server, the same thread reopened with `read-only` and `ask` is answered with '
+                       'them, and a patch asks the user: what thread/resume is sent decides, narrower as well as wider')
+                again.close()
                 fresh.close()
         except BaseException:
             (root/'model-requests.json').write_text(json.dumps(model.captured()[-5:], indent=1))

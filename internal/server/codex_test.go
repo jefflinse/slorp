@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,6 +27,8 @@ type codexLauncher struct {
 	launches, stops   []string
 	lastStart         hub.Launch
 	dir               string
+	// reopenedWith is the sandbox and approvals each Reopen was told of.
+	reopenedWith [][2]string
 }
 
 func (l *codexLauncher) up(ctx context.Context) error {
@@ -61,6 +65,8 @@ func (l *codexLauncher) Resume(ctx context.Context, id, dir, prompt string) erro
 		return err
 	}
 	l.reopened++
+	sandbox, approvals := hub.CodexPermissions(ctx)
+	l.reopenedWith = append(l.reopenedWith, [2]string{sandbox, approvals})
 	return nil
 }
 
@@ -170,5 +176,54 @@ func TestCodexStartAndReopenNeedConsentWhenItsServerIsDown(t *testing.T) {
 	}
 	if w := reopen("r2", true); w.Code != 202 || l.reopened != 1 {
 		t.Fatalf("replayed consenting reopen: %d %s, %d reopened", w.Code, w.Body.String(), l.reopened)
+	}
+}
+
+// A Codex session started with a sandbox and approvals is reopened with them,
+// though Slorp's knowledge base was opened again between; one started with
+// none is reopened with none.
+func TestACodexSessionIsReopenedWithThePermissionsItStartedWith(t *testing.T) {
+	cache := testdb.Open(t)
+	h := hub.New(testdb.KB(t, cache), cache)
+	l := &codexLauncher{h: h, dir: t.TempDir(), running: true}
+	serve := func() http.Handler {
+		return New(h, testdb.KB(t, cache), integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil,
+			map[string]Launcher{codex.Agent: l}, nil, nil, nil, nil, nil, Page(nil, ""))
+	}
+	handler := serve()
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	dir := quotedJSON(t.TempDir())
+	if w := do("POST", "/api/sessions", `{"agent":"codex","dir":`+dir+`,"prompt":"go","codexSandbox":"workspace-write"}`); w.Code != 400 || strings.TrimSpace(w.Body.String()) != "codexSandbox needs codexApprovals" || l.started != 0 {
+		t.Fatalf("a sandbox without approvals = %d %q, %d started; want 400 with why", w.Code, w.Body.String(), l.started)
+	}
+	started := func(fields string) string {
+		t.Helper()
+		w := do("POST", "/api/sessions", `{"agent":"codex","dir":`+dir+`,"prompt":"go"`+fields+`}`)
+		var out struct{ SessionID string }
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.SessionID == "" {
+			t.Fatalf("start = %d %s", w.Code, w.Body.String())
+		}
+		if w := do("POST", "/api/sessions/"+out.SessionID+"/stop", `{}`); w.Code != 204 {
+			t.Fatalf("stop = %d %s", w.Code, w.Body.String())
+		}
+		return out.SessionID
+	}
+	writing := started(`,"codexSandbox":"workspace-write","codexApprovals":"never"`)
+	plain := started("")
+
+	handler = serve()
+	for _, id := range []string{writing, plain} {
+		if w := do("POST", "/api/archive/"+id+"/resume", `{}`); w.Code != 202 {
+			t.Fatalf("reopen %s = %d %s", id, w.Code, w.Body.String())
+		}
+	}
+	if want := [][2]string{{"workspace-write", "never"}, {"", ""}}; !reflect.DeepEqual(l.reopenedWith, want) {
+		t.Errorf("reopened with %q, want %q", l.reopenedWith, want)
 	}
 }
