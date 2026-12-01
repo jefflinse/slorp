@@ -1343,7 +1343,7 @@ test('the canvas is 4000 by 2400, and its scroll follows how far it is zoomed', 
 
 test('the zoom buttons step from 25% to 150%, the percentage returns to 100%, and all are buttons the keyboard works', async t => {
   const o = await world(t, { workflows: [LOOP] })
-  assert.deepEqual(await bar(o).getByRole('button').evaluateAll(all => all.map(b => b.getAttribute('aria-label') || b.textContent)), ['Zoom Out', '100%, Back to 100%', 'Zoom In', 'Fit'])
+  assert.deepEqual(await bar(o).getByRole('button').evaluateAll(all => all.map(b => b.getAttribute('aria-label') || b.textContent)), ['Zoom Out', '100%, Back to 100%', 'Zoom In', 'Fit', 'Arrange'])
   const steps = []
   for (let i = 0; i < 7; i++) { await zoomButton(o, 'Zoom Out').click(); steps.push(await percent(o)) }
   assert.deepEqual(steps, ['75%', '67%', '50%', '33%', '25%', '25%', '25%'])
@@ -1366,6 +1366,8 @@ test('the zoom buttons step from 25% to 150%, the percentage returns to 100%, an
   assert.equal(await percent(o), '125%')
   await o.page.keyboard.press('Tab')
   assert.equal(await o.page.evaluate(() => document.activeElement.textContent), 'Fit')
+  await o.page.keyboard.press('Tab')
+  assert.equal(await o.page.evaluate(() => document.activeElement.textContent), 'Arrange')
   assert.equal(o.asked.length, 0, 'zooming sends nothing to the service')
 })
 
@@ -1695,4 +1697,290 @@ test('zoom and pan work on a run\'s canvas, which is otherwise as it was, and sa
   assert.equal(await o.page.locator('#wfcanvas .wnode').count(), 2)
   assert.equal(o.asked.length, 0)
   assert.equal(o.runAsked.length, 0)
+})
+
+/* Arrange. */
+const flow = (nodes, edges, entry = nodes[0].id) => ({ id: 'w1', name: 'Arranged', about: '', entry, opening: '', ceiling: 0, nodes, edges })
+const arrangeButton = o => bar(o).getByRole('button', { name: 'Arrange' })
+/* Every card and chip as the canvas has it, in the canvas's own units whatever the zoom, by the card's id or the chip's edge. */
+const placed = o => o.page.evaluate(() => {
+  const c = document.querySelector('#wfcanvas').getBoundingClientRect(), z = state.wfZoom[state.wfSel] || 1, out = { cards: {}, chips: {} }
+  const box = el => { const r = el.getBoundingClientRect(); return { x: (r.left - c.left) / z, y: (r.top - c.top) / z, width: r.width / z, height: r.height / z } }
+  for (const el of document.querySelectorAll('#wfcanvas .wnode')) out.cards[el.id.slice(4)] = box(el)
+  for (const el of document.querySelectorAll('#wfcanvas .wchip')) out.chips[el.id.slice(4)] = box(el)
+  return out
+})
+/* Presses Arrange and waits for what it saved to be in. */
+async function arrange(o) {
+  await arrangeButton(o).click()
+  await o.toast.getByRole('button', { name: 'Undo' }).waitFor()
+  await o.settled()
+}
+/* No card over another, no chip over a card or another chip, and all inside the canvas. */
+function assertClear(p, what = '') {
+  const cards = Object.entries(p.cards), chips = Object.entries(p.chips)
+  cards.forEach(([a, ra], i) => {
+    cards.slice(i + 1).forEach(([b, rb]) => assert.ok(!overlap(ra, rb), `${what} the cards ${a} and ${b} are apart`))
+    chips.forEach(([e, rc]) => assert.ok(!overlap(ra, rc), `${what} the chip of ${e} is clear of the card ${a}`))
+  })
+  chips.forEach(([a, ra], i) => chips.slice(i + 1).forEach(([b, rb]) => assert.ok(!overlap(ra, rb), `${what} the chips of ${a} and ${b} are apart`)))
+  for (const [id, r] of [...cards, ...chips]) assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= 4000 && r.y + r.height <= 2400, `${what} ${id} is on the canvas`)
+}
+const leftmost = (p, id) => Math.min(...Object.values(p.cards).map(r => r.x)) === p.cards[id].x
+const DEEP = flow([node('s', 'Splitter', 'p1', 100, 500), node('c', 'Correctness', 'p1', 600, 700), node('x', 'Security', 'p2', 600, 100), node('t', 'Tests', 'p1', 600, 400), node('a', 'Aggregator', 'p1', 200, 900, true)],
+  ['c', 'x', 't'].flatMap(r => [edge(`s${r}`, 's', r, 'h3'), edge(`${r}a`, r, 'a', 'h4')]))
+const positions = o => o.page.evaluate(() => Object.fromEntries(workflows()[0].nodes.map(n => [n.id, [n.x, n.y]])))
+
+test('Arrange puts the implement and review loop left to right from the entry with room for its labels, in one save, and shows it', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  await arrange(o)
+  const p = await placed(o), now = await positions(o)
+  assertClear(p)
+  assert.ok(leftmost(p, 'n1'), 'the entry is leftmost')
+  assert.equal(p.cards.n1.y, p.cards.n2.y, 'in one row')
+  const apart = p.cards.n2.x - (p.cards.n1.x + p.cards.n1.width), widest = Math.max(p.chips.e1.width, p.chips.e2.width)
+  assert.ok(apart >= widest + 24, 'a column is as far from the last as its widest label needs')
+  assert.ok(apart >= widest + 60, 'and as much further as there is room for')
+  assert.equal(o.asked.length, 1, 'one change, one save')
+  assert.deepEqual(shape(o.sent()), shape(LOOP))
+  assert.deepEqual(o.sent().nodes.map(n => [n.x, n.y]), [now.n1, now.n2])
+  assert.ok(o.sent().nodes.every(n => Number.isInteger(n.x) && Number.isInteger(n.y)))
+  /* The canvas then shows the result, at no more than 100%. */
+  const view = await o.page.locator('.wscroll').evaluate(el => ({ ...el.getBoundingClientRect().toJSON(), width: el.clientWidth, height: el.clientHeight }))
+  for (const r of await o.page.locator('#wfcanvas .wnode, #wfcanvas .wchip').evaluateAll(all => all.map(el => el.getBoundingClientRect().toJSON()))) {
+    assert.ok(r.left >= view.x && r.right <= view.x + view.width && r.top >= view.y && r.bottom <= view.y + view.height, 'in the pane')
+  }
+  assert.ok(await zoomOf(o) <= 1)
+})
+
+test('Arrange puts the deep review with a separate aggregator in three columns, the reviewers in the order they had, and no label over a card', async t => {
+  const o = await world(t, { workflows: [DEEP] })
+  await arrange(o)
+  const p = await placed(o)
+  assertClear(p)
+  assert.ok(leftmost(p, 's'), 'the entry is leftmost')
+  const c = p.cards
+  assert.equal(c.x.x, c.t.x); assert.equal(c.t.x, c.c.x)
+  assert.ok(c.s.x + c.s.width < c.x.x && c.x.x + c.x.width < c.a.x, 'splitter, reviewers, aggregator')
+  assert.ok(c.x.y < c.t.y && c.t.y < c.c.y, 'the reviewers keep the order they had, top to bottom')
+  assert.ok(Math.abs((c.s.y + 36) - (c.t.y + 36)) <= 1 && Math.abs(c.a.y - c.s.y) <= 1, 'the one at each end is level with the middle one')
+  assert.equal(o.asked.length, 1)
+  assert.deepEqual(shape(o.sent()), shape(DEEP))
+})
+
+test('Arrange on the deep review built from nothing with the pointer leaves no card over another or label over a card', async t => {
+  const o = await world(t)
+  await newWorkflow(o, 'Deep Review')
+  for (const label of ['Splitter', ...REVIEWERS, 'Aggregator']) await addNodeByPointer(o, label, label === 'Security' ? 'p2' : 'p1')
+  for (const r of REVIEWERS) {
+    await linkByPointer(o, 'Splitter', r)
+    await setEdgeByPointer(o, { handoff: 'h3' })
+    await linkByPointer(o, r, 'Aggregator')
+    await setEdgeByPointer(o, { handoff: 'h4' })
+  }
+  await o.card('Aggregator').click()
+  await o.panel.getByRole('group', { name: 'Gathers' }).getByRole('button', { name: 'On' }).click()
+  await o.settled()
+  const before = shape(o.sent())
+  await arrange(o)
+  const p = await placed(o)
+  assertClear(p)
+  assert.ok(leftmost(p, 'wfn-n1'.slice(4)), 'the entry is leftmost')
+  assert.deepEqual(shape(o.sent()), before)
+  const x = label => o.card(label).evaluate(c => c.offsetLeft)
+  assert.ok(await x('Splitter') < await x('Correctness') && await x('Correctness') === await x('Tests') && await x('Tests') < await x('Aggregator'))
+})
+
+test('a node is in the column of the longest way to it from the entry, and an edge that closes a loop is set aside', async t => {
+  /* a to b to c to b again, and c on to d; and a longer way to d from a than the short one. */
+  const o = await world(t, { workflows: [flow([node('d', 'D', 'p1', 100, 100), node('c', 'C', 'p1', 300, 700), node('b', 'B', 'p1', 900, 300), node('a', 'A', 'p1', 1500, 900)],
+    [edge('ab', 'a', 'b', 'h1'), edge('bc', 'b', 'c', 'h1'), edge('cb', 'c', 'b', 'h2'), edge('cd', 'c', 'd', 'h1'), edge('ad', 'a', 'd', 'h2')], 'a')] })
+  await arrange(o)
+  const p = await placed(o), x = id => p.cards[id].x
+  assert.ok(x('a') < x('b') && x('b') < x('c') && x('c') < x('d'), 'by the longest way, a to b to c to d, and not by the short one a to d')
+  assertClear(p)
+  assert.ok(leftmost(p, 'a'))
+  /* An edge back to the entry from further on does not make the entry a later column, and its label, which is in the
+     middle of the way back, is not over a card in between: the card is moved off the line. */
+  for (const names of ['abc', 'abcd']) {
+    const ids = [...names], loop = ids.slice(1).map((id, i) => edge(`${ids[i]}${id}`, ids[i], id, 'h1')).concat(ids.slice(2).map(id => edge(`${id}a`, id, 'a', 'h2')))
+    const back = await world(t, { workflows: [flow(ids.map((id, i) => node(id, id.toUpperCase(), 'p1', 100 * (ids.length - i), 100 * i)), loop, 'a')] })
+    await arrange(back)
+    const q = await placed(back)
+    assertClear(q, names)
+    ids.slice(1).forEach((id, i) => assert.ok(q.cards[ids[i]].x < q.cards[id].x, `${ids[i]} before ${id}`))
+    assert.ok(leftmost(q, 'a'))
+  }
+})
+
+test('the nodes of a column are ordered to cross fewer edges, and keep their order top to bottom, and then by id, where that crosses no more', async t => {
+  /* x above y, but q above p while x leads to p and y to q: crossed. */
+  const o = await world(t, { workflows: [flow([node('e', 'Entry', 'p1', 100, 400), node('x', 'X', 'p1', 600, 100), node('y', 'Y', 'p1', 600, 600), node('q', 'Q', 'p1', 1200, 100), node('p', 'P', 'p1', 1200, 600),
+    node('b2', 'B2', 'p1', 1800, 300), node('a2', 'A2', 'p1', 1800, 300), node('b1', 'B1', 'p1', 1800, 900)],
+  [edge('ex', 'e', 'x', 'h1'), edge('ey', 'e', 'y', 'h1'), edge('xp', 'x', 'p', 'h1'), edge('yq', 'y', 'q', 'h1'),
+    edge('pb', 'p', 'b1', 'h1'), edge('pa', 'p', 'a2', 'h1'), edge('pc', 'p', 'b2', 'h1')], 'e')] })
+  await arrange(o)
+  const p = await placed(o), y = id => p.cards[id].y
+  assert.ok(y('x') < y('y') && y('p') < y('q'), 'p follows x, and q follows y')
+  /* a2 and b2 were at the same height, and go in order of id; b1 was below them. */
+  assert.ok(y('a2') < y('b2') && y('b2') < y('b1'), 'by where they were, then by id')
+  assertClear(p)
+})
+
+/* The ids of each column, left to right, each top to bottom. */
+const columnsOf = p => {
+  const cols = {}
+  for (const [id, r] of Object.entries(p.cards)) (cols[Math.round(r.x)] ||= []).push([r.y, id])
+  return Object.keys(cols).sort((a, b) => a - b).map(x => cols[x].sort((a, b) => a[0] - b[0]).map(([, id]) => id))
+}
+/* A workflow of nodes n0 and on, at the heights given, with an edge for each pair of ids. */
+const web = (heights, pairs) => flow(heights.map((y, i) => node(`n${i}`, `N${i}`, 'p1', 100 + i * 40, y)), pairs.map(([a, b]) => edge(`e${a}_${b}`, `n${a}`, `n${b}`, 'h1')), 'n0')
+
+test('a column is ordered by what it leads to as well as by what leads to it, and by the order of fewest crossings the sweeps found', async t => {
+  /* n1 and n2 are level and both follow n0, and n2 leads to n4 as well, which n0 leads to over the head of both. */
+  const little = await world(t, { workflows: [web([0, 900, 900, 300, 400], [[0, 1], [0, 2], [0, 4], [1, 3], [2, 3], [2, 4]])] })
+  await arrange(little)
+  assert.deepEqual(columnsOf(await placed(little)), [['n0'], ['n2', 'n1'], ['n4', 'n3']])
+
+  /* Ten nodes and eighteen edges, of which n3 is led to by none. */
+  const many = await world(t, { workflows: [web([900, 700, 500, 700, 300, 500, 500, 500, 100, 900],
+    [[0, 1], [0, 2], [0, 6], [0, 7], [0, 9], [1, 4], [1, 5], [1, 7], [2, 4], [2, 6], [2, 7], [2, 8], [3, 5], [3, 8], [4, 6], [4, 7], [5, 6], [5, 7]])] })
+  await arrange(many)
+  assert.deepEqual(columnsOf(await placed(many)), [['n0', 'n3'], ['n2', 'n9', 'n1'], ['n8', 'n4', 'n5'], ['n6', 'n7']])
+})
+
+test('a row leaves room for the loops of the node below it, and the top row for its own', async t => {
+  const o = await world(t, { workflows: [flow([node('a', 'A', 'p1', 100, 40), node('b1', 'B1', 'p1', 700, 100), node('b2', 'B2', 'p1', 700, 160), node('c', 'C', 'p1', 1300, 100)],
+    [edge('ab1', 'a', 'b1', 'h1'), edge('ab2', 'a', 'b2', 'h1'), edge('b1c', 'b1', 'c', 'h1'), edge('b2c', 'b2', 'c', 'h1'),
+      edge('al1', 'a', 'a', 'h1'), edge('al2', 'a', 'a', 'h2', { limit: 4 }), edge('bl1', 'b2', 'b2', 'h1'), edge('bl2', 'b2', 'b2', 'h2'), edge('bl3', 'b2', 'b2', 'h1', { limit: 5 })], 'a')] })
+  await arrange(o)
+  const p = await placed(o)
+  assertClear(p)
+  assert.ok(p.cards.b2.y - (p.cards.b1.y + p.cards.b1.height) >= 21 + 30 * 3, 'room above b2 for its three loops')
+  assert.ok(Math.min(...['al1', 'al2'].map(e => p.chips[e].y)) >= 0, 'the first node\'s loops are on the canvas')
+  assert.ok(p.cards.a.y - Math.min(...['al1', 'al2'].map(e => p.chips[e].y)) >= 40, 'and above it')
+
+  /* Where it is alone in the row at the top, the row is moved down for them. */
+  const top = await world(t, { workflows: [flow([node('a', 'A', 'p1', 100, 40), node('b', 'B', 'p1', 700, 40)], [edge('ab', 'a', 'b', 'h1'), edge('l1', 'a', 'a', 'h1'), edge('l2', 'a', 'a', 'h2'), edge('l3', 'a', 'a', 'h1', { limit: 4 })], 'a')] })
+  await arrange(top)
+  const q = await placed(top)
+  assertClear(q, 'top')
+  assert.ok(q.cards.a.y >= 21 + 30 * 3, `at ${q.cards.a.y}, with room above for three loops`)
+})
+
+test('nodes the entry does not lead to go in a row below, in the order of where they were', async t => {
+  const o = await world(t, { workflows: [{ ...LOOP, nodes: [...LOOP.nodes, node('n3', 'Orphan Two', 'p1', 1500, 100), node('n4', 'Orphan One', 'p1', 200, 900)], edges: [...LOOP.edges, edge('e3', 'n4', 'n2', 'h1'), edge('e4', 'n4', 'n4', 'h2'), edge('e5', 'n4', 'n4', 'h1'), edge('e6', 'n4', 'n4', 'h2', { limit: 4 })] }] })
+  await arrange(o)
+  const p = await placed(o), c = p.cards
+  assertClear(p)
+  assert.equal(c.n3.y, c.n4.y, 'in one row')
+  assert.ok(c.n3.y > c.n1.y + c.n1.height + 40, 'below the rest')
+  assert.ok(c.n4.x < c.n3.x, 'in the order they were in, left to right')
+  assert.ok(leftmost(p, 'n1') || c.n1.x === c.n4.x, 'the entry is leftmost')
+  assert.equal(c.n4.x, c.n1.x)
+})
+
+test('Arrange puts ends beside the nodes that lead to them, smaller, and keeps a long edge\'s label off the cards between', async t => {
+  const long = { ...ENDED, nodes: [...ENDED.nodes, node('n5', 'Fixer', 'p1', 1400, 100)], edges: [...ENDED.edges, edge('e5', 'n1', 'n3', 'h4'), edge('e6', 'n2', 'n5', 'h1')] }
+  const o = await world(t, { workflows: [long] })
+  await arrange(o)
+  const p = await placed(o), c = p.cards
+  assertClear(p)
+  assert.ok(leftmost(p, 'n1'))
+  assert.equal(c.n3.x, c.n4.x, 'both ends in one column')
+  assert.ok(c.n3.x > c.n2.x + c.n2.width, 'to the right of the reviewer')
+  assert.deepEqual([Math.round(c.n3.width), Math.round(c.n3.height)], [168, 52])
+  assert.ok(Math.abs((c.n3.x + c.n3.width / 2) - (c.n5.x + c.n5.width / 2)) <= 1, 'an end is centred on the column with a node')
+  assert.equal(o.asked.length, 1)
+})
+
+test('where the columns do not fit, their gaps tighten, and where they still do not nothing moves and a toast says so', async t => {
+  const chain = n => flow(Array.from({ length: n }, (_, i) => node(`n${i}`, `Step ${i}`, 'p1', 80 + i * 20, 200 + i * 50)), Array.from({ length: n - 1 }, (_, i) => edge(`e${i}`, `n${i}`, `n${i + 1}`, 'h3')))
+  const tight = await world(t, { workflows: [chain(10)] })
+  await tight.page.setViewportSize({ width: 2000, height: 900 })
+  await arrange(tight)
+  const p = await placed(tight), cards = Object.values(p.cards).sort((a, b) => a.x - b.x), widest = Math.max(...Object.values(p.chips).map(r => r.width))
+  assertClear(p)
+  const gaps = cards.slice(1).map((r, i) => r.x - (cards[i].x + cards[i].width))
+  assert.ok(gaps.every(g => g >= widest + 24 && g < widest + 64), `gaps of ${gaps} are tightened but hold their labels`)
+  assert.ok(cards.at(-1).x + cards.at(-1).width <= 4000 - 60)
+  assert.ok(await zoomOf(tight) < 1, 'and the canvas is zoomed out to show it')
+  const view = await tight.page.locator('.wscroll').evaluate(el => ({ ...el.getBoundingClientRect().toJSON(), width: el.clientWidth }))
+  for (const r of await tight.page.locator('#wfcanvas .wnode').evaluateAll(all => all.map(el => el.getBoundingClientRect().toJSON()))) assert.ok(r.left >= view.x && r.right <= view.x + view.width, 'every card is in the pane')
+
+  const o = await world(t, { workflows: [chain(11)] })
+  const before = await positions(o)
+  await arrangeButton(o).click()
+  await o.toast.getByText('The nodes do not fit the canvas, so none was moved').waitFor()
+  assert.equal(await o.toast.getByRole('button', { name: 'Undo' }).count(), 0)
+  assert.deepEqual(await positions(o), before)
+  assert.equal(o.asked.length, 0)
+})
+
+test('where the rows do not fit, they tighten, and where they still do not nothing moves', async t => {
+  const fan = n => flow([node('r', 'Root', 'p1', 80, 200), ...Array.from({ length: n }, (_, i) => node(`k${i}`, `Kid ${i}`, 'p1', 700, 100 + i * 80))], Array.from({ length: n }, (_, i) => edge(`e${i}`, 'r', `k${i}`, 'h3')))
+  const tight = await world(t, { workflows: [fan(20)] })
+  await arrange(tight)
+  const p = await placed(tight), kids = Object.entries(p.cards).filter(([id]) => id !== 'r').map(([, r]) => r).sort((a, b) => a.y - b.y)
+  assert.deepEqual(kids.map(r => r.x).filter((x, i, all) => x !== all[0]), [])
+  const gaps = kids.slice(1).map((r, i) => r.y - (kids[i].y + kids[i].height))
+  assert.ok(gaps.every(g => g >= 24 && g < 56), `gaps of ${gaps} are tightened`)
+  assert.ok(kids.at(-1).y + 72 <= 2400 - 60)
+  const o = await world(t, { workflows: [fan(26)] })
+  const before = await positions(o)
+  await arrangeButton(o).click()
+  await o.toast.getByText('do not fit the canvas').waitFor()
+  assert.deepEqual(await positions(o), before)
+  assert.equal(o.asked.length, 0)
+})
+
+test('Undo puts every node back where it was and only that, with one more save, and arranging what is arranged does nothing', async t => {
+  const o = await world(t, { workflows: [{ ...ENDED, nodes: [...ENDED.nodes, node('n5', 'Loose', 'p1', 1700, 1500)] }] })
+  const before = await positions(o)
+  await arrange(o)
+  const arranged = await positions(o)
+  assert.notDeepEqual(arranged, before)
+  assert.equal(o.asked.length, 1)
+  /* Something else is changed before Undo is pressed: Undo is not the whole workflow put back. */
+  await o.card('Loose').click()
+  const label = o.panel.getByLabel('Label', { exact: true })
+  await label.fill('Renamed')
+  await label.press('Enter')
+  await o.toast.getByRole('button', { name: 'Undo' }).click()
+  await o.settled()
+  assert.deepEqual(await positions(o), before)
+  assert.equal(o.asked.length, 3, 'one for the name and one for the undo')
+  assert.equal(o.sent().nodes.find(n => n.id === 'n5').label, 'Renamed')
+  assert.deepEqual(Object.fromEntries(o.sent().nodes.map(n => [n.id, [n.x, n.y]])), before)
+  assert.deepEqual(Object.keys(o.sent().nodes.find(n => n.id === 'n3')).sort(), ['end', 'id', 'label', 'x', 'y'])
+
+  /* Arranged, and arranged again: nothing moves, nothing is sent. */
+  await arrange(o)
+  assert.equal(o.asked.length, 4)
+  await arrangeButton(o).click()
+  await o.toast.getByText('The nodes are arranged already').waitFor()
+  await o.settled()
+  assert.equal(o.asked.length, 4)
+  assert.deepEqual(await positions(o), arranged)
+})
+
+test('Arrange is for a workflow with two nodes, and is not on a run', async t => {
+  const o = await world(t, { workflows: [{ ...LOOP, id: 'w1', nodes: [LOOP.nodes[0]], edges: [] }, { ...LOOP, id: 'w2', name: 'Empty', nodes: [], edges: [], entry: '' }] })
+  assert.equal(await arrangeButton(o).isDisabled(), true, 'one node')
+  await o.page.getByRole('button', { name: /^Empty/ }).click()
+  assert.equal(await arrangeButton(o).isDisabled(), true, 'none')
+  await o.panel.getByRole('button', { name: 'Add Node' }).click()
+  await o.page.waitForFunction(() => document.activeElement?.dataset?.keep?.endsWith('-label'))
+  await o.page.keyboard.press('Escape')
+  assert.equal(await arrangeButton(o).isDisabled(), true, 'one node')
+  await o.panel.getByRole('button', { name: 'Add Node' }).click()
+  await o.page.waitForFunction(() => document.activeElement?.dataset?.keep?.endsWith('-label'))
+  await o.page.keyboard.press('Escape')
+  assert.equal(await arrangeButton(o).isDisabled(), false, 'two nodes')
+  await o.settled()
+
+  const r = await runWorld(t, [RUN('r1')])
+  await openRun(r)
+  assert.equal(await arrangeButton(r).count(), 0)
+  assert.deepEqual(await bar(r).getByRole('button').evaluateAll(all => all.map(b => b.getAttribute('aria-label') || b.textContent)), ['Zoom Out', '100%, Back to 100%', 'Zoom In', 'Fit'])
 })

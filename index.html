@@ -4372,6 +4372,13 @@ const wfChipText = (e, run, w) => {
 };
 let wfMeasure = null;
 const wfN = v => Math.round(v * 10) / 10;
+/* Readies what the text of a chip is measured with. */
+function wfFont() {
+  wfMeasure ||= document.createElement('canvas').getContext('2d');
+  wfMeasure.font = `500 11.5px ${getComputedStyle(document.body).fontFamily}`;
+}
+/* How wide an edge's chip is: its text, its padding and the mark of a problem with it, to the most a chip is. */
+const wfChipWide = (e, w, run, probs) => Math.min(CHIP_MAX, Math.ceil(wfMeasure.measureText(wfChipText(e, run, w)).width) + 22 + (probs.some(p => p.edge === e.id) ? 16 : 0));
 /* Where a line from the centre of a card towards a point leaves the card, just outside its border. */
 function wfBorder(c, tx, ty) {
   const l = Math.hypot(tx - c.x, ty - c.y), dx = l < 1 ? 1 : (tx - c.x) / l, dy = l < 1 ? 0 : (ty - c.y) / l;
@@ -4384,11 +4391,10 @@ function wfBorder(c, tx, ty) {
    other edges that would meet are then moved apart, up and down, and every chip is kept on the canvas. */
 function wfGeometry(w, run) {
   const byId = Object.fromEntries(w.nodes.map(n => [n.id, n])), probs = run ? wfHeldAt(run).edge : wfProblems(w), groups = {}, out = {}, wide = {};
-  wfMeasure ||= document.createElement('canvas').getContext('2d');
-  wfMeasure.font = `500 11.5px ${getComputedStyle(document.body).fontFamily}`;
+  wfFont();
   for (const e of w.edges) if (byId[e.from] && byId[e.to]) {
     (groups[[e.from, e.to].sort().join('\n')] ||= []).push(e);
-    wide[e.id] = Math.min(CHIP_MAX, Math.ceil(wfMeasure.measureText(wfChipText(e, run, w)).width) + 22 + (probs.some(p => p.edge === e.id) ? 16 : 0));
+    wide[e.id] = wfChipWide(e, w, run, probs);
   }
   for (const [key, list] of Object.entries(groups)) {
     const [a, b] = key.split('\n');
@@ -4471,14 +4477,15 @@ function wfCanvas(w, run) {
   return `<div class="wsize" style="width:${WF_W * z}px;height:${WF_H * z}px"><div class="wcanvas ${run ? 'run' : ''} ${wfPan?.moved && !wfPan.done ? 'panning' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px${z === 1 ? '' : `;transform:scale(${z})`}"><svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div></div>`;
 }
 /* The buttons over a corner of the canvas's pane: zoom out, how far it is zoomed, which returns it to 100%, zoom in,
-   and Fit. */
-function wfBar(w) {
+   Fit and, on a workflow and not a run, Arrange. */
+function wfBar(w, run) {
   const pct = Math.round(wfZoomOf(w.id) * 100);
   return `<div class="wbar" role="group" aria-label="Canvas">
     <button class="btn" data-act="wfZoom" data-to="out" title="Zoom Out" aria-label="Zoom Out">−</button>
     <button class="btn" data-act="wfZoom" data-to="reset" title="Back to 100%" aria-label="${pct}%, Back to 100%">${pct}%</button>
     <button class="btn" data-act="wfZoom" data-to="in" title="Zoom In" aria-label="Zoom In">+</button>
-    <button class="btn" data-act="wfFit" title="Show every card">Fit</button></div>`;
+    <button class="btn" data-act="wfFit" title="Show every card">Fit</button>
+    ${run ? '' : `<button class="btn" data-act="wfArrange" ${w.nodes.length < 2 ? 'disabled title="Needs two nodes"' : 'title="Place every node, left to right from the entry"'}>Arrange</button>`}</div>`;
 }
 /* Sets where the cards, curves and chips of the workflow shown are, as the canvas would draw them, without drawing the page. */
 function wfPlace() {
@@ -4585,7 +4592,7 @@ function viewWorkflows() {
     : `<div class="wgone">${esc(x.name)}<span>removed</span></div>`).join('');
   const list = `<section class="pane list" data-scroll="wf-list"><div class="kbnav"><div class="label">Workflows</div>${rows || '<p class="gline">No workflows yet.</p>'}</div>${w ? `<div class="wnew"><button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button></div>` : ''}</section>`;
   if (!w) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner wempty"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p><button class="btn go" data-act="wfNew">${ICONS.plus}New Workflow</button></div></section></div>`;
-  if (run) return `<div class="split narrow">${list}<section class="wf"><div class="wpane">${wfBar(w)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
+  if (run) return `<div class="split narrow">${list}<section class="wf"><div class="wpane">${wfBar(w, run)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
   const on = state.wfPick ? `-${state.wfPick.kind}-${state.wfPick.id}` : '';
   return `<div class="split narrow">${list}<section class="wf"><div class="wpane">${wfBar(w)}<div class="wscroll" data-scroll="wf-canvas-${esc(w.id)}">${wfCanvas(w)}</div></div><aside class="wpanel" data-scroll="wf-panel-${esc(w.id + on)}">${wfPanel(w)}</aside></section></div>`;
 }
@@ -4926,6 +4933,112 @@ function wfSpot(w, n) {
   for (const [gx, gy] of [[360, 110], [24, 24]])
     for (let y = y0 + 40; y + s.h <= y1; y += 20) for (let x = x0 + 40; x + s.w <= x1; x += 20) if (clear(x, y, gx, gy)) return { x, y };
   return wfClamp(x0 + 40, y0 + 40, n);
+}
+/* The canvas's edge, left clear when nodes are arranged. */
+const WF_MARGIN = 60;
+/* Where each node of a workflow goes when it is arranged, by id, or null where they do not fit the canvas, given how
+   wide each edge's chip is. A node's column is the longest way to it from the entry that takes no edge closing a
+   loop; the nodes of a column are ordered to cross fewer edges, and keep the order they had, top to bottom, where that
+   does not; a column is as far from the last as the widest chip between them needs, and a row as far from the last as
+   a node's loops on itself need. A column an edge passes over holds a place for it, which is level with it, and the
+   column moves for that. What the entry does not lead to goes in a row below. The gaps are as wide as there is room
+   for, and no narrower than the labels and loops need. */
+function wfLayout(w, wide) {
+  const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), next = {}, loops = {};
+  for (const e of w.edges) if (by[e.from] && by[e.to]) {
+    if (e.from === e.to) loops[e.from] = (loops[e.from] || 0) + 1;
+    else (next[e.from] ||= []).push(e);
+  }
+  const walking = {}, post = [], back = new Set(), col = {};
+  const walk = id => {
+    walking[id] = 1;
+    for (const e of next[id] || []) { if (walking[e.to] === 1) back.add(e.id); else if (!walking[e.to]) walk(e.to); }
+    walking[id] = 2;
+    post.push(id);
+  };
+  if (by[w.entry]) { col[w.entry] = 0; walk(w.entry); }
+  for (const id of post.reverse()) for (const e of next[id] || []) if (!back.has(e.id)) col[e.to] = Math.max(col[e.to] ?? 0, col[id] + 1);
+
+  const cmp = (a, b) => a.localeCompare(b, 'en', { numeric: true }), was = {}, tall = {}, layers = [], segs = [], over = {};
+  for (const n of w.nodes) if (n.id in col) { (layers[col[n.id]] ||= []).push(n.id); was[n.id] = n.y; tall[n.id] = wfSize(n).h; }
+  layers.forEach((_, c) => { segs[c] = []; });
+  for (const e of w.edges) if (e.from in col && e.to in col && e.from !== e.to) {
+    const [lo, hi] = col[e.from] < col[e.to] ? [e.from, e.to] : [e.to, e.from];
+    let from = lo;
+    for (let c = col[lo] + 1; c <= col[hi]; c++) {
+      const to = c === col[hi] ? hi : `${e.id}~${c}`;
+      if (to !== hi) { layers[c].push(to); was[to] = by[lo].y; tall[to] = CHIP_H; over[to] = { lo, hi, c }; }
+      segs[c - 1].push([from, to]);
+      from = to;
+    }
+  }
+  layers.forEach(l => l.sort((a, b) => was[a] - was[b] || cmp(a, b)));
+  const places = () => { const at = {}; layers.forEach(l => l.forEach((id, i) => { at[id] = i; })); return at; };
+  const crossed = at => segs.reduce((n, list) => n + list.reduce((m, [a, b], i) => m + list.slice(i + 1).filter(([c, d]) => (at[a] - at[c]) * (at[b] - at[d]) < 0).length, 0), 0);
+  /* Orders a column by the mean place of what it joins in the column beside it, and the same order where that is the same. */
+  const sweep = (c, joins) => {
+    const at = places(), near = {};
+    for (const [a, b] of segs[joins]) { const [id, to] = c > joins ? [b, a] : [a, b]; (near[id] ||= []).push(at[to]); }
+    const mean = id => near[id] ? near[id].reduce((s, v) => s + v, 0) / near[id].length : at[id];
+    layers[c].sort((a, b) => mean(a) - mean(b) || at[a] - at[b]);
+  };
+  let best = layers.map(l => [...l]), fewest = crossed(places());
+  for (let round = 0; round < 8 && fewest > 0; round++) {
+    for (let c = 1; c < layers.length; c++) sweep(c, c - 1);
+    for (let c = layers.length - 2; c >= 0; c--) sweep(c, c);
+    const n = crossed(places());
+    if (n < fewest) { fewest = n; best = layers.map(l => [...l]); }
+  }
+  best.forEach((l, c) => layers[c].splice(0, l.length, ...l));
+
+  const gap = ([least, most], t) => Math.floor(least + t * (most - least)), fits = (end, limit) => { for (let k = 16; k >= 0; k--) if (end(k / 16) <= limit) return k / 16; return -1; };
+  const room = id => loops[id] ? 21 + 30 * loops[id] : 0;
+  const lost = w.nodes.filter(n => !(n.id in col)).map(n => n.id).sort((a, b) => by[a].x - by[b].x || cmp(a, b));
+  const lostRoom = Math.max(0, ...lost.map(room)), lostTall = Math.max(0, ...lost.map(id => wfSize(by[id]).h));
+  const slot = places(), colOf = id => over[id]?.c ?? col[id];
+  const rows = t => {
+    const stacks = layers.map(l => { let y = 0; return { tops: l.map((id, i) => { y += i ? gap([Math.max(24, room(id)), Math.max(56, room(id))], t) : 0; const top = y; y += tall[id]; return top; }), span: y }; });
+    const shift = layers.map(() => 0), mid = id => stacks[colOf(id)].tops[slot[id]] - stacks[colOf(id)].span / 2 + tall[id] / 2 + shift[colOf(id)];
+    for (let round = 0; round < 4; round++) layers.forEach((l, c) => {
+      const held = l.filter(id => over[id]);
+      if (held.length) shift[c] += held.reduce((sum, id) => { const { lo, hi } = over[id]; return sum + mid(lo) + (mid(hi) - mid(lo)) * (c - col[lo]) / (col[hi] - col[lo]) - mid(id); }, 0) / held.length;
+    });
+    const top = layers.length ? Math.min(...stacks.map((s, c) => shift[c] - s.span / 2 - room(layers[c][0]))) : 0, line = WF_MARGIN - top;
+    const bottom = line + Math.max(0, ...stacks.map((s, c) => shift[c] + s.span / 2)), below = layers.length ? bottom + gap([Math.max(48, lostRoom), Math.max(96, lostRoom)], t) : WF_MARGIN + lostRoom;
+    return { stacks, shift, line, below, end: lost.length ? below + lostTall : bottom };
+  };
+  const colWide = layers.map(l => Math.max(...l.filter(id => by[id]).map(id => wfSize(by[id]).w)));
+  const between = (a, b) => Math.max(0, ...w.edges.filter(e => (e.from === a && e.to === b) || (e.from === b && e.to === a)).map(e => wide[e.id] || 0));
+  const apart = layers.map((_, c) => Math.max(0, ...w.edges.filter(e => e.from in col && e.to in col && Math.min(col[e.from], col[e.to]) === c && Math.max(col[e.from], col[e.to]) === c + 1).map(e => wide[e.id] || 0)));
+  const across = t => {
+    let x = WF_MARGIN;
+    const left = colWide.map((width, c) => { const at = x; x += width + (c < colWide.length - 1 ? gap([Math.max(40, apart[c] + 24), Math.max(80, apart[c] + 64)], t) : 0); return at; });
+    let r = WF_MARGIN;
+    const row = lost.map((id, i) => { const at = r; r += wfSize(by[id]).w + (i < lost.length - 1 ? gap([Math.max(24, between(id, lost[i + 1]) + 24), Math.max(56, between(id, lost[i + 1]) + 64)], t) : 0); return at; });
+    return { left, row, end: Math.max(x, r) };
+  };
+  const ty = fits(t => rows(t).end, WF_H - WF_MARGIN), tx = fits(t => across(t).end, WF_W - WF_MARGIN);
+  if (ty < 0 || tx < 0) return null;
+  const down = rows(ty), right = across(tx), out = {};
+  layers.forEach((l, c) => l.forEach((id, i) => {
+    if (by[id]) out[id] = { x: right.left[c] + Math.floor((colWide[c] - wfSize(by[id]).w) / 2), y: Math.round(down.line + down.shift[c] - down.stacks[c].span / 2 + down.stacks[c].tops[i]) };
+  }));
+  lost.forEach((id, i) => { out[id] = { x: right.row[i], y: Math.round(down.below + (lostTall - wfSize(by[id]).h) / 2) }; });
+  return out;
+}
+/* Puts every node of the workflow shown where wfLayout says, as one change, and shows the whole of them; says so where
+   they do not fit, or are already there. The toast puts each node back where it was. */
+function arrangeNodes() {
+  const w = workflowOf(state.wfSel);
+  if (!w || w.nodes.length < 2) return;
+  wfFont();
+  const probs = wfProblems(w), at = wfLayout(w, Object.fromEntries(w.edges.map(e => [e.id, wfChipWide(e, w, null, probs)]))), was = Object.fromEntries(w.nodes.map(n => [n.id, { x: n.x, y: n.y }]));
+  if (!at) { toast('The nodes do not fit the canvas, so none was moved'); return; }
+  if (w.nodes.every(n => n.x === at[n.id].x && n.y === at[n.id].y)) { toast('The nodes are arranged already'); return; }
+  wfChange(w.id, x => { for (const n of x.nodes) Object.assign(n, at[n.id]); });
+  render();
+  wfFit();
+  toast('Arranged the nodes', () => wfChange(w.id, x => { for (const n of x.nodes) if (was[n.id]) Object.assign(n, was[n.id]); }));
 }
 /* Adds a node to the workflow shown, on the default profile, or an end, a success, and opens it with its label
    ready to be typed over. The first node of a workflow that is not an end is its entry. */
@@ -5679,6 +5792,7 @@ const actions = {
     return false;
   },
   wfFit: () => { wfFit(); return false; },
+  wfArrange: () => { arrangeNodes(); return false; },
   wfNew: () => { addWorkflow(); return false; },
   wfNode: d => { state.wfPick = { kind: 'node', id: d.id }; },
   wfEdge: d => { state.wfPick = { kind: 'edge', id: d.id }; },
