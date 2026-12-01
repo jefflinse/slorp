@@ -63,7 +63,7 @@ const brief = r => {
    what Slorp refuses one for, and records every request made of them. A test can set the check's problems for a workflow, have the next save refused with a
    reason or held until it is let go, hold each read of the sessions with what it had when it was asked for until
    it is let go, and publish a snapshot. Given runs, it keeps them whole and lists them briefly in the snapshot,
-   starts one as asked, answers what one holds, stops one, and records each of those requests; o.next refuses the
+   starts one as asked, with a node bound to a session where it is asked for one, answers what one holds, stops one, and records each of those requests, and each reply sent to a session; o.next refuses the
    next of them with a status and a body. o.holdWhole holds the next read of a run whole until it is let go, and
    o.failRead fails it with a reason; each such read is recorded. The page fails the test on any page or console
    error. */
@@ -73,7 +73,7 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
     problems: structuredClone(problems) }
   if (bare) { delete data.knowledge.workflows; delete data.problems }
   const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, holdReads: false, heldReads: [], events: [], errors: [], allowed: [],
-    runs: runs && structuredClone(runs), runAsked: [], next: null, runSeq: 0, holdWhole: false, releaseWhole: null, runReads: [] }
+    runs: runs && structuredClone(runs), runAsked: [], replied: [], next: null, runSeq: 0, holdWhole: false, releaseWhole: null, runReads: [] }
   const runOf = id => o.runs?.find(r => r.id === id)
   const kept = () => data.knowledge.workflows
   const read = async req => { let body = ''; for await (const chunk of req) body += chunk; return body ? JSON.parse(body) : null }
@@ -106,7 +106,8 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
       if (o.next) { const { status, body: said } = o.next; o.next = null; res.writeHead(status, { 'content-type': typeof said === 'string' ? 'text/plain' : 'application/json' }); res.end(typeof said === 'string' ? said : JSON.stringify(said)); return }
       if (req.url === '/api/runs') {
         const w = kept().find(x => x.id === body.workflow), id = `r${++o.runSeq}`
-        o.runs.unshift(RUN(id, { graph: structuredClone(w), dir: body.dir, effort: body.effort, input: body.input, startedAt: ago(0), nodes: { [w.entry]: { state: 'starting', entered: 0 } } }))
+        const nodes = body.from ? { [body.from.node]: { state: 'resting', session: body.from.session, entered: 1, bound: true } } : { [w.entry]: { state: 'starting', entered: 0 } }
+        o.runs.unshift(RUN(id, { graph: structuredClone(w), dir: body.dir, effort: body.effort, input: body.input, startedAt: ago(0), nodes }))
         json(202, { id }); return
       }
       const r = runOf(ofRun[1])
@@ -120,6 +121,8 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
       if (o.failRead) { const why = o.failRead; o.failRead = ''; res.writeHead(500, { 'content-type': 'text/plain' }); res.end(why); return }
       if (o.holdWhole) { o.holdWhole = false; await new Promise(resolve => { o.releaseWhole = resolve }) }
       json(200, runOf(ofRun[1]))
+    } else if (/^\/api\/sessions\/[^/]+\/reply$/.test(req.url) && req.method === 'POST') {
+      o.replied.push({ to: req.url.split('/')[3], ...await read(req) }); json(202, {})
     } else if (req.url === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n'); o.events.push(res)
     } else if (req.url === '/api/sessions' && req.method === 'GET') {
@@ -2053,4 +2056,227 @@ test('a node of a workflow whose profiles ask, whatever they set, carries no mar
   assert.equal(await unasked(o).count(), 0)
   await openRun(o)
   assert.equal(await unasked(o).count(), 0)
+})
+
+/* A session the user has been working with by hand, with something to send on, beside the workflows it may be sent to. */
+const YOURS = () => session('ses_you', 'Cache work', { lastPrompt: 'Add a cache', lastReply: 'I added the cache.\n\nDone.', cwd: '/work/mine', effort: 'e1' })
+const fromWorld = (t, more = {}) => world(t, { workflows: [LOOP, { ...ENDED, id: 'w2', name: 'Loop With Ends' }], runs: [], efforts: [{ id: 'e1', name: 'Cache', dirs: ['/work/mine'] }],
+  sessions: [YOURS(), session('ses_other', 'Reviewer elsewhere', { effort: '' })], ...more })
+const DRAFT = 'Review this:\nI added the cache.\n\nDone.\n\nEnd with CHANGES REQUIRED or WORK APPROVED.'
+/* Opens a session's Send To dialog, and what is in it. */
+async function sendTo(o, id = 'ses_you') {
+  await o.page.evaluate(id => { showSession(id); render() }, id)
+  await o.page.getByRole('button', { name: 'Send To…', exact: true }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'Send To Another Session' })
+  await dialog.waitFor()
+  return { dialog, to: dialog.getByLabel('Send to', { exact: true }), how: dialog.getByLabel('Send it', { exact: true }), handoff: dialog.getByLabel('Handoff', { exact: true }), message: dialog.locator('textarea[name=text]'),
+    go: dialog.locator('button.go') }
+}
+const runDialog = (o, name) => o.page.getByRole('dialog', { name: `Run ${name}` })
+const texts = locator => locator.locator('option').allInnerTexts()
+
+test('Send To lists each workflow in a group, and a second choice of the workflow\'s input or each node that has a session and not an end', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  assert.deepEqual(await d.to.locator('optgroup').evaluateAll(els => els.map(el => [el.label, [...el.querySelectorAll('option')].map(x => x.textContent)])), [
+    ['Open Sessions', ['Reviewer elsewhere · Claude Code · idle']], ['Workflows', ['Implement and Review', 'Loop With Ends']]])
+  assert.equal(await d.how.count(), 0)
+
+  await d.to.selectOption('workflow:w1')
+  assert.deepEqual(await texts(d.how), ['As Its Input', 'As the Node Implementer', 'As the Node Reviewer'])
+  assert.deepEqual([await d.how.inputValue(), await d.message.inputValue(), await d.handoff.count()], ['input', DRAFT, 1])
+  assert.equal(await d.go.innerText(), 'Continue…')
+  await d.message.fill('My own words')
+  await d.how.selectOption('node:n1')
+  await d.how.selectOption('input')
+  assert.equal(await d.message.inputValue(), 'My own words', 'what was written is kept while the session is a node')
+  await d.to.selectOption('workflow:w2')
+  assert.deepEqual(await texts(d.how), ['As Its Input', 'As the Node Implementer', 'As the Node Reviewer'], 'the ends Approved and Rejected are not nodes a session can be')
+  await d.how.selectOption({ label: 'As the Node Reviewer' })
+  assert.deepEqual([await d.handoff.count(), await d.message.count(), await d.how.inputValue()], [0, 0, 'node:n2'])
+  assert.match(await d.dialog.getByRole('status').textContent(), /Cache work becomes the node Reviewer for the run\. Its latest response goes along that node's edges/)
+  assert.match(await d.dialog.locator('.mfoot span').first().textContent(), /Opens the dialog to run Loop With Ends, with this session as Reviewer\./)
+  await d.to.selectOption('workflow:w1')
+  assert.deepEqual([await d.how.inputValue(), await d.handoff.count(), await d.message.count()], ['input', 1, 1], 'choosing another workflow starts again with its input')
+  await d.to.selectOption('ses_other')
+  assert.deepEqual([await d.how.count(), await d.message.inputValue(), await d.go.innerText()], [0, 'My own words', 'Send'])
+})
+
+test('Send To offers no workflow where there are none, and neither the group nor the choice in the dialog answering a run\'s held message', async t => {
+  const none = await fromWorld(t, { workflows: [] })
+  const d = await sendTo(none)
+  assert.equal(await d.to.locator('optgroup[label="Workflows"]').count(), 0)
+
+  const held = { id: 'h1', kind: 'limit', node: 'n2', edge: 'e2', text: 'The reviewer found:\nCache keys collide.\n\nCHANGES REQUIRED' }
+  const o = await fromWorld(t, { runs: [RUN('r1', { held: [held], nodes: { n1: { state: 'working', session: 'ses_a', entered: 2 }, n2: { state: 'resting', session: 'ses_b', entered: 2 } } })] })
+  await openRun(o)
+  await o.panel.locator('.wheld').getByRole('button', { name: 'Send…' }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'Held at Its Limit' })
+  await dialog.getByLabel(/^Message/).waitFor()
+  assert.deepEqual([await dialog.getByLabel('Send to', { exact: true }).count(), await dialog.getByLabel('Send it', { exact: true }).count(), await dialog.locator('optgroup, option[value^="workflow:"]').count()], [0, 0, 0])
+})
+
+test('sent as its input, the drafted message, the session\'s directory and its effort fill the run dialog, and the run starts as an ordinary one', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.handoff.selectOption('h2')
+  assert.equal(await d.message.inputValue(), 'The reviewer found:\nI added the cache.\n\nDone.')
+  await d.message.fill('The reviewer found:\nI added the cache.\n\nDone. Check the keys.')
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  assert.deepEqual([await dialog.getByLabel(/^Input/).inputValue(), await dialog.getByLabel('Directory').inputValue(), await dialog.getByLabel(/^File Under/).inputValue(), await dialog.locator('#run-from').count()],
+    ['The reviewer found:\nI added the cache.\n\nDone. Check the keys.', '/work/mine', 'e1', 0])
+  assert.equal(await dialog.getByLabel(/^Input/).getAttribute('required'), '')
+  assert.equal(o.runAsked.length, 0)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: 'The reviewer found:\nI added the cache.\n\nDone. Check the keys.', startRuntime: false } })
+  await o.page.locator('#wfcanvas.run').waitFor()
+  assert.equal(await o.status('Implementer').textContent(), 'starting')
+  assert.deepEqual(o.replied, [])
+
+  const again = await sendTo(o)
+  assert.deepEqual([await again.handoff.inputValue(), await again.to.inputValue()], ['h2', ''], 'the handoff is remembered, and the workflow is not a session that is')
+})
+
+test('sent as a node, the run dialog names the session and the node with an optional input, and starts with the session and the node', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.handoff.selectOption('h2')
+  await d.how.selectOption('node:n2')
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  const input = dialog.getByLabel(/^Input/)
+  assert.equal(await dialog.locator('#run-from').textContent(), "Cache work will be the node Reviewer. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.")
+  assert.deepEqual([await dialog.locator('label:has(textarea[name=input]) > span').textContent(), await input.inputValue(), await input.getAttribute('required'), await dialog.getByLabel('Directory').inputValue(), await dialog.getByLabel(/^File Under/).inputValue()],
+    ['Input optional; what {{input}} will be', '', null, '/work/mine', 'e1'])
+  assert.match(await dialog.locator('.mfoot span').first().textContent(), /^Each other node starts a session/)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: '', startRuntime: false, from: { node: 'n2', session: 'ses_you' } } })
+  await o.page.locator('#wfcanvas.run').waitFor()
+  assert.equal(await o.card('Reviewer').locator('.wm').textContent(), 'Your session · Cache work')
+
+  const next = await sendTo(o)
+  assert.equal(await next.handoff.inputValue(), 'h1', 'a session sent as a node remembers no handoff')
+  await next.to.selectOption('workflow:w1')
+  await next.how.selectOption('node:n1')
+  await next.go.click()
+  await runDialog(o, 'Implement and Review').getByLabel(/^Input/).fill('Use the strict rules')
+  await o.page.getByRole('button', { name: 'Start Run' }).click()
+  await runDialog(o, 'Implement and Review').waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o).body, { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: 'Use the strict rules', startRuntime: false, from: { node: 'n1', session: 'ses_you' } })
+})
+
+test('a refusal of a run begun from a session is listed in the run dialog, which stays open', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n1')
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  const problems = ['The session is at work.', 'Claude Code does not have the Slorp plugin, which tells Slorp how each turn ends.']
+  o.refuseNext(400, problems)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.getByRole('alert').waitFor()
+  assert.deepEqual(await dialog.locator('.wwhy li').allTextContents(), problems)
+  assert.deepEqual(posted(o).body.from, { node: 'n1', session: 'ses_you' })
+  assert.equal(await dialog.locator('#run-from').count(), 1)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(o.runAsked.length, 2)
+})
+
+test('a run dialog opened from the workflow after one begun from a session was cancelled is an ordinary one', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  await d.go.click()
+  await runDialog(o, 'Implement and Review').getByRole('button', { name: 'Cancel' }).click()
+  await o.page.evaluate(() => { state.wfRun = null; state.wfSel = 'w1'; go('workflows'); render() })
+  await o.panel.getByRole('button', { name: 'Run…' }).click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  assert.deepEqual([await dialog.locator('#run-from').count(), await dialog.getByLabel(/^Input/).getAttribute('required'), await dialog.getByLabel(/^Input/).inputValue()], [0, '', ''])
+  await dialog.getByLabel(/^Input/).fill('Add a cache')
+  await dialog.getByLabel('Directory').fill('/work/app')
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal('from' in posted(o).body, false)
+})
+
+test('the Send To choices remembered for sessions still hold, and a workflow sent to is not remembered in their place', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('ses_other')
+  await d.go.click()
+  await d.dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(o.replied, [{ to: 'ses_other', text: DRAFT }])
+  const again = await sendTo(o)
+  assert.equal(await again.to.inputValue(), 'ses_other')
+  await again.to.selectOption('workflow:w1')
+  await again.how.selectOption('node:n1')
+  await again.go.click()
+  await runDialog(o, 'Implement and Review').getByRole('button', { name: 'Cancel' }).click()
+  const last = await sendTo(o)
+  assert.equal(await last.to.inputValue(), 'ses_other')
+  assert.deepEqual(await o.page.evaluate(() => state.handoffTo), { ses_you: 'ses_other', ses_other: 'ses_you' })
+  assert.equal(o.replied.length, 1)
+})
+
+test('a node that is bound to your session says so on its card and in its panel, which says when the stopped run left it at work', async t => {
+  const nodes = { n1: { state: 'fresh', entered: 0 }, n2: { state: 'resting', session: 'ses_you', entered: 1, bound: true } }
+  const o = await fromWorld(t, { runs: [RUN('r1', { nodes })] })
+  await openRun(o)
+  assert.deepEqual([await o.card('Reviewer').locator('.wm').textContent(), await o.card('Implementer').locator('.wm').textContent()], ['Your session · Cache work', 'Claude Code · Opus'])
+  assert.match(await o.card('Reviewer').getAttribute('title'), /Your session, not started by the run\. Entered one time\./)
+  assert.equal(await o.card('Implementer').getAttribute('title').then(x => x.includes('Your session')), false)
+  const yours = o.panel.locator('#wfb-n2')
+  assert.equal(await o.panel.locator('.label', { hasText: 'Your Session' }).count(), 1)
+  assert.deepEqual([await yours.locator('.wht').textContent(), await yours.locator('p').textContent(), await o.panel.locator('#wfb-n1').count()],
+    ['ReviewerCache work', 'This session was yours before the run began, and the run did not start it.', 0])
+  await yours.getByRole('button', { name: 'Open Session' }).click()
+  await o.page.getByRole('heading', { name: 'Cache work' }).waitFor()
+
+  /* At work while the run runs, it is no concern of the run's; stopped while it is, it is said to be still at work. */
+  await o.page.evaluate(() => { state.wfRun = 'r1'; go('workflows'); render() })
+  o.data.sessions.find(s => s.id === 'ses_you').status = 'working'
+  await o.publish()
+  assert.equal(await o.panel.locator('#wfb-n2 p').textContent(), 'This session was yours before the run began, and the run did not start it.')
+  o.run('r1').state = 'stopped'; o.run('r1').endedAt = ago(0)
+  await o.publish()
+  assert.equal(await o.panel.locator('#wfb-n2 p').textContent(), 'This session was yours before the run began, and the run did not start it. It is still at work: the run is stopped, but Slorp did not stop the session.')
+  o.data.sessions.find(s => s.id === 'ses_you').status = 'idle'
+  await o.publish()
+  assert.equal(await o.panel.locator('#wfb-n2 p').textContent(), 'This session was yours before the run began, and the run did not start it.')
+})
+
+test('a node bound to a session carries no mark for the profile it was never started from, and the node it is not bound to still does', async t => {
+  const kept = [{ ...PROFILES[0], permissionMode: 'auto' }, { id: 'p2', name: 'Critic', engine: 'codex', codexApprovals: 'never' }]
+  const nodes = { n1: { state: 'resting', session: 'ses_you', entered: 1, bound: true }, n2: { state: 'fresh', entered: 0 } }
+  const o = await fromWorld(t, { runs: [RUN('r1', { nodes, profiles: structuredClone(kept) })], profiles: kept })
+  await openRun(o)
+  assert.deepEqual(await cardsMarked(o), [['Implementer', ''], ['Reviewer', 'Goes on without asking you: Never Ask']])
+})
+
+test('Codex\'s app server is not asked for by a workflow whose only Codex node is the one the session is', async t => {
+  const codex = { id: 'p3', name: 'Codex Critic', engine: 'codex', codexModel: 'gpt-5-codex' }
+  const flow = { ...LOOP, id: 'w3', name: 'Codex Review', nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p3', 580, 200)] }
+  const o = await fromWorld(t, { workflows: [flow], profiles: [...PROFILES, codex] })
+  const ask = dialog => dialog.getByText(/Start Codex's app server/)
+  for (const [how, shown] of [['input', true], ['node:n2', false], ['node:n1', true]]) {
+    const d = await sendTo(o)
+    await d.to.selectOption('workflow:w3')
+    await d.how.selectOption(how)
+    await d.go.click()
+    const dialog = runDialog(o, 'Codex Review')
+    await dialog.waitFor()
+    assert.equal(await ask(dialog).count(), shown ? 1 : 0, how)
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+  }
 })
