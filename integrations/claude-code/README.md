@@ -2,9 +2,9 @@
 
 A Claude Code plugin that connects each session to the local [Slorp](../../) service.
 
-- Reports each turn as it starts and ends, so Slorp can show what the session is doing and what it last said, and how each turn ended: answered, interrupted, refused or failed, which reply of Slorp's began it, and whether another prompt joined it.
+- Reports each turn as it starts and ends, so Slorp can show what the session is doing and what it last said, and how each turn ended: answered, interrupted, refused or failed, which reply of Slorp's began it, and whether another prompt joined it. This is from plugin 0.1.8, and a workflow's Claude Code nodes need it: a run does not start while the plugin is older.
 - Sends on the text of each response as the model writes it, so the session's page in Slorp shows the response while it is being written. For this the plugin sits in the path of every response of the session's own loop: it reads each piece and passes it on exactly as it came. A subagent's responses are passed through unread.
-- Delivers replies written in Slorp to the session as your own prompts.
+- Delivers replies written in Slorp to the session as your own prompts. A reply Claude Code will not take, such as one beginning with `/`, is reported to Slorp as dropped, with Claude Code's reason.
 - Reports how the session's subagents stand: which are running, waiting or have failed, what each says it is doing, and its latest token readings and cost.
 - Offers each permission prompt, a subagent's included, to Slorp as well as the terminal. Whichever you answer first decides it. Slorp can allow or deny a single call; questions and plan approvals are shown in Slorp but answered in the terminal.
 
@@ -78,6 +78,25 @@ The gate needs what the smoke needs and, like it, uses no account: the same home
 - a session keeps its id across every turn and an automatic compaction, brought on by a response that reports a nearly full context.
 
 The home's settings cap Claude Code's retries of a failed request at one. `--trace` prints every probe event and Slorp's reading of each session in order. Set `SLORP_SMOKE_KEEP=1` to keep the run's files, among them every event the probe heard and every request the model was sent.
+
+## Workflow smoke
+
+```sh
+python3 -B integrations/workflow-smoke.py
+python3 -B integrations/workflow-smoke.py --only loop limit
+```
+
+The smoke runs whole workflows across real sessions of all three agents through one Slorp. It needs Python 3, Go, git, and Claude Code 2.1.333, OpenCode 2.4.1 and Codex 0.172.0 installed, whichever scenarios `--only` chooses. It uses no account: each agent runs in a home of its own against a loopback model, so nothing leaves this machine and the real homes and the Slorp on port 4747 play no part. Set `SLORP_SMOKE_KEEP=1` to keep a run's files and `TMPDIR` to choose their parent, which must be short enough for a Unix socket path and, as for the Slorp smoke, out from under a `CLAUDE.md`. `SLORP_SMOKE_PATIENCE=0.3` waits a third as long for a run to move, to see a failure sooner. A failure prints the run, the sessions of its nodes, what each model was asked and the tail of Slorp's log.
+
+It builds Slorp from this checkout and drives everything through its HTTP API: profiles, phrases, handoffs and workflows are saved, runs are started and answered, and each session's turn ends are read back. Each scenario asserts:
+
+- `single`: a one-node run starts a Claude Code session and finishes, and its first message is tied to the session's first turn;
+- `loop`: an implementer on Claude Code and a reviewer on OpenCode go round once with changes and finish on an approval, unattended, each handoff arriving as rendered;
+- `limit`: a reviewer that never approves holds the loop at its edge's limit, sending what is held delivers it, and dropping the next one finishes the run;
+- `phrase`: a response that ends with none of the phrases asked for is held, and answering it with one moves the run on;
+- `deep`: three reviewers, on Claude Code, OpenCode and Codex, hand to a gathering node that is started once, after all three have ended, with all three reviews in the order of the edges;
+- `interrupt-claude`, `interrupt-opencode`, `interrupt-codex`: a turn interrupted the agent's own way is not handed on, its node is stuck as interrupted, and Use Latest Response moves the run on with what the session last said;
+- `stop`: a run stopped while a node works delivers nothing afterwards, stops the working session and leaves a resting node's session open.
 
 ## Stream gate
 
