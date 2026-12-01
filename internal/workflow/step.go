@@ -118,7 +118,7 @@ func StartFailed(r Run, node, why string) Run {
 	n := r.Nodes[node]
 	n.State = Fresh
 	if r.State == Running {
-		r.fail(node, n.Message.Text, n.Message.Asked, why)
+		r.fail(node, n.Message, why)
 	}
 	return r
 }
@@ -148,7 +148,7 @@ func QueueFailed(r Run, node, why string) Run {
 	n := r.Nodes[node]
 	n.State = Resting
 	if r.State == Running {
-		r.fail(node, n.Message.Text, n.Message.Asked, why)
+		r.fail(node, n.Message, why)
 	}
 	return r
 }
@@ -217,7 +217,7 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	r = r.unheld(id)
 	switch h.Kind {
 	case HeldFailed:
-		return r, append(r.deliver(h.Node, text, h.Asked, now), r.advance(now)...), nil
+		return r, append(r.deliver(h.Node, Message{Text: text, Asked: h.Asked, Via: h.Via}, now), r.advance(now)...), nil
 	case HeldCeiling:
 		r.Ceiling += cmp.Or(r.Graph.Ceiling, kb.DefaultCeiling)
 	}
@@ -351,7 +351,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 			r.begun(id, now)
 		} else if s.Reply == hub.Dropped {
 			n.State, n.Stuck = Resting, ""
-			r.fail(id, n.Message.Text, n.Message.Asked, cmp.Or(s.Reason, "The reply was dropped."))
+			r.fail(id, n.Message, cmp.Or(s.Reason, "The reply was dropped."))
 		}
 	}
 	switch n.State {
@@ -508,8 +508,8 @@ func (r *Run) hold(h Held) {
 	r.Held = append(r.Held, h)
 }
 
-func (r *Run) fail(node, text string, asked []string, why string) {
-	r.hold(Held{Kind: HeldFailed, Node: node, Text: text, Asked: asked, Why: why})
+func (r *Run) fail(node string, m Message, why string) {
+	r.hold(Held{Kind: HeldFailed, Node: node, Text: m.Text, Asked: m.Asked, Via: m.Via, Why: why})
 }
 
 // held returns what a running run holds by that ID.
@@ -543,16 +543,16 @@ func (r *Run) advance(now time.Time) []Act {
 		if (n.State != Fresh && n.State != Resting) || len(n.Waiting) == 0 || r.failed(node.ID) {
 			continue
 		}
-		a := n.Waiting[0]
+		a, by := n.Waiting[0], via(n.Waiting[:1])
 		switch {
 		case !node.Gather:
 			n.Waiting = n.Waiting[1:]
 		case r.settled(node.ID):
-			a, n.Waiting = r.gathered(n.Waiting), nil
+			a, by, n.Waiting = r.gathered(n.Waiting), via(n.Waiting), nil
 		default:
 			continue
 		}
-		acts = append(acts, r.deliver(node.ID, a.Text, a.Asked, now)...)
+		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: by}, now)...)
 	}
 	if r.finished() {
 		r.State, r.EndedAt = Finished, now
@@ -563,18 +563,19 @@ func (r *Run) advance(now time.Time) []Act {
 // deliver sends a message to a node that is fresh or resting: it starts the
 // node's session with it, or queues it as a reply. A message the session
 // cannot take is held as failed.
-func (r *Run) deliver(id, text string, asked []string, now time.Time) []Act {
+func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	n := r.Nodes[id]
-	text = strings.TrimSpace(text)
+	m.Text, m.SentAt = strings.TrimSpace(m.Text), now
+	text := m.Text
 	switch {
 	case r.profile(id).Engine == kb.EngineClaude && strings.HasPrefix(text, "/"):
-		r.fail(id, text, asked, `Claude Code takes a message that begins with "/" as a command.`)
+		r.fail(id, m, `Claude Code takes a message that begins with "/" as a command.`)
 		return nil
 	case n.State == Fresh && len(text) > startLimit:
-		r.fail(id, text, asked, "A session's first message is at most 200,000 bytes.")
+		r.fail(id, m, "A session's first message is at most 200,000 bytes.")
 		return nil
 	}
-	n.Message = Message{Text: text, Asked: asked, SentAt: now}
+	n.Message = m
 	if n.State == Resting {
 		n.State = Sending
 		return []Act{{Do: DoQueue, Node: id, Session: n.Session, Text: text}}
@@ -623,6 +624,17 @@ func (r *Run) upstream(id string) map[string]bool {
 		}
 	}
 	return up
+}
+
+// via returns the edges messages came along, each once, in the order they came.
+func via(came []Arrival) []string {
+	var edges []string
+	for _, a := range came {
+		if a.Edge != "" && !slices.Contains(edges, a.Edge) {
+			edges = append(edges, a.Edge)
+		}
+	}
+	return edges
 }
 
 // gathered returns what was kept for a gathering node as one message: each in

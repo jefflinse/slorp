@@ -122,6 +122,8 @@ type Message struct {
 	ID    string   `json:"id"`
 	Text  string   `json:"text"`
 	Asked []string `json:"asked,omitempty"`
+	// Via are the edges it came along, none for the run's first message.
+	Via []string `json:"via,omitempty"`
 	// SentAt is when it went, and ReachedAt when it was seen to have reached
 	// the session, zero until it has.
 	SentAt    time.Time `json:"sentAt"`
@@ -155,6 +157,8 @@ type Held struct {
 	Text  string   `json:"text,omitempty"`
 	Asked []string `json:"asked,omitempty"`
 	Why   string   `json:"why,omitempty"`
+	// Via are the edges a HeldFailed message came along.
+	Via []string `json:"via,omitempty"`
 	// Own is whether its edge was within its limit, so that sending it counts
 	// as the edge going on its own.
 	Own bool `json:"own,omitempty"`

@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -199,12 +200,12 @@ func failedAndRetried(s *sim) {
 	s.took("start impl: Do the task in /work.")
 	first := s.starts["impl"].Message
 	h := s.only(workflow.HeldFailed)
-	if h.Node != "impl" || h.Why != "The agent is not installed." || h.Text != "Do the task in /work." || s.node("impl").State != workflow.Fresh {
+	if h.Node != "impl" || h.Why != "The agent is not installed." || h.Text != "Do the task in /work." || len(h.Via) != 0 || s.node("impl").State != workflow.Fresh {
 		s.t.Errorf("held %+v with impl %s", h, s.node("impl").State)
 	}
 	s.send(h.ID, h.Text)
 	s.took("start impl: Do the task in /work.")
-	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != first || s.starts["impl"].Message != n.Message.ID {
+	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != first || s.starts["impl"].Message != n.Message.ID || len(n.Message.Via) != 0 {
 		s.t.Errorf("impl is %s with message %q", n.State, n.Message.ID)
 	}
 	s.answer("impl", "v1")
@@ -217,12 +218,15 @@ func failedAndRetried(s *sim) {
 	s.settle()
 	s.took()
 	h = s.only(workflow.HeldFailed)
-	if h.Node != "impl" || h.Why != "Claude Code refused it." || s.node("impl").State != workflow.Resting {
+	if h.Node != "impl" || h.Why != "Claude Code refused it." || !slices.Equal(h.Via, []string{"back"}) || s.node("impl").State != workflow.Resting {
 		s.t.Errorf("held %+v with impl %s", h, s.node("impl").State)
 	}
 	s.keep["impl"] = false
 	s.send(h.ID, h.Text)
 	s.took("queue impl: Fix: CHANGES REQUIRED")
+	if via := s.node("impl").Message.Via; !slices.Equal(via, []string{"back"}) || !slices.Equal(s.node("rev").Message.Via, []string{"go"}) {
+		s.t.Errorf("impl's message came along %v, rev's along %v", via, s.node("rev").Message.Via)
+	}
 	s.fail["rev"] = "The session is gone."
 	s.answer("impl", "v2")
 	s.took("queue rev: " + review("v2"))
@@ -629,7 +633,7 @@ func TestAMessageClaudeCodeWouldTakeAsACommandIsHeld(t *testing.T) {
 	s.answer("a", "/compact now")
 	s.took("start a: the task")
 	h := s.only(workflow.HeldFailed)
-	if h.Node != "b" || h.Text != "/compact now" || !strings.Contains(h.Why, `"/"`) || s.node("b").State != workflow.Fresh {
+	if h.Node != "b" || h.Text != "/compact now" || !strings.Contains(h.Why, `"/"`) || !slices.Equal(h.Via, []string{"a>b"}) || s.node("b").State != workflow.Fresh {
 		t.Errorf("held %+v with b %s", h, s.node("b").State)
 	}
 	s.send(h.ID, "/compact still")
@@ -637,6 +641,9 @@ func TestAMessageClaudeCodeWouldTakeAsACommandIsHeld(t *testing.T) {
 	h = s.only(workflow.HeldFailed)
 	s.send(h.ID, "Please /compact now")
 	s.took("start b: Please /compact now")
+	if via := s.node("b").Message.Via; !slices.Equal(via, []string{"a>b"}) {
+		t.Errorf("b's message came along %v", via)
+	}
 
 	s = newSim(t)
 	s.begin(graph("Slash", []string{"a", "b"}, "a>b"), task)
@@ -876,6 +883,9 @@ func TestAGatheredMessageAsksForWhatEachOfItsPartsAskedFor(t *testing.T) {
 	s.took("start split: the task", "start r1: plan", "start r2: plan", "start agg: "+review("a")+"\n\nb")
 	if got := s.node("agg").Message.Asked; !reflect.DeepEqual(got, []string{"ph1", "ph2"}) {
 		t.Errorf("the gathered message asks for %v", got)
+	}
+	if got := s.node("agg").Message.Via; !slices.Equal(got, []string{"r2>agg", "r1>agg"}) {
+		t.Errorf("the gathered message came along %v", got)
 	}
 	s.answer("agg", "A summary.")
 	s.only(workflow.HeldPhrase)
