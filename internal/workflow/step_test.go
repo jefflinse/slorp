@@ -1003,5 +1003,11 @@ func TestAFirstMessagesIDIsPlainAndItsOwn(t *testing.T) {
 			t.Errorf("two runs gave their first message the id %q", id)
 		}
 		ids[id] = true
+
+		other := loop(2, kb.ThenAsk)
+		other.Entry = "rev"
+		if _, acts := workflow.Step(workflow.Begin(run, other, know, "/work", "", task, now), nil, now); len(acts) != 1 || acts[0].Node != "rev" || acts[0].Message == id {
+			t.Errorf("another node's first message in the same run: %+v, want an id of its own", acts)
+		}
 	}
 }
