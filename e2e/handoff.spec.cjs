@@ -218,7 +218,7 @@ test('a phrase a handoff names is not renamed or removed: the service\'s reason 
   await main.locator('.card[data-handoff="h1"]').getByRole('button', { name: 'Edit' }).click()
   const line = main.locator('form[data-form="handoff"] .send > span').first()
   await line.waitFor()
-  assert.match(await line.textContent(), /\{\{branch\}\} is the branch it is on\. \{\{phrases\.changes_required\}\} and \{\{phrases\.work_approved\}\} are the phrases above\.$/)
+  assert.match(await line.textContent(), /\{\{branch\}\} is the branch it is on\. In a workflow, \{\{input\}\} is what its run was started with, as is \{\{prompt\}\} in its opening handoff\. \{\{phrases\.changes_required\}\} and \{\{phrases\.work_approved\}\} are the phrases above\.$/)
 })
 
 test('a handoff that names a phrase sends the phrase\'s text through Send To', async t => {

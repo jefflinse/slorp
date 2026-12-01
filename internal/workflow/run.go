@@ -196,7 +196,7 @@ func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 	}
 	first := Arrival{Text: input}
 	if h, ok := r.handoff(w.Opening); ok {
-		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
+		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "prompt": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
 	}
 	if n := r.Nodes[w.Entry]; n != nil {
 		n.Waiting = []Arrival{first}

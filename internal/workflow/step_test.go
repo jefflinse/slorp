@@ -310,6 +310,12 @@ func TestBeginCopiesWhatTheWorkflowUsesAndOpensWithTheEntry(t *testing.T) {
 		t.Errorf("asked %v, ceiling %d", got, s.r.Ceiling)
 	}
 
+	every := loop(2, kb.ThenAsk)
+	every.Opening = "vars"
+	s = newSim(t)
+	s.begin(every, "  my input \n")
+	s.took("start impl: {{response}}|  my input \n|{{session}}|/work|{{branch}}|  my input \n|WORK APPROVED")
+
 	bare := loop(2, kb.ThenAsk)
 	bare.Opening = ""
 	s = newSim(t)

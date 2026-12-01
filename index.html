@@ -4229,7 +4229,7 @@ function handoffForm(h) {
   return `<form class="prompt handoff" data-form="handoff" data-id="${h.id}">
       <input name="name" data-keep="handoff-${h.id}-name" value="${esc(h.name)}" maxlength="60" required autocomplete="off" aria-label="Handoff name">
       <textarea name="text" class="mono" data-keep="handoff-${h.id}-text" maxlength="20000" spellcheck="false" required aria-label="Handoff message">${esc(h.text)}</textarea>
-      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}.${knowledge.phrases.length
+      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}. In a workflow, <code class="mono">{{input}}</code> is what its run was started with, as is <code class="mono">{{prompt}}</code> in its opening handoff.${knowledge.phrases.length
         ? ` ${listOf(knowledge.phrases.map(p => `<code class="mono">{{phrases.${esc(p.name)}}}</code>`))} ${knowledge.phrases.length === 1 ? 'is the phrase' : 'are the phrases'} above.` : ''}</span><span><button class="btn go">Save</button></span></div>
     </form>`;
 }
