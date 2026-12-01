@@ -1,17 +1,22 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
+	"github.com/jefflinse/slorp/internal/kb"
 	"github.com/jefflinse/slorp/internal/testdb"
 )
 
@@ -151,5 +156,66 @@ func TestNoTerminalToOpenASessionIn(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 400 {
 		t.Errorf("opening a session where Slorp knows no terminal = %d, want 400", res.StatusCode)
+	}
+}
+
+// A closed Codex session with a sandbox and approvals kept is opened in a
+// terminal, and its resume command copied, with them named on Codex's command
+// line. Approvals whose reviewer the command line cannot name are refused
+// with why, and nothing is opened; a session with nothing kept gets the
+// bare command.
+func TestAClosedCodexSessionsResumeCommandCarriesWhatWasKept(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	terms := &terminals{}
+	launchers := map[string]Launcher{codex.Agent: &codex.Adapter{Bin: "/opt/codex"}}
+	srv := httptest.NewServer(New(h, k, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil, launchers, nil, nil, nil, terms, nil, Page(nil, "")))
+	t.Cleanup(srv.Close)
+	call := func(method, path string) (int, string) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(body)
+	}
+	const refusal = "Codex's command line cannot name who reviews this session's approvals, so it cannot reopen it with what it was started with; reopen it from Slorp"
+	cd := `cd -- '/work/a' && '/opt/codex' resume `
+	for i, c := range []struct {
+		sandbox, approvals, want string
+	}{
+		{"", "", cd + `'s0'`},
+		{"", "never", cd + `--ask-for-approval 'never' 's1'`},
+		{"read-only", "never", cd + `--sandbox 'read-only' --ask-for-approval 'never' 's2'`},
+		{"workspace-write", "never", cd + `--sandbox 'workspace-write' --ask-for-approval 'never' 's3'`},
+		{"", "ask", ""}, {"read-only", "ask", ""}, {"workspace-write", "ask", ""},
+		{"", "auto-review", ""}, {"read-only", "auto-review", ""}, {"workspace-write", "auto-review", ""},
+	} {
+		id := "s" + strconv.Itoa(i)
+		h.SetRoster(codex.Agent, []hub.Session{{ID: id, Agent: codex.Agent, Cwd: "/work/a", LastPrompt: "go", PromptAt: time.Now()}})
+		h.SetRoster(codex.Agent, nil)
+		if err := k.File(id, "", "", kb.CodexPermissions{Sandbox: c.sandbox, Approvals: c.approvals}); err != nil {
+			t.Fatal(err)
+		}
+		terms.opened = nil
+		copied, copiedBody := call("GET", "/api/sessions/"+id+"/resume-command")
+		opened, openedBody := call("POST", "/api/sessions/"+id+"/terminal")
+		if c.want == "" {
+			if copied != 409 || strings.TrimSpace(copiedBody) != refusal || opened != 409 || strings.TrimSpace(openedBody) != refusal || terms.opened != nil {
+				t.Errorf("%s with %q and %q: copy = %d %q, open = %d %q, opened %q; want both refused with why", id, c.sandbox, c.approvals, copied, copiedBody, opened, openedBody, terms.opened)
+			}
+			continue
+		}
+		var got struct{ Command string }
+		if copied != 200 || json.Unmarshal([]byte(copiedBody), &got) != nil || got.Command != c.want {
+			t.Errorf("%s with %q and %q: copy = %d %s, want %q", id, c.sandbox, c.approvals, copied, copiedBody, c.want)
+		}
+		if want := [][2]string{{"two", c.want}}; opened != 204 || !reflect.DeepEqual(terms.opened, want) {
+			t.Errorf("%s with %q and %q: open = %d %s, opened %q; want %q", id, c.sandbox, c.approvals, opened, openedBody, terms.opened, want)
+		}
 	}
 }

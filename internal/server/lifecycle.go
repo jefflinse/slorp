@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/jefflinse/slorp/internal/claude"
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/kb"
 	"github.com/jefflinse/slorp/internal/terminal"
 )
 
@@ -32,17 +34,39 @@ type attachCommander interface {
 	AttachCommand(job string) (command string, ok bool, err error)
 }
 
+// keptResumeCommander is a launcher whose resume command can name the Codex
+// sandbox and approvals kept for a session.
+type keptResumeCommander interface {
+	ResumeCommandAs(id, dir, sandbox, approvals string) (string, error)
+}
+
+// notCarried is a resume command refused because it cannot name what was
+// kept for its session, in the words of why.
+type notCarried struct{ error }
+
 // resumeCommand is the shell command that resumes one of an agent's closed
-// sessions in a terminal, in the directory it worked in. ok is false for an
-// agent that has none.
-func resumeCommand(launchers map[string]Launcher, agent, id, dir string) (command string, ok bool) {
+// sessions in a terminal, in the directory it worked in, naming the Codex
+// sandbox and approvals k kept for it. It is errNoCommand for an agent that
+// has none, and a notCarried when the command cannot name what was kept.
+func resumeCommand(launchers map[string]Launcher, k *kb.Store, agent, id, dir string) (string, error) {
+	if kept := k.CodexPermissionsOf(id); agent == codex.Agent && kept != (kb.CodexPermissions{}) {
+		launcher, ok := launchers[agent].(keptResumeCommander)
+		if !ok {
+			return "", notCarried{errors.New("Slorp cannot name this session's sandbox and approvals in a command to reopen it")}
+		}
+		command, err := launcher.ResumeCommandAs(id, dir, kept.Sandbox, kept.Approvals)
+		if err != nil {
+			return "", notCarried{err}
+		}
+		return command, nil
+	}
 	if launcher, ok := launchers[agent].(resumeCommander); ok {
-		return launcher.ResumeCommand(id, dir), true
+		return launcher.ResumeCommand(id, dir), nil
 	}
 	if agent == claude.Agent && launchers[agent] != nil {
-		return "cd -- " + hub.ShellQuote(dir) + " && " + hub.ShellQuote(claudeBin(launchers)) + " --resume " + hub.ShellQuote(id), true
+		return "cd -- " + hub.ShellQuote(dir) + " && " + hub.ShellQuote(claudeBin(launchers)) + " --resume " + hub.ShellQuote(id), nil
 	}
-	return "", false
+	return "", errNoCommand
 }
 
 func claudeBin(launchers map[string]Launcher) string {
@@ -62,7 +86,7 @@ var (
 // one that attaches to a session running in the background, or the one that
 // resumes a closed session. A session open in a terminal of its own, or
 // reported open in one though not yet known, has none.
-func terminalCommand(h *hub.Hub, launchers map[string]Launcher, id string) (string, error) {
+func terminalCommand(h *hub.Hub, k *kb.Store, launchers map[string]Launcher, id string) (string, error) {
 	for _, s := range h.Sessions() {
 		if s.ID != id {
 			continue
@@ -91,10 +115,7 @@ func terminalCommand(h *hub.Hub, launchers map[string]Launcher, id string) (stri
 	if !ok {
 		return "", errNoSession
 	}
-	if command, ok := resumeCommand(launchers, s.Agent, id, s.Cwd); ok {
-		return command, nil
-	}
-	return "", errNoCommand
+	return resumeCommand(launchers, k, s.Agent, id, s.Cwd)
 }
 
 func lifecycleError(w http.ResponseWriter, err error, id string) {
@@ -197,7 +218,7 @@ func journalLifecycle(h *hub.Hub, w http.ResponseWriter, r *http.Request, key, f
 	return response, r.WithContext(ctx), finish, true
 }
 
-func lifecycleRoutes(mux *http.ServeMux, h *hub.Hub, launchers map[string]Launcher, terminals Terminals) {
+func lifecycleRoutes(mux *http.ServeMux, h *hub.Hub, k *kb.Store, launchers map[string]Launcher, terminals Terminals) {
 	mux.HandleFunc("GET /api/agents/{agent}/launch-options", func(w http.ResponseWriter, r *http.Request) {
 		catalog, ok := launchers[r.PathValue("agent")].(launchCatalog)
 		if !ok {
@@ -233,9 +254,14 @@ func lifecycleRoutes(mux *http.ServeMux, h *hub.Hub, launchers map[string]Launch
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		command, ok := resumeCommand(launchers, agent, id, dir)
-		if !ok {
-			http.Error(w, "this agent has no resume command", http.StatusBadRequest)
+		command, err := resumeCommand(launchers, k, agent, id, dir)
+		var refused notCarried
+		switch {
+		case errors.As(err, &refused):
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"cwd": dir, "command": command})
@@ -259,8 +285,11 @@ func lifecycleRoutes(mux *http.ServeMux, h *hub.Hub, launchers map[string]Launch
 			http.Error(w, "Slorp knows no terminal emulator on this machine", http.StatusBadRequest)
 			return
 		}
-		command, err := terminalCommand(h, launchers, r.PathValue("id"))
+		command, err := terminalCommand(h, k, launchers, r.PathValue("id"))
+		var refused notCarried
 		switch {
+		case errors.As(err, &refused):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, errNoSession):
 			http.Error(w, err.Error(), http.StatusNotFound)
 		case errors.Is(err, errOpenElsewhere):

@@ -321,3 +321,28 @@ func TestAReopenRefusesPermissionsNotOffered(t *testing.T) {
 	}
 	p.quiet("thread/read", 50*time.Millisecond)
 }
+
+// A resume command is refused for a sandbox or approvals no profile could
+// have, a sandbox without approvals, and approvals with a reviewer, and never
+// names a mode that turns Codex's checks off.
+func TestAResumeCommandNamesOnlyWhatAProfileCouldHave(t *testing.T) {
+	a := &Adapter{Bin: "codex"}
+	for _, bad := range [][2]string{
+		{"danger-full-access", "never"}, {"workspace-write", ""}, {"read-only", "on-request"}, {"", "untrusted"}, {"workspaceWrite", "never"},
+	} {
+		if command, err := a.ResumeCommandAs(threadA, "/work", bad[0], bad[1]); !errors.Is(err, hub.ErrLaunchInvalid) || command != "" {
+			t.Errorf("ResumeCommandAs(%q) = %q, %v; want it refused as an invalid choice", bad, command, err)
+		}
+	}
+	for _, reviewed := range [][2]string{{"", "ask"}, {"workspace-write", "auto-review"}} {
+		if command, err := a.ResumeCommandAs(threadA, "/work", reviewed[0], reviewed[1]); !errors.Is(err, ErrReviewerUnnamed) || command != "" {
+			t.Errorf("ResumeCommandAs(%q) = %q, %v; want it refused for its reviewer", reviewed, command, err)
+		}
+	}
+	for _, sandbox := range []string{"", "read-only", "workspace-write"} {
+		command, err := a.ResumeCommandAs(threadA, "/work", sandbox, "never")
+		if err != nil || strings.Contains(command, "danger") || strings.Contains(command, "bypass") {
+			t.Errorf("ResumeCommandAs(%q, never) = %q, %v", sandbox, command, err)
+		}
+	}
+}

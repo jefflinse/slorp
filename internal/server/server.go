@@ -306,7 +306,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		c.Attach = c.Attach || agent == claude.Agent && launcher != nil
 		capabilities[agent] = c
 	}
-	lifecycleRoutes(mux, h, launchers, terminals)
+	lifecycleRoutes(mux, h, k, launchers, terminals)
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

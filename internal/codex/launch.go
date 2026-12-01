@@ -723,6 +723,35 @@ func (a *Adapter) ResumeCommand(id, dir string) string {
 	return "cd -- " + hub.ShellQuote(dir) + " && " + hub.ShellQuote(a.Bin) + " resume " + hub.ShellQuote(id)
 }
 
+// ErrReviewerUnnamed refuses a resume command for a session whose approvals
+// have a reviewer, which Codex's command line cannot name.
+var ErrReviewerUnnamed = errors.New("Codex's command line cannot name who reviews this session's approvals, so it cannot reopen it with what it was started with; reopen it from Slorp")
+
+// ResumeCommandAs is ResumeCommand for a session started in sandbox and with
+// approved, each in a profile's words and empty for none, naming them with
+// --sandbox and --ask-for-approval. With neither it is ResumeCommand.
+// Approvals with a reviewer are refused with ErrReviewerUnnamed, and what a
+// profile could not have, or a sandbox without approvals, with
+// hub.ErrLaunchInvalid.
+func (a *Adapter) ResumeCommandAs(id, dir, sandbox, approved string) (string, error) {
+	_, sandboxed := sandboxes[sandbox]
+	want, known := approvals[approved]
+	switch {
+	case sandbox == "" && approved == "":
+		return a.ResumeCommand(id, dir), nil
+	case sandbox != "" && !sandboxed, !known:
+		return "", fmt.Errorf("%w: no such Codex sandbox and approvals", hub.ErrLaunchInvalid)
+	case want.reviewer != "":
+		return "", ErrReviewerUnnamed
+	}
+	flags := ""
+	if sandbox != "" {
+		flags = "--sandbox " + hub.ShellQuote(sandbox) + " "
+	}
+	flags += "--ask-for-approval " + hub.ShellQuote(want.policy) + " "
+	return "cd -- " + hub.ShellQuote(dir) + " && " + hub.ShellQuote(a.Bin) + " resume " + flags + hub.ShellQuote(id), nil
+}
+
 // AttachCommand is the shell command that opens a terminal on a session
 // Slorp runs: the same command, which attaches to the live thread.
 func (a *Adapter) AttachCommand(job string) (string, bool, error) {
