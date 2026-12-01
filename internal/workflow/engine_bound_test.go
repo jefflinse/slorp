@@ -270,3 +270,36 @@ func TestACutResponseIsReadWholeBeforeTheRunBegunFromItGoesOn(t *testing.T) {
 		t.Errorf("the implementer is %+v", n)
 	}
 }
+
+func TestRunsFinishedTheMomentTheyBeginAreKeptAsAnyThatEnded(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Looks good.\nWORK APPROVED", nil)
+	var ids []string
+	for range 51 {
+		id, problems := r.beginFrom(r.ends(), "rev", mine, "")
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		r.is(id, workflow.Finished)
+		ids = append(ids, id)
+	}
+	if got := len(r.e.Runs()); got != 50 {
+		t.Errorf("%d runs kept, want 50", got)
+	}
+	if _, ok := r.e.Get(ids[0]); ok {
+		t.Error("the oldest run to end is still kept")
+	}
+	if found, _ := r.st.Get("run", ids[0], &workflow.Run{}); found {
+		t.Error("the oldest run to end is still in the database")
+	}
+	last := r.run(ids[50])
+	if last.EndedAt.IsZero() || last.Outcome != workflow.OutcomeSuccess {
+		t.Errorf("the latest run ended at %v as %q", last.EndedAt, last.Outcome)
+	}
+	if _, ok := r.item("run-" + ids[50]); !ok {
+		t.Error("the latest run's finish is not under Attention")
+	}
+	if got := r.runs(); slices.Contains(got, mine) {
+		t.Errorf("the hub was told the run's sessions are %v", got)
+	}
+}

@@ -276,15 +276,13 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 		} else {
 			r, acts = BeginFrom(id, w, k, dir, effort, input, b, time.Now())
 		}
-		if _, err := e.keep(r); err != nil {
+		e.consent[id] = startRuntime
+		if _, err := e.commit(Run{}, r, acts); err != nil {
+			delete(e.consent, id)
 			return err
 		}
-		e.consent[id] = startRuntime
-		e.publish()
 		if from == nil {
 			e.apply(id, func(r Run) (Run, []Act) { return Step(r, nil, time.Now()) })
-		} else {
-			e.perform(r, acts)
 		}
 		return nil
 	})
@@ -579,9 +577,16 @@ func (e *Engine) apply(id string, change func(Run) (Run, []Act)) (bool, error) {
 		return false, ErrNoSuchRun
 	}
 	r, acts := change(was)
+	return e.commit(was, r, acts)
+}
+
+// commit keeps r, which was was, when it changed, trimming the runs that
+// ended when it has just ended, and only then does acts. It reports whether
+// the run changed.
+func (e *Engine) commit(was, r Run, acts []Act) (bool, error) {
 	changed, err := e.keep(r)
 	if err != nil {
-		slog.Error("keeping a run", "run", id, "error", err)
+		slog.Error("keeping a run", "run", r.ID, "error", err)
 		return false, err
 	}
 	if changed {
