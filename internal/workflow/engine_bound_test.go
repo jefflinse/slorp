@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -403,4 +404,48 @@ func TestASessionARunIsStartingIsItsFromTheMomentItsLauncherNamesIt(t *testing.T
 	}
 	r.begin(r.loop(1, "cc"), "the task")
 	equal(t, "problems", problems, []string{"The session is a node of a run that is running."})
+}
+
+func TestASessionARunIsStartingIsItsBeforeItIsPublished(t *testing.T) {
+	r := newRig(t)
+	var problems []string
+	var once sync.Once
+	r.oc.published = func(id string) { once.Do(func() { r.bindAtOnce("opencode", id, &problems) }) }
+	r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	equal(t, "problems", problems, []string{"The session is a node of a run that is running."})
+}
+
+func TestASessionARunIsStartingWithPermissionsIsItsBeforeItIsPublished(t *testing.T) {
+	r := newRig(t)
+	profile, err := r.k.AddProfile(kb.Profile{Name: "cxp", Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problems []string
+	var session string
+	var once sync.Once
+	r.cx.published = func(id string) { once.Do(func() { session = id; r.bindAtOnce("codex", id, &problems) }) }
+	flow := r.workflow(kb.Workflow{Name: "Codex", Entry: "a", Nodes: []kb.Node{{ID: "a", Profile: profile}}})
+	if _, problems, err := r.e.Begin(flow, r.dir, "", "the task", nil, true); err != nil || len(problems) > 0 {
+		t.Fatal(problems, err)
+	}
+	r.e.Settle()
+	equal(t, "problems", problems, []string{"The session is a node of a run that is running."})
+	if got := r.k.CodexPermissionsOf(session); got != (kb.CodexPermissions{Sandbox: kb.CodexWorkspaceWrite, Approvals: kb.CodexNever}) {
+		t.Errorf("the session was filed with %+v", got)
+	}
+}
+
+// bindAtOnce has a session of agent answer its first turn and a run be begun
+// from it, saying what kept the run from beginning in problems.
+func (r *rig) bindAtOnce(agent, id string, problems *[]string) {
+	r.h.Apply(agent, id, func(s *hub.Session) {
+		s.Status, s.PluginVersion, s.LastReply, s.PromptAt = hub.Idle, "0.9.0", "Answered at once.", time.Now().Add(-time.Minute)
+		s.End(hub.Ended{Turn: "t0", Answer: "Answered at once.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	_, got, err := r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: id}, false)
+	if err != nil {
+		r.t.Error(err)
+	}
+	*problems = got
 }

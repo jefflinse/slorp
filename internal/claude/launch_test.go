@@ -6,11 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/testdb"
 )
 
 // fakeClaude writes a stand-in for the claude command that appends each
@@ -281,5 +283,44 @@ func TestBackgrounded(t *testing.T) {
 		if got := backgrounded(out); got != want {
 			t.Errorf("backgrounded(%q) = %q, want %q", out, got, want)
 		}
+	}
+}
+
+func TestASessionStartedIsListedOnlyOnceItsJobIsReported(t *testing.T) {
+	old := listedWait
+	listedWait = 50 * time.Millisecond
+	t.Cleanup(func() { listedWait = old })
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	body := `echo '[{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]' > "$(dirname "$0")/roster"
+sleep 0.5
+echo 'backgrounded · 3e14f875'`
+	bin, _ := fakeClaude(t, `[]`, body)
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	listed := func() bool {
+		return slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "3e14f875-full" })
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		for ctx.Err() == nil {
+			a.poll(ctx)
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	var early bool
+	launch := hub.WithLaunchJob(context.Background(), func(_, job string) {
+		time.Sleep(100 * time.Millisecond)
+		early = listed()
+	})
+	if _, err := a.Start(launch, hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	<-polled
+	if early {
+		t.Error("the session was listed before its job was reported")
 	}
 }

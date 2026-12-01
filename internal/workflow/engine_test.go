@@ -113,9 +113,11 @@ type managed struct {
 	mu    sync.Mutex
 	n     int
 	// hold, while set, keeps each start waiting, having said on entered that
-	// it began; fail fails each start.
+	// it began; fail fails each start; published is done with each session's
+	// id once it is open and before its job is reported, as OpenCode does.
 	hold, entered chan struct{}
 	fail          error
+	published     func(id string)
 	started       []hub.Launch
 	runtime       []bool
 	stopped       []string
@@ -127,7 +129,7 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id := fmt.Sprintf("%s_%d", l.agent, l.n)
 	l.started, l.runtime = append(l.started, s), append(l.runtime, hub.RuntimeStart(ctx))
-	hold, entered, fail := l.hold, l.entered, l.fail
+	hold, entered, fail, published := l.hold, l.entered, l.fail, l.published
 	l.mu.Unlock()
 	if hold != nil {
 		entered <- struct{}{}
@@ -138,10 +140,17 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	}
 	job := "job_" + id
 	l.r.given(id, s.Message)
-	hub.ReportLaunchJob(ctx, id, job)
-	return id, l.r.h.OpenManaged(l.agent, id, job, "token_"+id, func(h *hub.Session) {
+	if err := hub.CheckpointLaunch(ctx, id); err != nil {
+		return id, err
+	}
+	err := l.r.h.OpenManaged(l.agent, id, job, "token_"+id, func(h *hub.Session) {
 		h.Cwd, h.Name, h.Status, h.LastPrompt = s.Dir, s.Name, hub.Working, s.Prompt
 	})
+	if published != nil {
+		published(id)
+	}
+	hub.ReportLaunchJob(ctx, id, job)
+	return id, err
 }
 
 func (l *managed) Resume(context.Context, string, string, string) error { return nil }

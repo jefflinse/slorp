@@ -136,8 +136,9 @@ type Engine struct {
 	consent map[string]bool
 	// heldAt is when each thing a running run holds was first held.
 	heldAt map[string]time.Time
-	// launched are the sessions whose launchers have named them and whose
-	// starts have not yet returned, by run and node.
+	// launched are the sessions whose launchers have named them, by the
+	// checkpoint each calls before the session is published or by the job it
+	// reports, and whose starts have not yet returned, by run and node.
 	launched map[[2]string]hub.Session
 	reqs     chan func()
 	quit     chan struct{}
@@ -653,12 +654,14 @@ func (e *Engine) perform(r Run, acts []Act) {
 		case DoStart:
 			dir, effort, consent, key := r.Dir, r.Effort, e.consent[r.ID], [2]string{r.ID, a.Node}
 			e.beside(func(ctx context.Context) func() {
-				ctx = hub.WithLaunchJob(ctx, func(id, job string) {
-					select {
-					case e.reqs <- func() { e.launched[key] = hub.Session{ID: id, Job: job} }:
-					case <-e.quit:
+				outer := ctx
+				ctx = hub.WithLaunchCheckpoint(ctx, func(id string) error {
+					if !e.hold(key, hub.Session{ID: id}) {
+						return ErrClosed
 					}
+					return hub.CheckpointLaunch(outer, id)
 				})
+				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.hold(key, hub.Session{ID: id, Job: job}) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
 					delete(e.launched, key)
@@ -719,6 +722,22 @@ func (e *Engine) perform(r Run, acts []Act) {
 				return nil
 			})
 		}
+	}
+}
+
+// hold has the engine's goroutine record what a launcher has named of the
+// session a start by that key is starting, beside what it named before, and
+// reports whether it did.
+func (e *Engine) hold(key [2]string, named hub.Session) bool {
+	select {
+	case e.reqs <- func() {
+		l := e.launched[key]
+		l.ID, l.Job = cmp.Or(named.ID, l.ID), cmp.Or(named.Job, l.Job)
+		e.launched[key] = l
+	}:
+		return true
+	case <-e.quit:
+		return false
 	}
 }
 

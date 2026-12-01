@@ -120,16 +120,20 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	if prompt != "" {
 		args = append(args, "--", prompt)
 	}
+	a.launching.RLock()
 	out, err := a.run(ctx, launchTimeout, dir, args...)
+	job := backgrounded(out)
+	if err == nil && job != "" {
+		hub.ReportLaunchJob(ctx, "", job)
+	}
+	a.launching.RUnlock()
 	if err != nil {
 		return "", err
 	}
 	defer a.poke()
-	job := backgrounded(out)
 	if job == "" {
 		return "", nil
 	}
-	hub.ReportLaunchJob(ctx, "", job)
 	for deadline := time.Now().Add(listedWait); ; {
 		rows, _ := a.roster(ctx, false)
 		for _, r := range rows {
