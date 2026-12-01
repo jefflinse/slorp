@@ -48,6 +48,19 @@ func (l *ledger) saved(id string) (workflow.Run, bool) {
 	return r, ok && json.Unmarshal(b, &r) == nil
 }
 
+// any reports whether a run as last saved is as is says.
+func (l *ledger) any(is func(workflow.Run) bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, b := range l.runs {
+		var r workflow.Run
+		if json.Unmarshal(b, &r) == nil && is(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // spy is the hub as the engine sees it, checking that the run is saved
 // before each reply it queues and remembering what it is told of runs.
 type spy struct {
@@ -303,14 +316,14 @@ func (r *rig) given(session, message string) {
 // starting checks that the run is saved starting a node before its session
 // is started.
 func (r *rig) starting(s hub.Launch) {
-	run, _, _ := strings.Cut(s.Message, "/")
-	saved, ok := r.led.saved(run)
 	r.mu.Lock()
 	r.checks++
 	r.mu.Unlock()
-	if !ok || !slices.ContainsFunc(saved.Graph.Nodes, func(n kb.Node) bool {
-		m := saved.Nodes[n.ID]
-		return m.State == workflow.Starting && m.Message.ID == s.Message && m.Message.Text == s.Prompt
+	if !r.led.any(func(saved workflow.Run) bool {
+		return slices.ContainsFunc(saved.Graph.Nodes, func(n kb.Node) bool {
+			m := saved.Nodes[n.ID]
+			return m.State == workflow.Starting && m.Message.ID == s.Message && m.Message.Text == s.Prompt
+		})
 	}) {
 		r.t.Errorf("the session for %q was started before the run was saved starting it", s.Message)
 	}

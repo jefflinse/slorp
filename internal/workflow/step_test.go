@@ -2,6 +2,7 @@ package workflow_test
 
 import (
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,9 @@ import (
 	"github.com/jefflinse/slorp/internal/kb"
 	"github.com/jefflinse/slorp/internal/workflow"
 )
+
+// plainID is an id an agent can keep wherever it keeps a name or a path.
+var plainID = regexp.MustCompile(`^[a-z0-9]{8,64}$`)
 
 // scenarios are runs played start to end, each checking itself as it goes.
 var scenarios = []struct {
@@ -193,13 +197,14 @@ func failedAndRetried(s *sim) {
 	s.fail["impl"] = "The agent is not installed."
 	s.begin(loop(2, kb.ThenAsk), task)
 	s.took("start impl: Do the task in /work.")
+	first := s.starts["impl"].Message
 	h := s.only(workflow.HeldFailed)
 	if h.Node != "impl" || h.Why != "The agent is not installed." || h.Text != "Do the task in /work." || s.node("impl").State != workflow.Fresh {
 		s.t.Errorf("held %+v with impl %s", h, s.node("impl").State)
 	}
 	s.send(h.ID, h.Text)
 	s.took("start impl: Do the task in /work.")
-	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != "run1/impl/1" || s.starts["impl"].Message != n.Message.ID {
+	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != first || s.starts["impl"].Message != n.Message.ID {
 		s.t.Errorf("impl is %s with message %q", n.State, n.Message.ID)
 	}
 	s.answer("impl", "v1")
@@ -289,7 +294,7 @@ func TestBeginCopiesWhatTheWorkflowUsesAndOpensWithTheEntry(t *testing.T) {
 	s := newSim(t)
 	s.begin(loop(2, kb.ThenAsk), task)
 	a := s.starts["impl"]
-	if a.Name != "Loop · Implementer" || a.Message != "run1/impl/1" || a.Profile.ID != "oc" || a.Text != "Do the task in /work." {
+	if a.Name != "Loop · Implementer" || !plainID.MatchString(a.Message) || a.Profile.ID != "oc" || a.Text != "Do the task in /work." {
 		t.Errorf("the first start is %+v", a)
 	}
 	if s.r.Delivered != 0 {
@@ -975,5 +980,28 @@ func TestEachReasonANodeIsStuckReadsDifferently(t *testing.T) {
 			t.Errorf("the reason %q is empty or read twice", why)
 		}
 		seen[why] = true
+	}
+}
+
+func TestAFirstMessagesIDIsPlainAndItsOwn(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	ids := map[string]bool{}
+	for _, run := range []string{"run1", "run2"} {
+		r, acts := workflow.Step(workflow.Begin(run, loop(2, kb.ThenAsk), know, "/work", "", task, now), nil, now)
+		again, _ := workflow.Step(workflow.Begin(run, loop(2, kb.ThenAsk), know, "/work", "", task, now), nil, now)
+		if len(acts) != 1 || acts[0].Do != workflow.DoStart {
+			t.Fatalf("a run begun gives %+v, want one start", acts)
+		}
+		id := acts[0].Message
+		if !plainID.MatchString(id) {
+			t.Errorf("the first message's id %q is not letters and digits alone", id)
+		}
+		if id != r.Nodes["impl"].Message.ID || id != again.Nodes["impl"].Message.ID {
+			t.Errorf("the id %q is not the node's, or not the same when made again", id)
+		}
+		if ids[id] {
+			t.Errorf("two runs gave their first message the id %q", id)
+		}
+		ids[id] = true
 	}
 }

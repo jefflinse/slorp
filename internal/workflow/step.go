@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strconv"
@@ -577,8 +579,16 @@ func (r *Run) deliver(id, text string, asked []string, now time.Time) []Act {
 		n.State = Sending
 		return []Act{{Do: DoQueue, Node: id, Session: n.Session, Text: text}}
 	}
-	n.State, n.Message.ID = Starting, r.ID+"/"+id+"/"+strconv.Itoa(n.Entered+1)
+	n.State, n.Message.ID = Starting, r.first(id, n.Entered+1)
 	return []Act{{Do: DoStart, Node: id, Profile: r.profile(id), Name: r.name(id), Text: text, Message: n.Message.ID}}
+}
+
+// first is the id of the nth message that starts a session for a node: the
+// same each time it is asked, and of letters and digits alone, since an agent
+// may keep it where a path or a name is kept.
+func (r *Run) first(node string, n int) string {
+	sum := sha256.Sum256([]byte(r.ID + "\x00" + node + "\x00" + strconv.Itoa(n)))
+	return "m" + hex.EncodeToString(sum[:8])
 }
 
 // failed reports whether a message for a node is held as failed.
