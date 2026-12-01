@@ -5,6 +5,7 @@ const { join } = require('node:path')
 const { test } = require('node:test')
 const { pathToFileURL } = require('node:url')
 const { chromium } = require('playwright')
+const { advertise } = require('./advertised.cjs')
 
 const PAGE = join(__dirname, '..', 'index.html')
 const PROFILES = [{ id: 'p1', name: 'Builder', engine: 'claude', model: 'opus', default: true }, { id: 'p2', name: 'Critic', engine: 'opencode', opencodeModel: 'openai/gpt-5' }]
@@ -65,12 +66,15 @@ const brief = r => {
    it is let go, and publish a snapshot. Given runs, it keeps them whole and lists them briefly in the snapshot,
    starts one as asked, with a node bound to a session where it is asked for one, answers what one holds, stops one, and records each of those requests, and each reply sent to a session; o.next refuses the
    next of them with a status and a body. o.holdWhole holds the next read of a run whole until it is let go, and
-   o.failRead fails it with a reason; each such read is recorded. The page fails the test on any page or console
+   o.failRead fails it with a reason; each such read is recorded. It advertises what it takes of permissions and of a
+   run begun from a session, each unless `off` names it ('claude', 'codex' or 'runsFrom'), and one that does not
+   begins a run as an ordinary one whatever `from` it is sent. The page fails the test on any page or console
    error. */
-async function world(t, { workflows = [], problems = {}, bare = false, demo = false, runs = null, sessions = [], items = [], workspaces = [], efforts = [], plugins = {}, profiles = PROFILES } = {}) {
-  const data = { sessions: structuredClone(sessions), items: structuredClone(items), efforts: structuredClone(efforts), journal: [], summarizer: { model: 'lab/fixture-model' }, capabilities: {}, actions: [], settings: {}, plugins: structuredClone(plugins),
+async function world(t, { workflows = [], problems = {}, bare = false, demo = false, runs = null, sessions = [], items = [], workspaces = [], efforts = [], plugins = {}, profiles = PROFILES, off = [] } = {}) {
+  const data = { sessions: structuredClone(sessions), items: structuredClone(items), efforts: structuredClone(efforts), journal: [], summarizer: { model: 'lab/fixture-model' }, capabilities: { codex: {} }, actions: [], settings: {}, plugins: structuredClone(plugins),
     knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: structuredClone(workspaces), profiles: structuredClone(profiles), handoffs: structuredClone(HANDOFFS), phrases: structuredClone(PHRASES), workflows: structuredClone(workflows) },
     problems: structuredClone(problems) }
+  advertise(data, off)
   if (bare) { delete data.knowledge.workflows; delete data.problems }
   const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, holdReads: false, heldReads: [], events: [], errors: [], allowed: [],
     runs: runs && structuredClone(runs), runAsked: [], replied: [], next: null, runSeq: 0, holdWhole: false, releaseWhole: null, runReads: [] }
@@ -106,7 +110,7 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
       if (o.next) { const { status, body: said } = o.next; o.next = null; res.writeHead(status, { 'content-type': typeof said === 'string' ? 'text/plain' : 'application/json' }); res.end(typeof said === 'string' ? said : JSON.stringify(said)); return }
       if (req.url === '/api/runs') {
         const w = kept().find(x => x.id === body.workflow), id = `r${++o.runSeq}`
-        const nodes = body.from ? { [body.from.node]: { state: 'resting', session: body.from.session, entered: 1, bound: true } } : { [w.entry]: { state: 'starting', entered: 0 } }
+        const nodes = body.from && data.runsFrom ? { [body.from.node]: { state: 'resting', session: body.from.session, entered: 1, bound: true } } : { [w.entry]: { state: 'starting', entered: 0 } }
         o.runs.unshift(RUN(id, { graph: structuredClone(w), dir: body.dir, effort: body.effort, input: body.input, startedAt: ago(0), nodes }))
         json(202, { id }); return
       }
@@ -2278,5 +2282,89 @@ test('Codex\'s app server is not asked for by a workflow whose only Codex node i
     await dialog.waitFor()
     assert.equal(await ask(dialog).count(), shown ? 1 : 0, how)
     await dialog.getByRole('button', { name: 'Cancel' }).click()
+  }
+})
+
+test('with no runs from a session in the service, Send To offers a workflow As Its Input and not As the Node, and the run it begins carries no from', async t => {
+  const o = await fromWorld(t, { off: ['runsFrom'] })
+  const d = await sendTo(o)
+  assert.equal(await d.to.locator('optgroup[label="Workflows"] option').count(), 2)
+  await d.to.selectOption('workflow:w1')
+  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.handoff.count(), await d.message.inputValue()], [['As Its Input'], 'input', 1, DRAFT])
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  assert.equal(await dialog.locator('#run-from').count(), 0)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: DRAFT, startRuntime: false } })
+})
+
+/* A run dialog open with the session as a node, which the service then stops taking. */
+async function openAsNode(o) {
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  assert.equal(await dialog.locator('#run-from').count(), 1)
+  return dialog
+}
+const OLDER_RUN = /older than its page and needs restarting to begin a run from a session/
+/* Starts the run in a dialog, and waits for it either to go, because it began, or to say why it did not. */
+const startAndSettle = async dialog => {
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await Promise.race([dialog.waitFor({ state: 'detached' }), dialog.getByRole('alert').waitFor()])
+}
+
+test('a run dialog open with a session as a node when the service stops taking from says so, and begins nothing, not even an ordinary run', async t => {
+  const o = await fromWorld(t)
+  const dialog = await openAsNode(o)
+  delete o.data.runsFrom
+  await o.publish()
+  assert.match(await dialog.getByRole('alert').textContent(), OLDER_RUN)
+  await startAndSettle(dialog)
+  assert.deepEqual([o.runAsked.length, await dialog.count()], [0, 1])
+  assert.match(await dialog.getByRole('alert').textContent(), OLDER_RUN)
+})
+
+test('a Send To dialog with the session as a node goes back to the workflow\'s input when the service stops taking from, and begins an ordinary run', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  assert.deepEqual([await d.message.count(), await d.handoff.count()], [0, 0])
+  delete o.data.runsFrom
+  await o.publish()
+  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.message.count(), await d.handoff.count()], [['As Its Input'], 'input', 1, 1])
+  assert.equal(await d.message.inputValue(), DRAFT)
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  assert.equal(await dialog.locator('#run-from').count(), 0)
+  await startAndSettle(dialog)
+  assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: DRAFT, startRuntime: false } })
+})
+
+test('a run dialog open with a session as a node begins nothing when the service stops taking from after the dialog was drawn', async t => {
+  const o = await fromWorld(t)
+  const dialog = await openAsNode(o)
+  await o.page.evaluate(() => { runsFrom = false })
+  await startAndSettle(dialog)
+  assert.deepEqual([o.runAsked.length, await dialog.count()], [0, 1])
+  assert.match(await dialog.getByRole('alert').textContent(), OLDER_RUN)
+})
+
+test('with no Claude Code or Codex permissions in the service, a node carries no mark for what its profile sets, in the editor or in a run, and each service\'s own still does', async t => {
+  const kept = [{ ...PROFILES[0], permissionMode: 'auto' }, PROFILES[1]]
+  const copies = [PROFILES[0], { id: 'p2', name: 'Critic', engine: 'codex', codexSandbox: 'workspace-write', codexApprovals: 'never' }]
+  const auto = 'Goes on without asking you: Auto Mode', never = 'Goes on without asking you: Never Ask'
+  for (const [off, editor, run] of [[['claude'], '', never], [['codex'], auto, ''], [['claude', 'codex'], '', '']]) {
+    const o = await endWorld(t, [ENDED_RUN('r1', { profiles: copies })], { profiles: kept, off })
+    await o.card('Implementer').waitFor()
+    assert.deepEqual(await cardsMarked(o), [['Implementer', editor], ['Reviewer', ''], ['Approved', ''], ['Rejected', '']], `editor, off ${off}`)
+    await openRun(o)
+    assert.deepEqual(await cardsMarked(o), [['Implementer', ''], ['Reviewer', run], ['Approved', ''], ['Rejected', '']], `run, off ${off}`)
   }
 })

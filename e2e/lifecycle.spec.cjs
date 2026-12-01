@@ -5,6 +5,7 @@ const { join } = require('node:path')
 const { test } = require('node:test')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright')
+const { advertise } = require('./advertised.cjs')
 
 const at = new Date().toISOString()
 const session = (id, extra = {}) => ({ id, agent: 'opencode', kind: 'background', label: id, cwd: '/work/project', status: 'idle',
@@ -30,6 +31,7 @@ async function world(t, hash = 'sessions') {
     knowledge: { questions: [], context: [], routing: [], roles: [{ id: 'reviewer', name: 'Reviewer', attention: 'all' }] },
     capabilities: { claude: { history: true, start: true, resume: true, resumeCommand: true, launchOptions: false },
       opencode: { history: true, start: true, resume: true, resumeCommand: true, launchOptions: true } } }
+  advertise(data)
   const calls = [], events = new Set()
   const o = { data, calls, reads: 0, executions: [], journal: new Map(), catalog: (req, res) => json(res, catalog()), failure: {}, command: "cd '/work/a b' && '/opt/Open Code/bin/opencode' --session 'ses_quoted'" }
   o.makeLive = id => {

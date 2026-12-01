@@ -4,13 +4,15 @@ const { createServer } = require('node:http')
 const { join } = require('node:path')
 const { test } = require('node:test')
 const { chromium } = require('playwright')
+const { advertise } = require('./advertised.cjs')
 
 const ago = mins => new Date(Date.now() - mins * 60000).toISOString()
 const session = (id, effort, label, status, mins) => ({ id, agent: 'claude', kind: 'interactive', label, cwd: `/work/${effort || 'scratch'}`, status, effort,
   startedAt: ago(mins + 60), activeAt: ago(mins), lastPrompt: '', lastReply: '', used: {}, canReply: true, timeline: [{ at: ago(mins), prompt: 'Carry on' }],
   model: 'claude-opus-5-5', contextTokens: 50000, contextWindow: 200000 })
 
-async function world(t, hash, extra = {}, replies = {}) {
+/* A service that advertises what it takes of permissions and runs from a session, each unless `off` names it. */
+async function world(t, hash, { off, ...extra } = {}, replies = {}) {
   const data = {
     sessions: [{ ...session('quiet', 'solo', 'Tidy the importer', 'idle', 8), lastReply: '**Done.** The importer is tidy.\n\n- Want the tests next?' }, session('asks', 'pair', 'Wire the outbox', 'waiting', 2), session('busy', 'pair', 'Benchmark the loader', 'working', 5),
       ...Array.from({ length: 8 }, (_, i) => session(`w${i}`, 'fleet', `Worker ${i + 1}`, 'idle', 10 + i))],
@@ -19,14 +21,20 @@ async function world(t, hash, extra = {}, replies = {}) {
     items: [{ id: 'item', sessionId: 'asks', kind: 'question', title: 'Which retry policy?', ask: 'Pick one.', urgency: 'awaiting', at: ago(2), replies: [] }],
     summarizer: { model: 'fixture' }, capabilities: {}, ...extra,
   }
+  advertise(data, off)
   const posts = [], reads = []
   /* Profiles are kept as the service keeps them, so that a change made in Settings is there to be read back: each
      permission field absent where empty and kept only for the engines that have it, and a profile it would not keep
-     refused with its reason as plain text, which a reply may be too. */
-  const refusedProfile = p => p.engine === 'local' && p.permissionMode === 'auto' ? "a local profile's permission mode is acceptEdits"
-    : p.engine === 'codex' && p.codexSandbox && !p.codexApprovals ? 'a profile that sets a Codex sandbox sets its Codex approvals too' : ''
-  const profiled = (method, id, sent) => {
+     refused with its reason as plain text, which a reply may be too. A service that does not advertise permissions
+     takes no permission field and refuses nothing of them, as one older than the page does. */
+  const takes = { claude: () => data.capabilities.claude?.permissions === true, codex: () => data.capabilities.codex?.permissions === true }
+  const refusedProfile = p => p.engine === 'local' && p.permissionMode === 'auto' && takes.claude() ? "a local profile's permission mode is acceptEdits"
+    : p.engine === 'codex' && p.codexSandbox && !p.codexApprovals && takes.codex() ? 'a profile that sets a Codex sandbox sets its Codex approvals too' : ''
+  const profiled = (method, id, asked) => {
     const list = (data.knowledge ||= { questions: [], context: [], routing: [], roles: [], workspaces: [] }).profiles ||= []
+    const sent = { ...asked }
+    if (!takes.claude()) delete sent.permissionMode
+    if (!takes.codex()) { delete sent.codexSandbox; delete sent.codexApprovals }
     const at = list.findIndex(p => p.id === id), kept = { ...(id ? list[at] : {}), ...sent, id: id || `p${list.length + 1}` }
     if (method === 'DELETE') { list.splice(at, 1); return {} }
     const why = refusedProfile(kept)
@@ -466,7 +474,7 @@ test('a Codex profile sets a sandbox and approvals: a sandbox chosen with approv
   await sandbox.box.selectOption('read-only')
   await waitSays(page, 'Codex · gpt-x · read only sandbox · asks you')
   assert.deepEqual(page.posts.slice(2), [['/api/profiles/p1', { codexSandbox: 'read-only', codexApprovals: 'ask' }]])
-  assert.deepEqual([await approvals.box.inputValue(), await disabled(approvals.box), await sandbox.help.innerText()], ['ask', ['As Configured'], 'It can read files and change none.'])
+  assert.deepEqual([await approvals.box.inputValue(), await disabled(approvals.box), await sandbox.help.innerText()], ['ask', ['As Configured'], "It can read files and write none. Network access is as Codex's own configuration has it."])
 
   await approvals.box.selectOption('auto-review')
   await waitSays(page, 'Codex · gpt-x · read only sandbox · auto-review')
@@ -475,7 +483,7 @@ test('a Codex profile sets a sandbox and approvals: a sandbox chosen with approv
   await sandbox.box.selectOption('workspace-write')
   await waitSays(page, 'Codex · gpt-x · workspace write sandbox · auto-review')
   assert.deepEqual(last(page), ['/api/profiles/p1', { codexSandbox: 'workspace-write' }])
-  assert.match(await sandbox.help.innerText(), /temporary directories, with no network/)
+  assert.match(await sandbox.help.innerText(), /^It can write in its directory\. Network access, and any other folders it may write to, are as Codex's own configuration has them\.$/)
   await approvals.box.selectOption('ask')
   await waitSays(page, 'Codex · gpt-x · workspace write sandbox · asks you')
   assert.equal(await marks(page).count(), 0)
@@ -589,6 +597,115 @@ test('the New Session dialog is filled with a profile\'s permission mode for the
 test('the page offers, sends and names no mode that turns permission checks off', async t => {
   const source = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
   assert.equal(/bypassPermissions|dontAsk|danger-full-access|dangerously/i.test(source), false)
+})
+
+/* What a profile's editor says where the service takes no permissions. */
+const OLDER = 'This Slorp is older than its page and needs restarting to set permissions.'
+const posted = async (page, count) => { for (let tries = 0; tries < 300 && page.posts.length < count; tries++) await new Promise(resolve => setTimeout(resolve, 10)) }
+const startFrom = (page, name) => page.locator('.card.profile', { hasText: name }).getByRole('button', { name: 'New Session' }).click()
+
+test('with no Claude Code permissions in the service, a Claude Code or local profile has no Permission Mode, says why, and its summary and card carry nothing of one', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { model: 'opus', permissionMode: 'auto' }), profile('p2', 'Thinker', { engine: 'local', permissionMode: 'acceptEdits' }),
+    profile('p3', 'Builds', { engine: 'codex', codexSandbox: 'read-only', codexApprovals: 'never' })]), ...CODEX_ON, off: ['claude'] })
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  await page.locator('.card.profile').nth(2).waitFor()
+  assert.deepEqual(await page.locator('.card.profile .why').allInnerTexts(), ['Claude Code · Opus', 'fixture · thinking', 'Codex · read only sandbox · never asks'])
+  assert.deepEqual(await page.locator('.card.profile').evaluateAll(els => els.map(el => el.querySelector('.wmark.unasked')?.title ?? '')), ['', '', 'Goes on without asking you: Never Ask'])
+  for (const name of ['Reviews', 'Thinker']) {
+    await edit(page, name)
+    assert.deepEqual([await page.getByLabel('Profile permission mode').count(), await page.locator('.pedit .none').allInnerTexts()], [0, [OLDER]], name)
+  }
+  await edit(page, 'Builds')
+  assert.deepEqual([await page.getByLabel('Profile sandbox').count(), await page.getByLabel('Profile approvals').count(), await page.locator('.pedit .none').count()], [1, 1, 0])
+})
+
+test('with no Claude Code permissions in the service, a change to a profile sends nothing of a mode, nor does making it a local one', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { model: 'opus', permissionMode: 'auto' })]), off: ['claude'] })
+  await edit(page, 'Reviews')
+  await page.getByLabel('Profile model').selectOption('sonnet')
+  await posted(page, 1)
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { model: 'sonnet' }]])
+  await page.getByRole('group', { name: 'What a session runs on' }).getByRole('button', { name: 'fixture', exact: true }).click()
+  await posted(page, 2)
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { model: 'sonnet' }], ['/api/profiles/p1', { engine: 'local' }]])
+})
+
+test('with no Claude Code permissions in the service, the New Session dialog has no Permission Mode, for Claude Code or a local model, and a profile that sets one sends none', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' })]), off: ['claude'] })
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  await startFrom(page, 'Reviews')
+  const dialog = page.getByRole('dialog', { name: 'New Session' }), field = name => dialog.locator(`[name="${name}"]`)
+  await field('prompt').fill('Review it')
+  assert.deepEqual([await field('model').count(), await field('permissionMode').count()], [1, 0])
+  await dialog.getByRole('group', { name: 'What it runs on' }).getByRole('button', { name: 'fixture', exact: true }).click()
+  assert.deepEqual([await field('temperature').count(), await field('permissionMode').count()], [1, 0])
+  await dialog.getByRole('group', { name: 'What it runs on' }).getByRole('button', { name: 'Claude Code', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Start Session' }).click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: '', effortLevel: '' }])
+})
+
+test('a Claude Code permission mode is not sent when the service stops taking it between the dialog or the profile being drawn and the request', async t => {
+  const page = await world(t, 'settings', kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' })]))
+  await edit(page, 'Reviews')
+  const mode = page.getByLabel('Profile permission mode')
+  await mode.waitFor()
+  await page.evaluate(() => { capabilities.claude.permissions = undefined })
+  await mode.selectOption('acceptEdits')
+  await page.getByLabel('Profile model').selectOption('sonnet')
+  await posted(page, 1)
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { model: 'sonnet' }]])
+
+  await page.evaluate(() => { capabilities.claude.permissions = true })
+  await startFrom(page, 'Reviews')
+  const dialog = page.getByRole('dialog', { name: 'New Session' })
+  await dialog.locator('[name=permissionMode]').waitFor()
+  await dialog.locator('[name=prompt]').fill('Review it')
+  await page.evaluate(() => { capabilities.claude.permissions = undefined })
+  await dialog.getByRole('button', { name: 'Start Session' }).click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: 'sonnet', effortLevel: '' }])
+})
+
+test('with no Codex permissions in the service, a Codex profile has no Sandbox or Approvals, says why, and its summary and card carry nothing of them', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x', codexSandbox: 'workspace-write', codexApprovals: 'never' }),
+    profile('p2', 'Reviews', { permissionMode: 'auto' })]), ...CODEX_ON, off: ['codex'] })
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  await page.locator('.card.profile').nth(1).waitFor()
+  assert.deepEqual(await page.locator('.card.profile .why').allInnerTexts(), ['Codex · gpt-x', 'Claude Code · auto mode'])
+  assert.deepEqual(await page.locator('.card.profile').evaluateAll(els => els.map(el => el.querySelector('.wmark.unasked')?.title ?? '')), ['', 'Goes on without asking you: Auto Mode'])
+  await edit(page, 'Builds')
+  assert.deepEqual([await page.getByLabel('Profile sandbox').count(), await page.getByLabel('Profile approvals').count(), await page.locator('.pedit .none').allInnerTexts()], [0, 0, [OLDER]])
+  await page.getByLabel('Profile Codex model').fill('gpt-y')
+  await page.getByLabel('Profile Codex model').press('Tab')
+  await posted(page, 1)
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { codexModel: 'gpt-y' }]])
+  await edit(page, 'Reviews')
+  assert.deepEqual([await page.getByLabel('Profile permission mode').count(), await page.locator('.pedit .none').count()], [1, 0])
+})
+
+test('a Codex sandbox or approvals chosen in a profile is not sent when the service stops taking them after the profile was drawn', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x' })]), ...CODEX_ON })
+  await edit(page, 'Builds')
+  await page.getByLabel('Profile sandbox').waitFor()
+  await page.evaluate(() => { capabilities.codex.permissions = undefined })
+  await page.getByLabel('Profile sandbox').selectOption('read-only')
+  await page.getByLabel('Profile Codex model').fill('gpt-y')
+  await page.getByLabel('Profile Codex model').press('Tab')
+  await posted(page, 1)
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { codexModel: 'gpt-y' }]])
+})
+
+test('Codex\'s Workspace Write and Read Only say what Slorp can promise of them, and leave network access and other folders to Codex\'s own configuration', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x' })]), ...CODEX_ON })
+  await edit(page, 'Builds')
+  const sandbox = field(page, 'Profile sandbox')
+  await sandbox.box.selectOption('workspace-write')
+  assert.equal(await sandbox.help.innerText(), "It can write in its directory. Network access, and any other folders it may write to, are as Codex's own configuration has them.")
+  await sandbox.box.selectOption('read-only')
+  assert.equal(await sandbox.help.innerText(), "It can read files and write none. Network access is as Codex's own configuration has it.")
+  const source = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+  assert.equal(/no network/i.test(source), false)
 })
 
 test('with no default profile the New Session dialog opens with none, and without profiles it does not ask for one', async t => {

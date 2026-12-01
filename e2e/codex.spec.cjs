@@ -5,6 +5,7 @@ const { join } = require('node:path')
 const { test } = require('node:test')
 const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright')
+const { advertise } = require('./advertised.cjs')
 
 const at = new Date().toISOString()
 const session = (id, extra = {}) => ({ id, agent: 'codex', kind: 'interactive', label: id, cwd: '/work/project', status: 'idle',
@@ -20,7 +21,7 @@ async function waitUntil(check) {
 
 /* A service with Codex sessions as Slorp's adapter reports them: one a terminal has, one Slorp runs, and one
    closed, with Codex's app server not running unless a test says it is. */
-async function world(t, sessions = []) {
+async function world(t, sessions = [], off = []) {
   const data = { sessions: [session('watched'), session('owned', { kind: 'background', job: 'job-owned', canStop: true }), ...sessions],
     efforts: [{ id: 'project', name: 'Project', about: '', dirs: ['/work/project'] }], items: [],
     archive: [{ ...session('closed'), endedAt: at }], summarizer: { model: 'fixture' },
@@ -29,6 +30,7 @@ async function world(t, sessions = []) {
     settings: { answerPermissions: true, model: {}, prompts: { global: '', tasks: {} } },
     capabilities: { claude: { history: true, start: true, resume: true, resumeCommand: true },
       codex: { history: true, start: true, resume: true, resumeCommand: true, launchOptions: true, attach: true } } }
+  advertise(data, off)
   const calls = [], events = new Set()
   const o = { data, calls }
   const server = createServer(async (req, res) => {
@@ -240,4 +242,38 @@ test('a Codex start is filled with a profile\'s sandbox and approvals, keeps a s
   await waitUntil(() => o.calls.filter(c => c.path === '/api/sessions').length === 3)
   const plain = o.calls.filter(c => c.path === '/api/sessions').at(-1).body
   assert.deepEqual([Object.hasOwn(plain, 'codexSandbox'), Object.hasOwn(plain, 'codexApprovals')], [false, false])
+})
+
+/* A profile whose Codex sandbox and approvals a service that does not take them would ignore, and the dialog
+   opened from it. */
+async function startFromBuilds(o) {
+  o.data.plugins.codex.running = true
+  o.data.knowledge.profiles = [{ id: 'p1', name: 'Builds', engine: 'codex', default: true, dir: '/work/project', codexSandbox: 'read-only', codexApprovals: 'ask' }]
+  await o.tick()
+  await o.page.locator('#tools').getByRole('button', { name: 'New Session', exact: true }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'New Session' })
+  await dialog.locator('select[name="model"] option[value="gpt-x"]').waitFor({ state: 'attached' })
+  return { dialog, field: name => dialog.locator(`[name="${name}"]`), start: dialog.getByRole('button', { name: 'Start Session', exact: true }) }
+}
+const startsSent = o => o.calls.filter(c => c.path === '/api/sessions').map(c => { const { requestId, ...body } = c.body; return body })
+
+test('with no Codex permissions in the service, the New Session dialog has no Sandbox or Approvals, and a profile that sets them sends neither', async t => {
+  const o = await world(t, [], ['codex'])
+  const { field, start } = await startFromBuilds(o)
+  assert.deepEqual([await field('model').count(), await field('sandbox').count(), await field('approvals').count(), await field('permissionMode').count()], [1, 0, 0, 0])
+  await field('prompt').fill('Do the work')
+  await start.click()
+  await waitUntil(() => startsSent(o).length === 1)
+  assert.deepEqual(startsSent(o), [{ agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '' }])
+})
+
+test('a Codex sandbox and approvals are not sent when the service stops taking them between the dialog being drawn and the request', async t => {
+  const o = await world(t)
+  const { field, start } = await startFromBuilds(o)
+  assert.deepEqual([await field('sandbox').inputValue(), await field('approvals').inputValue()], ['read-only', 'ask'])
+  await field('prompt').fill('Do the work')
+  await o.page.evaluate(() => { capabilities.codex.permissions = undefined })
+  await start.click()
+  await waitUntil(() => startsSent(o).length === 1)
+  assert.deepEqual(startsSent(o), [{ agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '' }])
 })

@@ -1879,7 +1879,7 @@ function codexOptions(pick) {
   const efforts = [['', 'Default'], ...startVariants().map(v => [v, esc(v)])];
   if (opts.variant && !efforts.some(([id]) => id === opts.variant)) efforts.push([opts.variant, `${esc(opts.variant)} (unavailable)`]);
   return pick('model', 'Codex Model', models, opts.model) + pick('variant', 'Reasoning Effort', efforts, opts.variant)
-    + pick('sandbox', 'Sandbox', CODEX_SANDBOXES, opts.sandbox) + pick('approvals', 'Approvals', CODEX_APPROVALS, opts.approvals, opts.sandbox ? [''] : [])
+    + (takesSandbox() ? pick('sandbox', 'Sandbox', CODEX_SANDBOXES, opts.sandbox) + pick('approvals', 'Approvals', CODEX_APPROVALS, opts.approvals, opts.sandbox ? [''] : []) : '')
     + (codexRunning() ? '' : `<label class="wide tick"><input type="checkbox" name="startRuntime" ${opts.startRuntime ? 'checked' : ''}><span>Start Codex's app server. Codex is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>`)
     + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}</div>`;
 }
@@ -1893,12 +1893,20 @@ const PERMISSION_MODES = [['', 'As Configured'], ['acceptEdits', 'Accept Edits']
 const CODEX_SANDBOXES = [['', 'As Configured'], ['read-only', 'Read Only'], ['workspace-write', 'Workspace Write']];
 const CODEX_APPROVALS = [['', 'As Configured'], ['ask', 'Ask You'], ['auto-review', 'Auto-review'], ['never', 'Never Ask']];
 const permissionModes = engine => engine === 'local' ? PERMISSION_MODES.filter(([v]) => v !== 'auto') : PERMISSION_MODES;
+/* Whether the service takes a permission mode on Claude Code and local sessions, and a sandbox and approvals on Codex's.
+   `taken` keeps of a request's fields the permissions the service takes, and every field that is not one. */
+const takesModes = () => capabilities.claude?.permissions === true;
+const takesSandbox = () => capabilities.codex?.permissions === true;
+const PERMISSION_TAKEN = { permissionMode: takesModes, codexSandbox: takesSandbox, codexApprovals: takesSandbox };
+const taken = fields => Object.fromEntries(Object.entries(fields).filter(([key]) => PERMISSION_TAKEN[key]?.() ?? true));
+const OLDER_PERMISSIONS = 'This Slorp is older than its page and needs restarting to set permissions.';
+const OLDER_RUNS_FROM = 'This Slorp is older than its page and needs restarting to begin a run from a session.';
 const PERMISSION_HELP = {
   permissionMode: { '': "Leaves it to Claude Code's own settings.",
     acceptEdits: 'Edits, and file commands such as mkdir, mv and rm, go through in its directory. Any other command still asks.',
     auto: 'A classifier allows or blocks each action, and after repeated blocks it goes back to asking. It needs a model that supports it.' },
-  codexSandbox: { '': "Leaves it to Codex's own configuration.", 'read-only': 'It can read files and change none.',
-    'workspace-write': 'It can write in its directory and the temporary directories, with no network. Its .git stays read-only.' },
+  codexSandbox: { '': "Leaves it to Codex's own configuration.", 'read-only': "It can read files and write none. Network access is as Codex's own configuration has it.",
+    'workspace-write': "It can write in its directory. Network access, and any other folders it may write to, are as Codex's own configuration has them." },
   codexApprovals: { '': "Leaves it to Codex's own configuration.", ask: 'It asks you when it needs to go past what the sandbox allows.',
     'auto-review': "Codex's own reviewer answers in your place for what would have asked, and after 3 denials in a row interrupts the turn.",
     never: 'Nobody is asked: what the sandbox refuses fails back to the model.' },
@@ -1906,8 +1914,8 @@ const PERMISSION_HELP = {
 const PERMISSION_SAYS = { acceptEdits: 'accept edits', auto: 'auto mode', 'read-only': 'read only sandbox', 'workspace-write': 'workspace write sandbox', ask: 'asks you', 'auto-review': 'auto-review', never: 'never asks' };
 /* What a profile sets that goes on without asking, by the name its choice has: Auto Mode, Auto-review or Never Ask,
    of the fields its own engine has; and the mark that says so. */
-const profileUnasked = p => p.engine === 'codex' ? ['auto-review', 'never'].includes(p.codexApprovals) && CODEX_APPROVALS.find(([v]) => v === p.codexApprovals)[1]
-  : p.engine === 'claude' && p.permissionMode === 'auto' && 'Auto Mode';
+const profileUnasked = p => p.engine === 'codex' ? takesSandbox() && ['auto-review', 'never'].includes(p.codexApprovals) && CODEX_APPROVALS.find(([v]) => v === p.codexApprovals)[1]
+  : p.engine === 'claude' && takesModes() && p.permissionMode === 'auto' && 'Auto Mode';
 const profileMark = p => { const which = p && profileUnasked(p); return which ? `<i class="wmark unasked" role="img" aria-label="Goes on without asking" title="Goes on without asking you: ${which}">»</i>` : ''; };
 const localName = () => summarizer.model ? summarizer.model.split('/').pop() : '';
 /* Opens the New Session dialog: for an effort when it is asked for from one, in a directory when it is asked
@@ -2024,10 +2032,10 @@ function startModal() {
       <label><span>File Under</span><select class="btn" name="effortPick" data-keep="start-effort">${efforts.map(([id, name]) => `<option value="${esc(id)}" ${id === (real ? e.id : '') ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
       ${roles ? pick('role', 'Slorp Role', [['', 'No Role']].concat(knowledge.roles.map(r => [r.id, esc(r.name)])), startDraft.role) : ''}
       <label class="${roles ? 'wide' : ''}"><span>Name <i>optional</i></span><input name="name" data-keep="start-name" value="${esc(startDraft.name)}" maxlength="80" autocomplete="off"></label>
-      ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel) + pick('permissionMode', 'Permission Mode', PERMISSION_MODES, last.permissionMode)
+      ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel) + (takesModes() ? pick('permissionMode', 'Permission Mode', PERMISSION_MODES, last.permissionMode) : '')
         : on === 'opencode' ? openCodeOptions() : on === 'codex' ? codexOptions(pick) : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
           <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>
-          ${pick('permissionMode', 'Permission Mode', permissionModes('local'), last.permissionMode)}`}
+          ${takesModes() ? pick('permissionMode', 'Permission Mode', permissionModes('local'), last.permissionMode) : ''}`}
       ${terminalApp() && lifecycleCap(on === 'local' ? 'claude' : on, 'attach') ? `<label class="wide tick"><input type="checkbox" name="terminal" ${startDraft.terminal ? 'checked' : ''}><span>Open it in ${esc(terminalApp().name)} once it has started</span></label>` : ''}
       ${(on === 'opencode' || on === 'codex') && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
       <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : on === 'codex' ? 'Codex' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
@@ -2511,6 +2519,8 @@ function mockSessions() {
 
 let live = null, liveItems = [], liveEfforts = [], summarizer = {}, settings = {}, isOffline = false;
 let capabilities = {};
+/* Whether the service takes `from` on a run: the session that is one of its nodes. */
+let runsFrom = false;
 /* The machine Slorp runs on: its system, as Go names it, and the terminal emulators Slorp can open a session in. */
 let platform = '', terminal = { apps: [], default: '' };
 const onMac = () => platform ? platform === 'darwin' : /Mac/.test(navigator.platform);
@@ -2563,6 +2573,7 @@ async function refresh(force) {
     if (summarizer.model) delete state.modelNoticeOff;
     settings = data.settings || {};
     capabilities = data.capabilities || {};
+    runsFrom = data.runsFrom === true;
     platform = data.platform || '';
     terminal = { apps: [], default: '', ...data.terminal };
     knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
@@ -4140,8 +4151,11 @@ const profileById = id => knowledge.profiles.find(p => p.id === id);
 const defaultProfile = () => knowledge.profiles.find(p => p.default);
 const serviceSaid = err => toast(err instanceof TypeError ? 'Could not reach the Slorp service' : `That did not work: ${err.message}`);
 /* Changes a profile, here at once and then in the service, which is told only what changed, and says why when
-   the service would not have it. What was typed for the profile is then drawn again from what the service kept. */
+   the service would not have it. What was typed for the profile is then drawn again from what the service kept.
+   A permission the service does not take is neither kept nor sent. */
 function setProfile(p, changes) {
+  changes = taken(changes);
+  if (!Object.keys(changes).length) return;
   Object.assign(p, changes);
   if (changes.default) for (const o of knowledge.profiles) o.default = o === p;
   const id = p.id;
@@ -4186,11 +4200,11 @@ function adoptStartDefaults() {
 function profileSays(p) {
   const named = (list, v) => v && list.find(([id]) => id === v)?.[1];
   const e = openEfforts().find(x => x.id === p.effort), r = knowledge.roles.find(x => x.id === p.role), w = p.dir && workspaceAt(p.dir);
-  const says = v => v && PERMISSION_SAYS[v];
-  const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`, says(p.permissionMode)]
+  const says = (v, takes) => takes() && v && PERMISSION_SAYS[v];
+  const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`, says(p.permissionMode, takesModes)]
     : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant]
-    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`, says(p.codexSandbox), says(p.codexApprovals)]
-    : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`, says(p.permissionMode)];
+    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`, says(p.codexSandbox, takesSandbox), says(p.codexApprovals, takesSandbox)]
+    : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`, says(p.permissionMode, takesModes)];
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -4202,6 +4216,7 @@ function profileEdit(p) {
     <datalist id="profile-dirs">${dirOptions([...new Set(live.map(s => s.cwd).concat(openEfforts().flatMap(e => e.dirs)).filter(Boolean).map(tilde))])}</datalist>`;
   const pick = (key, about, options, off = []) => `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="${about}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (p[key] || '') ? 'selected' : ''} ${off.includes(v) ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const perm = (name, key, options, off) => setting(name, PERMISSION_HELP[key][p[key] || ''] || '', pick(key, `Profile ${name.toLowerCase()}`, options, off));
+  const older = `<div class="none">${OLDER_PERMISSIONS}</div>`;
   const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
   const onOff = (key, about) => seg(key, p[key] ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], about);
   return `<div class="pedit">
@@ -4215,13 +4230,13 @@ function profileEdit(p) {
     ${terminalApp() ? setting('Open in Terminal', `Whether a session is also opened in ${esc(terminalApp().name)} once it has started.`, onOff('terminal', 'Open in Terminal')) : ''}
     ${p.engine === 'claude' ? setting('Model', 'The model the session runs on. Default leaves it to Claude Code.', pick('model', 'Profile model', START_MODELS))
         + setting('Effort Level', 'How hard it thinks. Default leaves it to Claude Code.', pick('effortLevel', 'Profile effort level', START_EFFORTS))
-        + perm('Permission Mode', 'permissionMode', PERMISSION_MODES)
+        + (takesModes() ? perm('Permission Mode', 'permissionMode', PERMISSION_MODES) : older)
       : p.engine === 'local' ? setting('Thinking', 'Whether the local model thinks before it answers.', onOff('thinking', 'Thinking'))
         + setting('Temperature', 'From 0 to 2. Left empty, it is the model\'s own.', `<input type="number" min="0" max="2" step="0.05" data-change="profileSet" ${at} data-key="temperature" data-keep="profile-${p.id}-temperature" value="${esc(p.temperature ?? '')}" placeholder="The model's own" aria-label="Profile temperature">`)
-        + perm('Permission Mode', 'permissionMode', permissionModes('local'))
+        + (takesModes() ? perm('Permission Mode', 'permissionMode', permissionModes('local')) : older)
       : p.engine === 'codex' ? setting('Codex Model', 'The model the session runs on, as Codex names it. Left empty, Codex chooses.', `<input class="mono" data-change="profileSet" ${at} data-key="codexModel" data-keep="profile-${p.id}-codexModel" value="${esc(p.codexModel || '')}" placeholder="Codex's own" spellcheck="false" autocomplete="off" aria-label="Profile Codex model">`)
         + setting('Reasoning Effort', 'How hard it thinks. Default leaves it to Codex.', pick('codexEffort', 'Profile reasoning effort', CODEX_EFFORTS))
-        + perm('Sandbox', 'codexSandbox', CODEX_SANDBOXES) + perm('Approvals', 'codexApprovals', CODEX_APPROVALS, p.codexSandbox ? [''] : [])
+        + (takesSandbox() ? perm('Sandbox', 'codexSandbox', CODEX_SANDBOXES) + perm('Approvals', 'codexApprovals', CODEX_APPROVALS, p.codexSandbox ? [''] : []) : older)
       : profileOpenCode(p, at)}
   </div>`;
 }
@@ -4859,7 +4874,8 @@ function runModal() {
   const spaces = knowledge.workspaces.length, choice = spaces ? dirChoice(d.dir, d.typing) : OTHER_DIR, typed = choice === OTHER_DIR, opening = handoffById(w.opening);
   const efforts = [['', 'No Effort'], ...openEfforts().map(e => [e.id, e.name])];
   const bound = d.from && w.nodes.find(n => n.id === d.from.node), mine = d.from && (live.find(x => x.id === d.from.session) || archive.find(x => x.id === d.from.session));
-  const input = bound ? `<div class="none wide" id="run-from">${esc(mine?.label || 'The session')} will be the node <b>${esc(wfLabel(bound))}</b>. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.</div>
+  const input = bound ? `${runsFrom ? `<div class="none wide" id="run-from">${esc(mine?.label || 'The session')} will be the node <b>${esc(wfLabel(bound))}</b>. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.</div>`
+      : `<div class="none wide" role="alert">${OLDER_RUNS_FROM}</div>`}
       <label class="wide"><span>Input <i>optional; what {{input}} will be</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="Nothing, unless a handoff names {{input}}" data-first>${esc(d.input)}</textarea></label>`
     : `<label class="wide"><span>Input <i>${opening ? `optional; wrapped in ${esc(opening.name)}` : 'what the entry node is told first'}</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="What should it do?" ${opening ? '' : 'required'} data-first>${esc(d.input)}</textarea></label>`;
   return `<div class="veil"><div class="modal start" data-act="noop" role="dialog" aria-label="Run ${esc(w.name)}">
@@ -4882,6 +4898,7 @@ function runModal() {
 function startRun() {
   const d = runDraft, w = d && workflowOf(d.workflow);
   if (!w || d.sending) return;
+  if (d.from && !runsFrom) { render(); return; }
   captureRun();
   d.sending = true; render();
   const body = { workflow: d.workflow, dir: d.dir.trim(), effort: d.effort, input: d.input, startRuntime: !!(d.startRuntime && wfOnCodex(w, d.from?.node) && !codexRunning()), ...(d.from ? { from: d.from } : {}) };
@@ -5242,7 +5259,7 @@ const HANDOFF_NEW = '__new';
 const HANDOFF_FLOW = 'workflow:', HANDOFF_INPUT = 'input';
 const handoffFlow = () => handoff?.to?.startsWith(HANDOFF_FLOW) ? workflowOf(handoff.to.slice(HANDOFF_FLOW.length)) : null;
 const flowNodes = w => w.nodes.filter(n => !n.end);
-const handoffNode = () => handoffFlow()?.nodes.find(n => !n.end && `node:${n.id}` === handoff.as) || null;
+const handoffNode = () => runsFrom && handoffFlow()?.nodes.find(n => !n.end && `node:${n.id}` === handoff.as) || null;
 /* As much of a session's last message as the service keeps. One this long may be only the end of what was said,
    and all of it is then read from the session's own record. */
 const REPLY_KEPT = 30000;
@@ -5323,7 +5340,7 @@ function handoffModal() {
   const flows = workflows().length ? `<optgroup label="Workflows">${workflows().map(w => `<option value="${esc(HANDOFF_FLOW + w.id)}" ${HANDOFF_FLOW + w.id === to ? 'selected' : ''}>${esc(clip(w.name, 70))}</option>`).join('')}</optgroup>` : '';
   const notes = node ? [] : [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
     s.status === 'working' && 'This session is working again, so this is what it said before.'].filter(Boolean);
-  const way = flow && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${node ? '' : 'selected'}>As Its Input</option>${flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('')}</select></label>`;
+  const way = flow && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${node ? '' : 'selected'}>As Its Input</option>${runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('') : ''}</select></label>`;
   const message = node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>`
     : handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>' : box(`from ${esc(clip(s.label, 60))}; change anything before it goes`, 'handoff-text', to);
   const foot = to === HANDOFF_NEW ? 'Opens the New Session dialog with this as its prompt, in the same directory.'
@@ -6368,7 +6385,7 @@ document.addEventListener('submit', e => {
     const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode }
       : cx ? { agent: 'codex', model: startDraft.codex.model, variant: startDraft.codex.variant, ...(consent ? { startRuntime: true } : {}) } : { model: opts.model, effortLevel: opts.effortLevel };
     const permits = cx ? { codexSandbox: startDraft.codex.sandbox, codexApprovals: startDraft.codex.approvals } : oc ? {} : { permissionMode: startDraft[startWith].permissionMode };
-    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs, ...Object.fromEntries(Object.entries(permits).filter(([, v]) => v)) };
+    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs, ...Object.fromEntries(Object.entries(taken(permits)).filter(([, v]) => v)) };
     if (oc || cx) {
       try { startAttempt = identifiedLaunch(startAttempt, body); body = startAttempt.body; }
       catch (err) { toast(`Could not prepare a safe launch request: ${err.message}`); return; }
