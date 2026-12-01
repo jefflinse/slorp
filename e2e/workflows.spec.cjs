@@ -49,6 +49,7 @@ const RUN = (id, more = {}) => ({ id, graph: structuredClone(LOOP), handoffs: st
 const brief = r => {
   const b = structuredClone(r)
   b.input = ''
+  for (const x of b.reached || []) x.text = ''
   for (const n of Object.values(b.nodes)) {
     if (n.message) n.message.text = ''
     for (const w of n.waiting || []) w.text = ''
@@ -58,19 +59,21 @@ const brief = r => {
   return b
 }
 
-/* A service that keeps workflows as Slorp's does, refuses one for what Slorp refuses one for, and records every
-   request made of them. A test can set the check's problems for a workflow, have the next save refused with a
+/* A service that keeps workflows as Slorp's does, an end with an empty profile and no gathering, refuses one for
+   what Slorp refuses one for, and records every request made of them. A test can set the check's problems for a workflow, have the next save refused with a
    reason or held until it is let go, hold each read of the sessions with what it had when it was asked for until
    it is let go, and publish a snapshot. Given runs, it keeps them whole and lists them briefly in the snapshot,
    starts one as asked, answers what one holds, stops one, and records each of those requests; o.next refuses the
-   next of them with a status and a body. The page fails the test on any page or console error. */
+   next of them with a status and a body. o.holdWhole holds the next read of a run whole until it is let go, and
+   o.failRead fails it with a reason; each such read is recorded. The page fails the test on any page or console
+   error. */
 async function world(t, { workflows = [], problems = {}, bare = false, demo = false, runs = null, sessions = [], items = [], workspaces = [], efforts = [], plugins = {}, profiles = PROFILES } = {}) {
   const data = { sessions: structuredClone(sessions), items: structuredClone(items), efforts: structuredClone(efforts), journal: [], summarizer: { model: 'lab/fixture-model' }, capabilities: {}, actions: [], settings: {}, plugins: structuredClone(plugins),
     knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: structuredClone(workspaces), profiles: structuredClone(profiles), handoffs: structuredClone(HANDOFFS), phrases: structuredClone(PHRASES), workflows: structuredClone(workflows) },
     problems: structuredClone(problems) }
   if (bare) { delete data.knowledge.workflows; delete data.problems }
   const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, holdReads: false, heldReads: [], events: [], errors: [], allowed: [],
-    runs: runs && structuredClone(runs), runAsked: [], next: null, runSeq: 0 }
+    runs: runs && structuredClone(runs), runAsked: [], next: null, runSeq: 0, holdWhole: false, releaseWhole: null, runReads: [] }
   const runOf = id => o.runs?.find(r => r.id === id)
   const kept = () => data.knowledge.workflows
   const read = async req => { let body = ''; for await (const chunk of req) body += chunk; return body ? JSON.parse(body) : null }
@@ -87,9 +90,11 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
     if (w.edges.some(e => !nodes.has(e.from) || !nodes.has(e.to))) return "a workflow's edge starts or ends at a node the workflow does not have"
     if (w.edges.some(e => e.limit < 0 || e.limit > 20)) return "a workflow's edge goes on its own from 0 to 20 times"
     if (w.edges.some(e => e.then !== 'ask' && e.then !== 'stop')) return "a workflow's edge asks or stops after its limit"
+    if (w.nodes.some(n => n.end !== undefined && n.end !== 'success' && n.end !== 'failure')) return "a workflow's end is a success or a failure"
+    if (w.edges.some(e => w.nodes.find(n => n.id === e.from)?.end)) return "a workflow's edge starts at an end"
     return ''
   }
-  const keep = (w, id) => ({ ...w, id, name: w.name.trim(), about: (w.about || '').trim(), nodes: w.nodes.map(n => ({ ...n, label: n.label.trim() })) })
+  const keep = (w, id) => ({ ...w, id, name: w.name.trim(), about: (w.about || '').trim(), nodes: w.nodes.map(n => ({ ...n, label: n.label.trim(), ...(n.end ? { profile: '', gather: false } : {}) })) })
   const server = createServer(async (req, res) => {
     const json = (code, v) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)) }
     const refuse = why => { res.writeHead(400, { 'content-type': 'text/plain' }); res.end(why) }
@@ -105,10 +110,15 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
         json(202, { id }); return
       }
       const r = runOf(ofRun[1])
+      if (ofRun[2] === 'held' && !['send', 'drop', 'phrase', 'route'].includes(body?.do)) { refuse(`no such answer: ${body?.do}`); return }
+      if (body?.do === 'route' && !body.edge === !body.end) { refuse('a route is to an edge or an end'); return }
       if (ofRun[2] === 'held') r.held = r.held.filter(h => h.id !== ofRun[3])
       if (ofRun[2] === 'stop') Object.assign(r, { state: 'stopped', endedAt: ago(0), held: [] })
       res.writeHead(204); res.end()
     } else if (o.runs && ofRun && req.method === 'GET') {
+      o.runReads.push(ofRun[1])
+      if (o.failRead) { const why = o.failRead; o.failRead = ''; res.writeHead(500, { 'content-type': 'text/plain' }); res.end(why); return }
+      if (o.holdWhole) { o.holdWhole = false; await new Promise(resolve => { o.releaseWhole = resolve }) }
       json(200, runOf(ofRun[1]))
     } else if (req.url === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n'); o.events.push(res)
@@ -603,6 +613,138 @@ test('the demo says workflows are run by the Slorp service, and names the view b
   assert.equal(await o.page.locator('#wfcanvas').count(), 0)
 })
 
+/* Ends. The loop with an end each way out of the reviewer: approval to a success, and anything to a failure. */
+const end = (id, label, kind, x, y) => ({ id, label, end: kind, x, y })
+const ENDED = { ...LOOP, nodes: [...LOOP.nodes, { ...end('n3', 'Approved', 'success', 1000, 260), profile: '', gather: false }, end('n4', 'Rejected', 'failure', 600, 560)],
+  edges: [...LOOP.edges, edge('e3', 'n2', 'n3', 'h2', { when: 'ph2' }), edge('e4', 'n2', 'n4', '')] }
+const rect = async locator => (await locator.boundingBox())
+
+test('an end is added, named, made a failure and drawn to with the pointer, and saved with no profile', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  await o.panel.getByRole('button', { name: 'Add End' }).click()
+  await o.page.waitForFunction(() => document.activeElement?.dataset?.keep?.endsWith('-n3-label') && document.activeElement.selectionEnd === 4)
+  assert.equal(await o.panel.locator('.label').first().textContent(), 'End')
+  assert.equal(await o.panel.getByLabel('Label', { exact: true }).inputValue(), 'Done')
+  const box = o.panel.getByLabel('Label', { exact: true })
+  await box.fill('Approved')
+  await box.press('Enter')
+  /* Its panel has a label, its kind and Remove, and nothing of a session's. */
+  assert.equal(await o.panel.getByLabel(/^Profile/).count(), 0)
+  assert.equal(await o.panel.getByRole('group', { name: 'Entry' }).count(), 0)
+  assert.equal(await o.panel.getByRole('group', { name: 'Gathers' }).count(), 0)
+  assert.equal(await o.panel.getByLabel('Add Handoff To').count(), 0)
+  assert.deepEqual(await o.panel.getByRole('group', { name: 'Kind' }).getByRole('button').evaluateAll(all => all.map(b => [b.textContent, b.getAttribute('aria-pressed')])), [['Success', 'true'], ['Failure', 'false']])
+  assert.equal(await o.panel.getByRole('button', { name: 'Remove End' }).count(), 1)
+  const card = o.card('Approved')
+  assert.deepEqual(await card.evaluate(c => [c.querySelector('.wk').textContent, c.querySelector('.wm').textContent, !!c.querySelector('.whandle'), c.querySelectorAll('.tag').length]), ['✓', 'Success', false, 0])
+  await o.panel.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Failure' }).click()
+  assert.deepEqual(await card.evaluate(c => [c.querySelector('.wk').textContent, c.querySelector('.wm').textContent]), ['✕', 'Failure'])
+  const size = await rect(card), node = await rect(o.card('Reviewer'))
+  assert.deepEqual([size.width, size.height], [168, 52])
+  assert.ok(size.width < node.width && size.height < node.height, 'an end is smaller than a node')
+  for (const label of ['Implementer', 'Reviewer']) assert.ok(!overlap(size, await rect(o.card(label))), `the new end is clear of ${label}`)
+
+  await o.page.getByRole('button', { name: /^‹ / }).click()
+  await linkByPointer(o, 'Reviewer', 'Approved')
+  /* An edge into an end has a closing handoff and When, and nothing of a limit. */
+  assert.equal(await o.panel.getByLabel(/^Closing Handoff/).inputValue(), '')
+  assert.equal(await o.panel.getByLabel(/^Closing Handoff/).locator('option').first().textContent(), 'None, the Response as Written')
+  assert.equal(await o.panel.getByLabel(/^Goes on Its Own/).count(), 0)
+  assert.equal(await o.panel.getByRole('group', { name: 'Then' }).count(), 0)
+  assert.equal(await o.chip('Always').count(), 1)
+  await o.panel.getByLabel(/^When/).selectOption('ph2')
+  await o.chip('work_approved').waitFor()
+  await o.settled()
+  const sent = o.sent(), at = sent.nodes[2]
+  assert.deepEqual(sent.nodes[2], { id: 'n3', label: 'Approved', end: 'failure', x: at.x, y: at.y })
+  assert.ok(Number.isInteger(at.x) && Number.isInteger(at.y))
+  assert.deepEqual(sent.edges[2], { id: 'e3', from: 'n2', to: 'n3', handoff: '', when: 'ph2', limit: 1, then: 'ask' })
+  assert.equal(sent.entry, 'n1')
+
+  await o.panel.getByLabel(/^Closing Handoff/).selectOption('h2')
+  await o.settled()
+  assert.equal(o.sent().edges[2].handoff, 'h2')
+  assert.deepEqual(Object.keys(o.sent().nodes[2]).sort(), ['end', 'id', 'label', 'x', 'y'], 'what the service gave back is not sent again')
+  assert.equal(await o.chip('work_approved').textContent(), 'Return findings · work_approved')
+  assert.equal(await o.panel.getByRole('button', { name: 'Edit Its Text in Settings' }).count(), 1)
+  /* An end is offered as where a node's edge goes. */
+  await o.card('Implementer').click()
+  assert.deepEqual(await o.panel.getByLabel('Add Handoff To').locator('option:not([disabled])').allTextContents(), ['Implementer (itself)', 'Reviewer', 'Approved'])
+})
+
+test('an end is added and joined to with the keyboard alone, and a node added after it is the entry', async t => {
+  const o = await world(t)
+  await newWorkflow(o, 'Approval', press('Enter'))
+  await press('Enter')(o.panel.getByRole('button', { name: 'Add End' }))
+  await o.page.waitForFunction(() => document.activeElement?.dataset?.keep?.endsWith('-label') && document.activeElement.selectionEnd === 4)
+  await o.page.keyboard.type('Approved')
+  await o.page.keyboard.press('Enter')
+  await press('Space')(o.panel.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Failure' }))
+  await press('Space')(o.panel.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Success' }))
+  await o.page.keyboard.press('Escape')
+  await addNodeByKeys(o, 'Reviewer', 'p2')
+  await press('Enter')(o.card('Reviewer'))
+  await o.panel.getByLabel('Add Handoff To').selectOption({ label: 'Approved' })
+  await o.panel.getByRole('heading', { name: 'Reviewer to Approved' }).waitFor()
+  await o.page.waitForFunction(() => document.activeElement?.matches('.wpanel select[data-key="handoff"]'))
+  await o.panel.getByLabel(/^Closing Handoff/).selectOption('h2')
+  await o.panel.getByLabel(/^When/).selectOption('ph2')
+  await o.page.keyboard.press('Escape')
+  await o.settled()
+  const sent = o.sent(), [a, b] = sent.nodes
+  assert.deepEqual(sent.nodes, [{ id: 'n1', label: 'Approved', end: 'success', x: a.x, y: a.y }, { id: 'n2', label: 'Reviewer', profile: 'p2', gather: false, x: b.x, y: b.y }])
+  assert.deepEqual(sent.edges, [{ id: 'e1', from: 'n2', to: 'n1', handoff: 'h2', when: 'ph2', limit: 1, then: 'ask' }])
+  assert.equal(sent.entry, 'n2')
+  assert.equal(await o.card('Reviewer').locator('.tag').textContent(), 'Entry')
+  assert.equal(await o.page.locator('#wfcanvas .whandle').count(), 1)
+})
+
+test('an end is drawn smaller, its curves end at its border, no chip meets a card, and it is dragged but never drawn from', async t => {
+  const o = await world(t, { workflows: [ENDED], problems: { w1: [{ level: 'error', node: 'n4', text: 'Nothing leads to the node "Rejected" from the entry.' }] } })
+  assert.deepEqual(await o.page.locator('#wfcanvas .wchip').allTextContents(), ['Request review · 3× then ask', 'Return findings · changes_required · 2× then ask', 'Return findings · work_approved', 'Always'])
+  const drawn = await o.page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#wfcanvas .wedge')].map(p => {
+    const id = p.id.slice(4), end = p.getPointAtLength(p.getTotalLength())
+    return [id, { end: { x: end.x, y: end.y }, chip: document.getElementById(`wfc-${id}`).getBoundingClientRect().toJSON() }]
+  })))
+  const cards = { n2: { x: 580, y: 200, w: 196, h: 72 }, n3: { x: 1000, y: 260, w: 168, h: 52 }, n4: { x: 600, y: 560, w: 168, h: 52 } }
+  for (const [id, to] of [['e3', 'n3'], ['e4', 'n4']]) {
+    const c = cards[to], { end } = drawn[id], dx = Math.max(c.x - end.x, 0, end.x - (c.x + c.w)), dy = Math.max(c.y - end.y, 0, end.y - (c.y + c.h))
+    assert.ok(Math.hypot(dx, dy) > 0.5 && Math.hypot(dx, dy) < 6, `${id} ends at the border of its end (${dx}, ${dy})`)
+  }
+  const boxes = await o.page.locator('#wfcanvas .wnode').evaluateAll(all => all.map(c => c.getBoundingClientRect().toJSON()))
+  const chips = Object.values(drawn).map(d => d.chip)
+  chips.forEach((a, i) => { boxes.forEach(b => assert.ok(!overlap(a, b), 'no chip meets a card')); chips.slice(i + 1).forEach(b => assert.ok(!overlap(a, b), 'no two chips meet')) })
+  assert.equal(await o.card('Approved').locator('.whandle').count(), 0)
+  assert.equal(await o.page.locator('#wfcanvas .whandle').count(), 2)
+
+  /* A problem with an end leads to it, as one with a node does. */
+  await o.panel.locator('.wprob').first().click()
+  assert.equal(await o.page.evaluate(() => document.activeElement.id), 'wfn-n4')
+  assert.equal(await o.panel.getByLabel('Label', { exact: true }).inputValue(), 'Rejected')
+  assert.equal(await o.panel.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Failure' }).getAttribute('aria-pressed'), 'true')
+  await o.panel.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Failure' }).click()
+  await o.page.keyboard.press('Escape')
+
+  /* Dragged from anywhere, an end moves and draws no edge; past the canvas's edge it is kept inside, by its own size. */
+  const from = await centre(o.card('Rejected'))
+  await o.drag(from, await centre(o.card('Implementer')))
+  await o.settled()
+  assert.equal(o.sent().edges.length, 4)
+  const moved = await centre(o.card('Rejected')), under = await centre(o.card('Implementer'))
+  assert.ok(Math.hypot(moved.x - under.x, moved.y - under.y) < 1.5, 'it moved with the pointer')
+  Object.assign(o.saved('w1').nodes.find(n => n.id === 'n4'), { x: 1500, y: 960 })
+  await o.publish()
+  await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight })
+  const b = await rect(o.card('Rejected')), grip = { x: b.x + 30, y: b.y + 20 }
+  await o.drag(grip, { x: grip.x + 400, y: grip.y + 100 })
+  await o.settled()
+  const c = await rect(o.page.locator('#wfcanvas')), kept = await rect(o.card('Rejected')), sent = o.sent().nodes.find(n => n.id === 'n4')
+  assert.deepEqual([kept.x - c.x, kept.y - c.y, sent.x, sent.y], [1800 - 168, 1100 - 52, 1800 - 168, 1100 - 52])
+  assert.deepEqual(Object.keys(sent).sort(), ['end', 'id', 'label', 'x', 'y'])
+  assert.deepEqual(Object.keys(o.sent().nodes.find(n => n.id === 'n3')).sort(), ['end', 'id', 'label', 'x', 'y'], 'an end is sent without the profile the service gives it')
+  assert.equal(o.asked.length, 2, 'a kind set to what it is sends nothing')
+})
+
 /* Runs. */
 const CODEX = { id: 'p3', name: 'Codex Critic', engine: 'codex', codexModel: 'gpt-5-codex' }
 const runSessions = () => [session('ses_a', 'Implement and Review · Implementer', { status: 'working' }), session('ses_b', 'Implement and Review · Reviewer', { agent: 'opencode', status: 'idle' })]
@@ -999,4 +1141,157 @@ test('a snapshot with no runs draws the editor as before', async t => {
   await o.page.evaluate(() => { showSession('ses_a'); render() })
   await o.page.getByRole('heading', { name: /Implementer/ }).waitFor()
   assert.equal(await o.page.getByRole('button', { name: /in a run of/ }).count(), 0)
+})
+
+/* Runs of a workflow with ends. */
+const RESULT = 'The reviewer found:\nThe cache is keyed by tenant.\n\nWORK APPROVED'
+const resting = () => ({ n1: { state: 'resting', session: 'ses_a', entered: 1 }, n2: { state: 'resting', session: 'ses_b', entered: 1 } })
+const ENDED_RUN = (id, more) => RUN(id, { graph: structuredClone(ENDED), state: 'finished', endedAt: ago(1), nodes: resting(), ...more })
+const endWorld = (t, runs, more = {}) => runWorld(t, runs, { workflows: [ENDED], ...more })
+const labels = o => o.panel.locator('.label').allTextContents()
+
+test('a run that reached a success end marks the end and its edge, says how it ended, and reads, shows and copies the result', async t => {
+  const o = await endWorld(t, [ENDED_RUN('r1', { outcome: 'success', end: 'n3', reached: [{ end: 'n3', node: 'n2', edge: 'e3', text: RESULT, at: ago(1) }],
+    lost: [{ kind: 'limit', node: 'n2', edge: 'e2' }] })])
+  assert.deepEqual(await o.listed().evaluateAll(all => all.map(b => b.lastChild.textContent)), ['Approved'])
+  assert.equal(await o.listed().locator('.wmark').count(), 0)
+  o.holdWhole = true
+  await openRun(o)
+  await o.page.evaluate(() => { window.copied = []; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied.push(text) } } }) })
+  assert.deepEqual(await o.page.locator('#wfcanvas .wend').evaluateAll(all => all.map(c => [c.querySelector('b').textContent, c.querySelector('.wm').textContent, c.classList.contains('reached'), c.tagName])),
+    [['Approved', 'Success · reached', true, 'BUTTON'], ['Rejected', 'Failure · not reached', false, 'BUTTON']])
+  const colour = async (sel, prop) => o.page.evaluate(([s, p]) => getComputedStyle(document.querySelector(s))[p], [sel, prop])
+  const green = await o.page.evaluate(() => { const i = document.createElement('i'); i.style.color = 'var(--k-local)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c })
+  assert.equal(await colour('#wfn-n3', 'borderTopColor'), green)
+  assert.notEqual(await colour('#wfn-n4', 'borderTopColor'), green)
+  assert.deepEqual(await o.page.locator('#wfcanvas .wedge.via').evaluateAll(all => all.map(p => [p.id, p.getAttribute('marker-end')].join(' '))), ['wfe-e3 url(#wfm-via)'])
+  assert.deepEqual(await o.page.locator('#wfcanvas .wchip.via').evaluateAll(all => all.map(c => c.id)), ['wfc-e3'])
+  assert.deepEqual(await o.page.locator('#wfcanvas .wchip').allTextContents(), ['Request review · 0 / 3', 'Return findings · changes_required · 0 / 2', 'Return findings · work_approved', 'Always'])
+  assert.match(await o.panel.locator('.wfacts').textContent(), /Statefinished.*Ended.*Outcome✓Approved/)
+  assert.equal(await o.panel.locator('.wfacts .wout.success').count(), 1)
+  assert.deepEqual(await labels(o), ['Run', 'Result', 'Held for You'])
+
+  /* Until the run is read whole, the result says it is being read; the snapshot's copy is blank. */
+  const row = o.panel.locator('#wfr-0')
+  assert.match(await row.textContent(), /Approved.*Reviewer's response.*Reading the result…/s)
+  assert.equal(await row.getByRole('button', { name: 'Copy' }).isDisabled(), true)
+  await until(() => o.releaseWhole)
+  o.releaseWhole()
+  await row.locator('.wtext').waitFor()
+  assert.equal(await row.locator('.wtext').evaluate(el => el.textContent), RESULT)
+  assert.equal(await o.panel.locator('input, select, textarea').count(), 0)
+  await row.getByRole('button', { name: 'Copy' }).click()
+  await o.toast.getByText('Copied').waitFor()
+  assert.deepEqual(await o.page.evaluate(() => window.copied), [RESULT])
+
+  /* An end reached again is read again; a read that fails says why, and is tried again when asked. */
+  o.run('r1').reached.push({ end: 'n3', node: 'n1', edge: '', text: 'Done by hand.', at: ago(0) })
+  o.failRead = 'the run is busy'
+  o.allowed.push(m => m.text().includes('status of 500'))
+  await o.publish()
+  await o.panel.locator('#wfr-1').getByText('The result could not be read: the run is busy.').waitFor()
+  assert.match(await o.panel.locator('#wfr-1').textContent(), /Implementer's response/)
+  assert.equal(await row.locator('.wtext').evaluate(el => el.textContent), RESULT)
+  await o.panel.locator('#wfr-1').getByRole('button', { name: 'Read It Again' }).click()
+  await o.panel.locator('#wfr-1 .wtext').waitFor()
+  assert.equal(await o.panel.locator('#wfr-1 .wtext').textContent(), 'Done by hand.')
+  assert.deepEqual(o.runReads, ['r1', 'r1', 'r1'])
+
+  /* The end's card leads to the last result it was reached with; one not reached says so. */
+  await o.page.locator('.wpanel').evaluate(el => { el.scrollTop = 0 })
+  await o.page.evaluate(() => document.activeElement.blur())
+  await o.card('Approved').click()
+  assert.equal(await o.page.evaluate(() => document.activeElement.closest('.wres')?.id), 'wfr-1')
+  await o.card('Rejected').click()
+  await o.toast.getByText('The run has not reached it').waitFor()
+  assert.equal(await o.page.evaluate(() => location.hash), '#workflows')
+})
+
+test('a run that failed, and one that reached no end, are marked in the list and say what was lost', async t => {
+  const o = await endWorld(t, [
+    ENDED_RUN('r2', { outcome: 'failure', end: 'n4', reached: [{ end: 'n4', node: 'n2', edge: 'e4', text: 'No.', at: ago(1) }],
+      lost: [{ kind: 'limit', node: 'n2', edge: 'e2' }, { kind: 'dropped', node: 'n2', edge: 'e1' }, { kind: 'dropped', node: 'n1' }] }),
+    ENDED_RUN('r3', { outcome: 'incomplete', lost: [{ kind: 'limit', node: 'n1', edge: 'e1' }] })])
+  assert.deepEqual(await o.listed().evaluateAll(all => all.map(b => [b.lastChild.lastChild.textContent, b.querySelector('.wmark.err')?.title])), [['Rejected', 'It ended in failure'], ['incomplete', 'It reached no end']])
+
+  await openRun(o, 0)
+  assert.match(await o.panel.locator('.wfacts').textContent(), /Outcome✕Rejected/)
+  const red = await o.page.evaluate(() => { const i = document.createElement('i'); i.style.color = 'var(--err)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c })
+  assert.equal(await o.panel.locator('.wfacts .wout').evaluate(el => getComputedStyle(el).color), red)
+  assert.equal(await o.page.locator('#wfn-n4').evaluate(c => getComputedStyle(c).borderTopColor), red)
+  assert.deepEqual(await labels(o), ['Run', 'Result', 'Lost', 'Held for You'])
+  await o.panel.locator('#wfr-0 .wtext').waitFor()
+  assert.match(await o.panel.locator('#wfr-0').textContent(), /Rejected.*Reviewer's response.*No\./s)
+  assert.deepEqual(await o.panel.locator('.wlost li').allTextContents(), ['The handoff from Reviewer to Implementer stopped at its limit.', 'You dropped what Implementer had for Reviewer.', 'You dropped what was held for Implementer.'])
+  assert.deepEqual(await o.page.locator('#wfcanvas .wedge.bad').evaluateAll(all => all.map(p => [p.id, p.getAttribute('marker-end')].join(' '))), ['wfe-e4 url(#wfm-bad)'])
+  assert.deepEqual(await o.page.locator('#wfcanvas .wchip.bad').evaluateAll(all => all.map(c => c.id)), ['wfc-e4'])
+  assert.equal(await o.page.locator('#wfcanvas :is(.wedge, .wchip).via').count(), 0)
+
+  await openRun(o, 1)
+  assert.match(await o.panel.locator('.wfacts').textContent(), /OutcomeIncomplete/)
+  assert.deepEqual(await labels(o), ['Run', 'Lost', 'Held for You'])
+  assert.deepEqual(await o.panel.locator('.wlost li').allTextContents(), ['The handoff from Implementer to Reviewer stopped at its limit.'])
+  assert.equal(await o.page.locator('#wfcanvas .wend.reached, #wfcanvas :is(.wedge, .wchip).via').count(), 0)
+  assert.deepEqual(await o.page.locator('#wfcanvas .wend .wm').allTextContents(), ['Success · not reached', 'Failure · not reached'])
+})
+
+test('a finished run with no outcome is drawn as before', async t => {
+  const o = await runWorld(t, [RUN('r1', { state: 'finished', endedAt: ago(1), nodes: resting(), lost: [{ kind: 'limit', node: 'n2', edge: 'e2' }] })])
+  assert.deepEqual(await o.listed().evaluateAll(all => all.map(b => [b.lastChild.textContent, b.querySelectorAll('.wmark').length])), [['finished', 0]])
+  await openRun(o)
+  assert.deepEqual(await o.panel.locator('.wfacts dt').allTextContents(), ['State', 'Began', 'Ended', 'Directory', 'Handoffs Sent'])
+  assert.deepEqual(await labels(o), ['Run', 'Held for You'])
+  assert.equal(await o.page.locator('#wfcanvas .wend, #wfcanvas :is(.wedge, .wchip).via, .wpanel .wres').count(), 0)
+  assert.deepEqual(o.runReads, [])
+})
+
+test('a response with nowhere to go is held on its node, and sent along an edge, to an end, or dropped', async t => {
+  const turn = { response: '', prompt: '', session: 'ses_b', dir: '/work/app', branch: 'main', asked: [] }
+  const held = ['h1', 'h2', 'h3', 'h4'].map(id => ({ id, kind: 'nowhere', node: id === 'h3' ? 'n1' : 'n2', turn }))
+  const o = await endWorld(t, [RUN('r1', { graph: structuredClone(ENDED), held, nodes: resting() })])
+  assert.equal(await o.listed().locator('.wmark.warn').count(), 1)
+  await openRun(o)
+  assert.match(await o.card('Reviewer').getAttribute('class'), /held/)
+  assert.deepEqual(await o.card('Reviewer').locator('.wmark.held').allTextContents(), ['?', '?', '?'])
+  assert.equal(await o.page.locator('#wfcanvas .wchip.held').count(), 0)
+  const row = o.panel.locator('#wfh-h1')
+  assert.equal(await row.locator('.wht').textContent(), '?Nowhere to GoReviewer')
+  assert.equal(await row.locator('p').textContent(), "Reviewer's response goes along no edge of the workflow. Where should it go?")
+  assert.deepEqual(await row.getByRole('group', { name: 'Where it goes' }).getByRole('button').allTextContents(),
+    ['To Implementer · Return findings', 'End as Approved', 'End as Rejected', 'Drop'])
+  assert.deepEqual(await o.panel.locator('#wfh-h3').getByRole('group', { name: 'Where it goes' }).getByRole('button').allTextContents(),
+    ['To Reviewer · Request review', 'End as Approved', 'End as Rejected', 'Drop'])
+
+  /* An end is reached along the node's own edge into it, and straight from a node that has none. */
+  await row.getByRole('button', { name: 'To Implementer · Return findings' }).click()
+  await o.page.waitForFunction(() => document.querySelectorAll('.wpanel .wheld').length === 3)
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/h1', body: { do: 'route', edge: 'e2' } })
+  await o.panel.locator('#wfh-h2').getByRole('button', { name: 'End as Rejected' }).click()
+  await o.page.waitForFunction(() => document.querySelectorAll('.wpanel .wheld').length === 2)
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/h2', body: { do: 'route', edge: 'e4' } })
+  await o.panel.locator('#wfh-h3').getByRole('button', { name: 'End as Approved' }).click()
+  await o.page.waitForFunction(() => document.querySelectorAll('.wpanel .wheld').length === 1)
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/h3', body: { do: 'route', end: 'n3' } })
+  await o.panel.locator('#wfh-h4').getByRole('button', { name: 'Drop' }).click()
+  await o.panel.getByText('Nothing is held.').waitFor()
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/h4', body: { do: 'drop' } })
+  assert.equal(await o.page.locator('.modal').count(), 0)
+})
+
+test('a response with nowhere to go under Attention, on Home and in the Attention view, opens its run to be answered', async t => {
+  const turn = { response: '', prompt: '', session: 'ses_b', dir: '/work/app', branch: 'main', asked: [] }
+  const items = [{ id: 'run-r1-h1', kind: 'handoff', urgency: 'awaiting', title: 'Implement and Review', ask: "Reviewer's response has nowhere to go. Say where to send it.", summary: '', run: 'r1', held: 'h1', at: ago(2), replies: [] }]
+  const o = await endWorld(t, [RUN('r1', { graph: structuredClone(ENDED), held: [{ id: 'h1', kind: 'nowhere', node: 'n2', turn }], nodes: resting() })], { items })
+  const focused = () => o.page.waitForFunction(() => document.activeElement?.closest('[role="group"]')?.getAttribute('aria-label') === 'Where it goes' && document.activeElement.textContent === 'To Implementer · Return findings')
+  await o.page.locator('#nav').getByRole('button', { name: /^Home/ }).click()
+  await o.page.locator('.queue .qi').first().getByRole('button', { name: 'Answer It on the Run ›' }).click()
+  await focused()
+  assert.equal(await o.page.locator('#wfcanvas.run').count(), 1)
+  assert.equal(await o.page.locator('.modal').count(), 0)
+
+  await o.page.evaluate(() => { state.legacyAttention = true; go('attention'); render() })
+  await o.page.locator('#main .pane.detail').getByRole('button', { name: 'Answer It on the Run ›' }).click()
+  await focused()
+  assert.equal(await o.page.locator('.modal').count(), 0)
+  assert.equal(o.runAsked.length, 0)
 })
