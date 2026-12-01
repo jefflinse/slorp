@@ -243,3 +243,66 @@ func TestClaudeResumeDoesNotUseOpenCodeJournal(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String(), calls)
 	}
 }
+
+// startRequestC09a926 is StartRequest as it was at c09a926, before it named
+// permissions, with LocalStart as it was then.
+type startRequestC09a926 struct {
+	Agent       string `json:"agent"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	Prompt      string `json:"prompt"`
+	Effort      string `json:"effort"`
+	Role        string `json:"role"`
+	Model       string `json:"model"`
+	AgentName   string `json:"agentName"`
+	Variant     string `json:"variant"`
+	EffortLevel string `json:"effortLevel"`
+	Local       *struct {
+		Thinking    bool     `json:"thinking"`
+		Temperature *float64 `json:"temperature"`
+	} `json:"local"`
+	StartRuntime bool   `json:"startRuntime"`
+	Message      string `json:"-"`
+}
+
+// A start journaled before the start request named permissions is replayed
+// with its recorded result when the same request comes again, and not refused
+// as a different request under the same id.
+func TestAStartJournaledBeforePermissionsReplays(t *testing.T) {
+	cache := testdb.Open(t)
+	k := testdb.KB(t, cache)
+	h := hub.New(k, cache)
+	var calls atomic.Int32
+	l := &journalLauncher{start: func(context.Context, hub.Launch) (string, error) {
+		calls.Add(1)
+		return "", fmt.Errorf("%w: started again", hub.ErrLifecycleUnknown)
+	}}
+	handler := New(h, k, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil,
+		map[string]Launcher{"opencode": l, "codex": l}, nil, nil, nil, nil, nil, Page(nil, ""))
+	dir := t.TempDir()
+	for _, c := range []struct {
+		key, body string
+		before    startRequestC09a926
+	}{
+		{"codex-before", `{"agent":"codex","dir":` + quotedJSON(dir) + `,"prompt":"go","model":"gpt-5","variant":"high","startRuntime":true,"requestId":"codex-before"}`,
+			startRequestC09a926{Agent: "codex", Dir: dir, Prompt: "go", Model: "gpt-5", Variant: "high", StartRuntime: true}},
+		{"opencode-before", `{"agent":"opencode","dir":` + quotedJSON(dir) + `,"name":"Fix","prompt":"go","agentName":"build","requestId":"opencode-before"}`,
+			startRequestC09a926{Agent: "opencode", Dir: dir, Name: "Fix", Prompt: "go", AgentName: "build"}},
+	} {
+		fingerprint := operationFingerprint("start", "", struct {
+			RequestID string `json:"requestId"`
+			startRequestC09a926
+		}{"", c.before})
+		if _, admitted, err := h.BeginLifecycle(c.key, fingerprint, ""); !admitted || err != nil {
+			t.Fatalf("%s: journaling = %v, %v", c.key, admitted, err)
+		}
+		if _, err := h.CompleteLifecycle(c.key, hub.LifecycleResult{SessionID: "ses_" + c.key, Outcome: "accepted", Status: 202}); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, journalRequest(context.Background(), "/api/sessions", c.body))
+		if w.Code != 202 || !strings.Contains(w.Body.String(), `"sessionId":"ses_`+c.key+`"`) || calls.Load() != 0 {
+			t.Errorf("%s: replay = %d %s, %d started; want the recorded result", c.key, w.Code, w.Body.String(), calls.Load())
+		}
+	}
+}

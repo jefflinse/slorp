@@ -38,10 +38,12 @@ type StartRequest struct {
 	Local       *LocalStart `json:"local"`
 	// PermissionMode is a Claude Code session's, on the local model or not,
 	// and CodexSandbox and CodexApprovals a Codex session's, each as a
-	// profile names it and empty for the agent's own configuration.
-	PermissionMode string `json:"permissionMode"`
-	CodexSandbox   string `json:"codexSandbox"`
-	CodexApprovals string `json:"codexApprovals"`
+	// profile names it and empty for the agent's own configuration. Empty,
+	// they are left out of a journaled start's fingerprint, as before they
+	// existed.
+	PermissionMode string `json:"permissionMode,omitempty"`
+	CodexSandbox   string `json:"codexSandbox,omitempty"`
+	CodexApprovals string `json:"codexApprovals,omitempty"`
 	// StartRuntime consents to starting the agent's server when it
 	// is not running. Only Codex has one.
 	StartRuntime bool `json:"startRuntime"`
