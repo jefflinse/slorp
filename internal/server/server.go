@@ -276,6 +276,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		here.Terminal.Apps, here.Terminal.Default = terminals.Apps(), terminals.Default()
 	}
 	epoch := strconv.FormatInt(time.Now().UnixNano(), 36)
+	turns := newTurnBook()
 	capabilities := map[string]agentCapabilities{}
 	for agent, read := range history {
 		capabilities[agent] = agentCapabilities{History: read.Exchanges != nil}
@@ -471,6 +472,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		launchCtx := hub.WithLaunchJob(r.Context(), func(id, job string) {
 			if createdJob == "" {
 				createdID, createdJob = id, job
+			}
+			if agent == claude.Agent && start.Message != "" && job != "" {
+				turns.launched(job, start.Message, start.Prompt)
 			}
 		})
 		if in.StartRuntime {
@@ -1368,6 +1372,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			if in.Branch != "" {
 				s.Branch = in.Branch
 			}
+			if agent == claude.Agent {
+				turns.settle(s)
+			}
 		})
 		var windows []hub.Limit
 		for _, l := range in.RateLimits[:min(len(in.RateLimits), maxLimits)] {
@@ -1399,6 +1406,11 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			Text      string          `json:"text"`
 			At        int64           `json:"at"`
 			Snapshot  *bridgeSnapshot `json:"snapshot"`
+			// TurnID is Claude Code's id for the turn, Reason why it ended,
+			// and Reply the id of the reply that began it, where one did.
+			TurnID string `json:"turnId"`
+			Reason string `json:"reason"`
+			Reply  string `json:"reply"`
 		}
 		if !readJSON(w, r, &in) || in.SessionID == "" {
 			return
@@ -1407,6 +1419,15 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		if !ok {
 			return
 		}
+		// told is whether the plugin tells how this turn ends.
+		told := agent == claude.Agent && in.TurnID != ""
+		switch {
+		case told && in.Type == "turn.start":
+			turns.start(in.SessionID, in.TurnID, in.Text, in.Reply)
+		case told && in.Type == "turn.join":
+			turns.join(in.SessionID, in.TurnID)
+		}
+		filed := false
 		h.Apply(agent, in.SessionID, func(s *hub.Session) {
 			now := time.Now()
 			switch in.Type {
@@ -1420,6 +1441,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 						s.PromptAt = time.UnixMilli(in.At)
 					}
 				}
+				if told {
+					turns.settle(s)
+				}
 			case "turn.complete":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
 				s.Saying = nil
@@ -1431,6 +1455,11 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 						s.SaidEarlier += dropped
 					}
 				}
+				if told {
+					turns.settle(s)
+					s.End(turns.end(s.ID, in.TurnID, in.Reason, in.Text, now))
+					filed = true
+				}
 			case "tool.done":
 				if s.Pending != nil {
 					s.Status, s.WaitingFor, s.Pending = hub.Working, "", nil
@@ -1439,6 +1468,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				in.Snapshot.apply(s)
 			}
 		})
+		if told && in.Type == "turn.complete" && !filed {
+			turns.hold(in.SessionID, turns.end(in.SessionID, in.TurnID, in.Reason, in.Text, time.Now()))
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -1672,6 +1704,8 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		var in struct {
 			ID    string         `json:"id"`
 			State hub.ReplyState `json:"state"`
+			// Reason is why a dropped reply was dropped.
+			Reason string `json:"reason"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -1680,7 +1714,13 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, "state must be delivered or dropped", http.StatusBadRequest)
 			return
 		}
-		if err := h.Ack(in.ID, in.State); err != nil {
+		var err error
+		if in.State == hub.Dropped {
+			err = h.AckDropped(in.ID, in.Reason)
+		} else {
+			err = h.Ack(in.ID, in.State)
+		}
+		if err != nil {
 			http.Error(w, err.Error(), editFailed(err))
 			return
 		}

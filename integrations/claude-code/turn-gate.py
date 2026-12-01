@@ -16,13 +16,16 @@ It relies on, and asserts:
 - U2: a reply comes back as the text of the `turn.start` it began byte for byte, whatever space, blank
   lines, CRLFs, non-ASCII, `#` or `!` it holds, and a first prompt likewise once POST /api/sessions has
   trimmed the space round it, which Claude Code itself keeps; LastPrompt settles to the trimmed head of
-  8,000 runes; a reply beginning
-  with `/`, after space too, is claimed and never delivered, and a first prompt `/x` runs as a command;
+  8,000 runes; a reply beginning with `/`, after space too, is never delivered and is acknowledged
+  dropped with what Claude Code said, and a first prompt `/x` runs as a command;
 - U3 and U5: `turn.start` and `turn.complete` carry one turnId for every turn, the first prompt's
   included; `reason` and `answer` for an answer, a tool call then an answer, an empty response, a tool
   call then an empty response, an API error, a refusal and an interrupt; Slorp's Stop ends the session
   with no `turn.complete`; a reply never joins a running turn, and a prompt typed into one from an
   attached terminal joins it with no `turn.start` of its own;
+- what Slorp files of how each turn ended, read from GET /api/sessions: each turn a reply began names
+  that reply alone and ends `answered`, `failed` or `refused` as its `reason` says; the first turn of a
+  session Slorp started names none; a turn typed into is `joined`; an Esc is `interrupted`;
 - U6: a first prompt of 200,000 bytes starts its session and reaches the model whole (run on macOS only;
   Linux caps one argument at 128 KiB);
 - U7: a session keeps its id across every turn and across a compaction.
@@ -57,6 +60,8 @@ LINE = 'Línea {n}:\tel farero contó nueve barcos — 灯台守は九隻の船�
 BODY = ''.join(LINE.format(n=n) + ('\n' if n % 3 == 0 else '') for n in range(160))
 HALF = ''.join(Model.pieces(8)[:4]).strip()
 START_LIMIT = 200_000
+# Slorp's word for how a turn ended, by Claude Code's reason.
+OUTCOMES = {'answer': 'answered', 'aborted': 'interrupted', 'refusal': 'refused', 'error': 'failed'}
 
 PROBE = r"""
 const BASE = '__BASE__'
@@ -246,7 +251,8 @@ class Watcher:
             try:
                 for s in self.slorp.sessions():
                     row = {'id': s['id'], 'status': s['status'], 'lastPrompt': s.get('lastPrompt', ''),
-                           'lastReply': s.get('lastReply', ''), 'replies': [(r['id'], r['state']) for r in s.get('replies', [])]}
+                           'lastReply': s.get('lastReply', ''), 'replies': [(r['id'], r['state']) for r in s.get('replies', [])],
+                           'ends': [(e['turn'], e['outcome']) for e in s.get('ends', [])]}
                     if self.last.get(s['id']) != row:
                         self.last[s['id']] = row
                         with self.lock:
@@ -296,7 +302,17 @@ class Gate:
         return reply
 
     def state(self, sid, reply):
-        return next((r['state'] for r in (self.slorp.session(sid) or {}).get('replies', []) if r['id'] == reply['id']), None)
+        return self.queued(sid, reply).get('state')
+
+    def queued(self, sid, reply):
+        """The reply as Slorp shows it now, or {} when it does not."""
+        return next((r for r in (self.slorp.session(sid) or {}).get('replies', []) if r['id'] == reply['id']), {})
+
+    def ended(self, sid, turn, seconds=15):
+        """How Slorp's snapshot says a turn of the session ended, once it has filed it."""
+        s = self.slorp.until(sid, f'the end of turn {turn} to be filed',
+                             lambda s: any(e['turn'] == turn for e in s.get('ends', [])), seconds)
+        return next(e for e in s['ends'] if e['turn'] == turn)
 
     def turn(self, sid, mark, seconds=30):
         """The first turn of a session begun since mark, and its end."""
@@ -305,7 +321,8 @@ class Gate:
         return start, done
 
     def reply(self, sid, text, seconds=30):
-        """Queue a reply and see it delivered and begin a turn of its own: the turn's start and end."""
+        """Queue a reply and see it delivered and begin a turn of its own, whose end Slorp files naming the
+        reply alone, as its reason says: the turn's start and end."""
         mark = self.rec.mark()
         reply = self.queue(sid, text)
         start, done = self.turn(sid, mark, seconds)
@@ -313,6 +330,8 @@ class Gate:
         assert submit['origin'] == {'kind': 'plugin', 'name': 'slorp', 'asUser': True} and submit['turnId'] is None, submit
         assert start['text'] == text, parted(start['text'], text)
         wait_for(lambda: self.state(sid, reply) == 'delivered', 10, 'the reply to be acknowledged delivered')
+        end = self.ended(sid, done['turnId'])
+        assert end.get('replies') == [reply['id']] and end['outcome'] == OUTCOMES[done['reason']] and not end.get('joined'), (reply, end)
         return start, done
 
     def outcome(self, sid, text, reason, answer):
@@ -349,6 +368,10 @@ def one_session(g):
            f'says origin `composer`')
     passed(f'U2: the first prompt\'s `turn.start` text is the message Slorp was given less the space round it, '
            f'which POST /api/sessions trims: the {len(start["text"])} runes left, blank lines, tabs and all, byte for byte')
+    end = g.ended(sid, start['turnId'])
+    assert end['outcome'] == 'answered' and not end.get('replies') and not end.get('joined'), end
+    passed('Ends: Slorp files the end of a session\'s first turn by its turnId, `answered`, naming no reply, '
+           'whether or not its roster had listed the session when the turn ended')
 
     row = g.row(sid)
     assert row and (row.get('status'), row.get('state'), row.get('kind')) == ('idle', 'working', 'background'), row
@@ -390,12 +413,15 @@ def one_session(g):
 
     done = g.outcome(sid, f'note looking ;; read {g.note} ;; say six', 'answer', 'six')
     passed('U3: a turn that reads a file and then answers ends `answer`, its answer the final message alone')
+    passed(f'Ends: each of the {len(shapes) + 1} turns a reply began has its end filed by Slorp naming that reply '
+           'alone, `answered`, not joined')
     g.outcome(sid, 'empty', 'answer', '')
     passed('U3/U5: a turn whose response has no content ends `answer` with answer ""')
     mark = g.rec.mark()
     g.outcome(sid, f'note before ;; read {g.note} ;; empty', 'answer', '')
     passed('U5: a turn that says something, calls a tool and then answers with nothing ends `answer` with answer "", '
-           'not what it said before the tool call')
+           'not what it said before the tool call; Slorp files it `answered` naming its reply, the answer\'s text '
+           'being what its Go tests cover, since the snapshot carries none')
     try:
         s = g.settles(sid, 'LastReply to change', lambda s: s['lastReply'] == 'before', seconds=8)
         seen('U5: Slorp\'s LastReply then reads `before`, the transcript\'s last text, though `turn.complete` said ""')
@@ -405,7 +431,7 @@ def one_session(g):
     g.outcome(sid, f'note before ;; read {g.note} ;; fail 400', 'error', '')
     g.outcome(sid, 'fail 529', 'error', '')
     passed('U3: a turn whose model answers 400, one that calls a tool first, and one answered 529 to the last retry '
-           'each end `error`, isAborted false, answer ""')
+           'each end `error`, isAborted false, answer ""; Slorp files each `failed`, naming its reply')
     try:
         s = g.settles(sid, 'LastReply to read the error', lambda s: s['lastReply'].startswith('API Error'), seconds=8)
         seen(f'U3: Slorp\'s LastReply then reads {s["lastReply"]!r}, from the transcript')
@@ -417,7 +443,7 @@ def one_session(g):
     assert refused['refusal'] == {'category': None, 'explanation': None}, refused
     passed('U3: a response stopped as a refusal is asked again; answered then, the turn ends `answer` with the '
            'second answer, and refused again it ends `refusal`, answer the refused text, refusal '
-           f'{json.dumps(refused["refusal"])}')
+           f'{json.dumps(refused["refusal"])}; Slorp files it `refused`, naming its reply')
     row = g.row(sid)
     assert (row.get('status'), row.get('state')) == ('idle', 'blocked'), row
     passed('U3: after a turn that ends `refusal` the roster row reads status `idle`, state `blocked`')
@@ -443,20 +469,25 @@ def one_session(g):
     assert first_done['answer'] == 'eleven' and second_done['answer'] == 'twelve', (first_done, second_done)
     assert second['at'] >= first_done['at'] and second['turnId'] != running['turnId'], (first_done, second)
     wait_for(lambda: g.state(sid, held) == g.state(sid, later) == 'delivered', 10, 'both delivered')
+    ends = g.ended(sid, running['turnId']), g.ended(sid, second['turnId'])
+    assert [e.get('replies') for e in ends] == [[held['id']], [later['id']]] and not any(e.get('joined') for e in ends), ends
     passed('U3: a reply claimed while a turn runs is not submitted into it; it waits for the turn\'s '
-           '`turn.complete` and then begins a turn of its own, with its own `turn.start` and turnId')
+           '`turn.complete` and then begins a turn of its own, with its own `turn.start` and turnId; Slorp files '
+           'each turn\'s end naming its own reply, neither joined')
 
     # A reply beginning with a slash.
+    reasons = []
     for text in ('/x ;; say two', f'{g.note} says nine ;; say three', '  /x ;; say spaced'):
         mark = g.rec.mark()
         reply = g.queue(sid, text)
-        wait_for(lambda: g.state(sid, reply) == 'claimed', 10, 'the reply to be claimed')
-        g.quiet(sid, mark, 8)
-        assert g.state(sid, reply) == 'claimed', g.state(sid, reply)
+        wait_for(lambda: g.state(sid, reply) == 'dropped', 10, 'the reply to be acknowledged dropped')
+        g.quiet(sid, mark, 4)
+        reasons.append(g.queued(sid, reply).get('reason', ''))
+        assert g.state(sid, reply) == 'dropped' and reasons[-1], g.queued(sid, reply)
     g.reply(sid, 'say still')
     passed('U2: a reply beginning with `/`, whether a command name, an absolute path or a command name after space, '
-           'is claimed and never delivered: no `prompt.submit`, no turn, the reply left `claimed` for good; the next '
-           'reply still goes through')
+           'is never delivered: no `prompt.submit`, no turn, and the reply is acknowledged `dropped` with what '
+           f'Claude Code said, {reasons[0]!r}; the next reply still goes through')
 
     # A compaction, which a response reporting a nearly full context brings on at the next turn.
     g.reply(sid, 'weigh 995000 ;; say heavy')
@@ -546,9 +577,12 @@ def attached(g):
     assert typed['turnId'] == running['turnId'] and typed['origin'] == {'kind': 'composer'}, typed
     assert [e['turnId'] for e in g.rec.all('turn.start', mark, sessionId=sid)] == [running['turnId']]
     assert [e['turnId'] for e in g.rec.all('turn.complete', mark, sessionId=sid)] == [running['turnId']]
+    end = g.ended(sid, running['turnId'])
+    assert end.get('joined') and end['outcome'] == 'answered' and not end.get('replies'), end
     passed(f'U3: a prompt typed from an attached terminal while a turn runs joins it: `prompt.submit` carries the '
            f'running turnId, no `turn.start` of its own follows, and the one `turn.complete` (answer '
-           f'{done["answer"]!r}) ends a turn whose `turn.start` text was the first prompt alone')
+           f'{done["answer"]!r}) ends a turn whose `turn.start` text was the first prompt alone; Slorp files it '
+           f'`answered` and joined')
 
     mark = g.rec.mark()
     term.enter('stream 8 esc')
@@ -560,8 +594,11 @@ def attached(g):
     stop = g.rec.all('session.stop', mark, sessionId=sid)
     assert [e['isTurnRunning'] for e in stop] == [True], stop
     assert (done['reason'], done['isAborted'], done['answer']) == ('aborted', True, HALF), done
+    end = g.ended(sid, start['turnId'])
+    assert end['outcome'] == 'interrupted' and not end.get('joined') and not end.get('replies'), end
     passed(f'U3: Esc from an attached terminal in the middle of an answer ends the turn `aborted`, isAborted true, '
-           f'answer what was written so far ({done["answer"]!r}), after `session.stop` isTurnRunning true')
+           f'answer what was written so far ({done["answer"]!r}), after `session.stop` isTurnRunning true; Slorp '
+           f'files it `interrupted`')
 
 
 def large(g):

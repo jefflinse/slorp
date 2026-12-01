@@ -15,8 +15,13 @@ const REFUSED_FOR_NOW = new Set([408, 429])
 const NEEDS_PERSON = new Set(['ExitPlanMode'])
 /** How long what a response says is gathered before it is sent on. */
 const SAY_MS = 100
+/** How many submitted replies are kept waiting for the turn each begins. */
+const SUBMITTED_KEPT = 16
+/** How much of why a reply was dropped is passed on. */
+const REASON_LIMIT = 300
 
 type Reply = { id: string; text: string }
+type Acknowledgement = { state: 'delivered' | 'dropped'; reason?: string }
 
 let base = ''
 let cwd = ''
@@ -28,9 +33,13 @@ let costUsd = 0
 let rateLimits: object[] = []
 let measuredAt = 0
 let isPolling = false
-/** How each reply submitted went, by id, until Slorp takes it. */
-const acknowledgements = new Map<string, 'delivered' | 'dropped'>()
+/** How each reply submitted went, by id, with why one was dropped, until Slorp takes it. */
+const acknowledgements = new Map<string, Acknowledgement>()
 let isAcknowledging = false
+/** The replies submitted whose turn has not been heard to begin, the oldest first. */
+const submitted: Reply[] = []
+/** The events reported so far, settled once the last of them has been sent. */
+let reported: Promise<unknown> = Promise.resolve()
 
 function send($: EngineInterface, path: string, body: object) {
   return $.http.fetch(base + path, {
@@ -45,11 +54,25 @@ async function post($: EngineInterface, path: string, body: object) {
   return res.ok && res.text ? JSON.parse(res.text) : undefined
 }
 
-function report($: EngineInterface, type: string, fields: object = {}) {
-  void $.session
-    .id()
+/**
+ * Tells Slorp of an event once every event reported before it has been sent
+ * and after has settled, so Slorp hears them in the order they came. Never
+ * throws.
+ */
+function report($: EngineInterface, type: string, fields: object = {}, after: Promise<unknown> = Promise.resolve()) {
+  reported = Promise.all([reported, after.catch(() => {})])
+    .then(() => $.session.id())
     .then(sessionId => post($, '/api/bridge/event', { agent: AGENT, sessionId, type, ...fields }))
     .catch(() => {})
+}
+
+/**
+ * The id of the submitted reply whose text a turn began with, which is then
+ * no longer waited for; undefined when no reply began it.
+ */
+function began(text: string) {
+  const at = submitted.findIndex(reply => reply.text === text)
+  return at < 0 ? undefined : submitted.splice(at, 1)[0]?.id
 }
 
 /**
@@ -181,9 +204,27 @@ function measured(usage: { context: { window: number }; cost?: { usd: number }; 
   if (usage.rateLimits.length) [rateLimits, measuredAt] = [usage.rateLimits, at]
 }
 
+/**
+ * Submits a reply as the user's own prompt, waiting for the turn it begins,
+ * and has Slorp told how it went: dropped, with why, when the session would
+ * not take it or Claude Code refused it.
+ */
 async function deliver($: EngineInterface, reply: Reply) {
-  const sent = await $.prompt.submit({ text: reply.text, asUser: true })
-  acknowledgements.set(reply.id, sent.drop === undefined ? 'delivered' : 'dropped')
+  submitted.push(reply)
+  if (submitted.length > SUBMITTED_KEPT) submitted.shift()
+  let reason: string | undefined
+  try {
+    reason = (await $.prompt.submit({ text: reply.text, asUser: true })).drop
+  } catch (err) {
+    reason = (err instanceof Error ? err.message : String(err)) || 'Claude Code refused it'
+  }
+  if (reason === undefined) {
+    acknowledgements.set(reply.id, { state: 'delivered' })
+  } else {
+    const at = submitted.indexOf(reply)
+    if (at >= 0) submitted.splice(at, 1)
+    acknowledgements.set(reply.id, { state: 'dropped', reason: reason.slice(0, REASON_LIMIT) })
+  }
   await acknowledge($)
 }
 
@@ -196,8 +237,8 @@ async function acknowledge($: EngineInterface) {
   if (isAcknowledging) return
   isAcknowledging = true
   try {
-    for (const [id, state] of acknowledgements) {
-      const res = await send($, '/api/bridge/ack', { id, state })
+    for (const [id, { state, reason }] of acknowledgements) {
+      const res = await send($, '/api/bridge/ack', reason === undefined ? { id, state } : { id, state, reason })
       const refused = res.status >= 400 && res.status < 500 && !REFUSED_FOR_NOW.has(res.status)
       if (!res.ok && !refused) return
       acknowledgements.delete(id)
@@ -296,7 +337,10 @@ async function askSlorp($: EngineInterface, tool: string, input: unknown, agentI
  * or at SLORP_URL when that is set. Every POLL_MS it
  * claims replies queued for this session and submits each as the user's own
  * prompt, telling Slorp how each went until Slorp takes it, and never
- * submitting one again; alongside, it reports turn events, and the text of
+ * submitting one again; alongside, it reports turn events in the order they
+ * came: each turn of the session's own loop by its id as it begins, with the
+ * reply that began it, and as it ends, with why, and each prompt that enters
+ * a turn already running. It also passes on the text of
  * each response of the session's own loop as it is written, passing every
  * piece of the response on as it came. A permission prompt, a
  * subagent's included, is offered
@@ -326,7 +370,8 @@ export const register: Register = (on, options) => {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       forget()
-      void said.catch(() => {}).then(() => report($, 'turn.start', { text: e.text }))
+      const reply = began(e.text)
+      report($, 'turn.start', reply === undefined ? { text: e.text, turnId: e.turnId } : { text: e.text, turnId: e.turnId, reply }, said)
     }
     return next(e)
   })
@@ -334,9 +379,15 @@ export const register: Register = (on, options) => {
   on('turn.complete', ($, e, next) => {
     if (e.agentId === undefined) {
       forget()
-      void said.catch(() => {}).then(() => report($, 'turn.complete', { text: e.answer }))
+      report($, 'turn.complete', { text: e.answer, turnId: e.turnId, reason: e.reason }, said)
     }
     return next(e)
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    const sent = await next(e)
+    if (e.turnId !== undefined && sent.drop === undefined) report($, 'turn.join', { turnId: e.turnId })
+    return sent
   })
 
   on('turn.step', async function* ($, e, next) {

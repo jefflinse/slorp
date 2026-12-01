@@ -31,14 +31,30 @@ const (
 	// offerRetry is how long after the marketplace could not be asked for
 	// the plugin's newest version it is asked again.
 	offerRetry = time.Hour
+	// endsVersion is the first version of the plugin that tells Slorp how
+	// each of a session's turns ended.
+	endsVersion = "0.1.8"
 )
+
+// TellsEnds reports whether the plugin at version, as the hub's Plugin for
+// Claude Code gives it, tells Slorp how each of a session's turns ended.
+func TellsEnds(version string) bool {
+	return dotted(version) != nil && !newer(endsVersion, version)
+}
 
 // plugin asks Claude Code whether it has the Slorp plugin, and adds the
 // version its marketplace last offered when that is newer. With Plugin set,
-// the sessions started here are handed it directly, which counts as having it.
+// the sessions started here are handed it directly, which counts as having
+// it, at the version that directory's manifest gives.
 func (a *Adapter) plugin(ctx context.Context) (hub.Plugin, error) {
 	if a.Plugin != "" {
-		return hub.Plugin{Installed: true, Enabled: true}, nil
+		var manifest struct {
+			Version string `json:"version"`
+		}
+		if b, err := os.ReadFile(filepath.Join(a.Plugin, ".claude-plugin", "plugin.json")); err == nil {
+			_ = json.Unmarshal(b, &manifest)
+		}
+		return hub.Plugin{Installed: true, Enabled: true, Version: manifest.Version}, nil
 	}
 	out, err := a.run(ctx, launchTimeout, "", "plugin", "list", "--json")
 	if err != nil {

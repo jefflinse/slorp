@@ -28,9 +28,10 @@ var listedWait = 3 * time.Second
 // Efforts are how hard Claude Code can be told a session's model should work.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-// Start begins the session l describes in the background. It returns the id
-// the session goes by in the roster, empty when Claude Code started it
-// without the roster listing it in time.
+// Start begins the session l describes in the background. It reports the job
+// the session runs as through hub.ReportLaunchJob, with no id, as soon as
+// Claude Code names it, and returns the id the session goes by in the roster,
+// empty when Claude Code started it without the roster listing it in time.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (sessionID string, err error) {
 	args := []string{"--bg"}
 	if l.Name != "" {
@@ -111,6 +112,7 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	if job == "" {
 		return "", nil
 	}
+	hub.ReportLaunchJob(ctx, "", job)
 	for deadline := time.Now().Add(listedWait); ; {
 		rows, _ := a.roster(ctx, false)
 		for _, r := range rows {

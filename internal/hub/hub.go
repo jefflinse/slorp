@@ -810,7 +810,13 @@ type Reply struct {
 	// a run Slorp started, which ends with Slorp, and OwnerBridge for one run
 	// elsewhere. It is empty for a reply queued before Slorp kept it.
 	Owner string `json:"owner,omitempty"`
+	// Reason is why a dropped reply was dropped, as its bridge said, at most
+	// ReasonLimit runes; empty where it did not say.
+	Reason string `json:"reason,omitempty"`
 }
+
+// ReasonLimit is how much of why a reply was dropped is kept, in runes.
+const ReasonLimit = 300
 
 // What ran a session when a reply was queued for it, as a Reply's Owner.
 const (
@@ -2704,6 +2710,16 @@ func (h *Hub) Claim(sessionID string) ([]Reply, error) {
 // state is saved before it is recorded: on an error, which wraps ErrNotSaved,
 // the reply stays claimed, by the run that claimed it.
 func (h *Hub) Ack(replyID string, state ReplyState) error {
+	return h.ack(replyID, state, "")
+}
+
+// AckDropped records, as Ack does, that a claimed reply was dropped, and
+// why, cut to ReasonLimit runes.
+func (h *Hub) AckDropped(replyID, reason string) error {
+	return h.ack(replyID, Dropped, head(reason, ReasonLimit))
+}
+
+func (h *Hub) ack(replyID string, state ReplyState, reason string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, r := range h.replies {
@@ -2711,7 +2727,7 @@ func (h *Hub) Ack(replyID string, state ReplyState) error {
 			continue
 		}
 		acked := *r
-		acked.State = state
+		acked.State, acked.Reason = state, reason
 		if err := h.saveReply(acked); err != nil {
 			return err
 		}

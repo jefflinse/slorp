@@ -126,6 +126,31 @@ echo 'backgrounded · 3e14f875'`
 	}
 }
 
+func TestStartReportsTheJobBeforeTheRosterNamesIt(t *testing.T) {
+	old := listedWait
+	listedWait = 50 * time.Millisecond
+	t.Cleanup(func() { listedWait = old })
+
+	var reports []string
+	ctx := hub.WithLaunchJob(context.Background(), func(id, job string) { reports = append(reports, id+"|"+job) })
+	bin, _ := fakeClaude(t, `[]`, "echo 'backgrounded · 3e14f875'")
+	if id, err := (&Adapter{Bin: bin}).Start(ctx, hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "" {
+		t.Fatalf("Start = %q, %v", id, err)
+	}
+	if len(reports) != 1 || reports[0] != "|3e14f875" {
+		t.Errorf("reported %q, want the job once with no id, though the roster never named it", reports)
+	}
+
+	reports = nil
+	bin, _ = fakeClaude(t, `[]`, "echo 'started somehow'")
+	if _, err := (&Adapter{Bin: bin}).Start(ctx, hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 0 {
+		t.Errorf("reported %q when Claude Code named no job", reports)
+	}
+}
+
 func TestStartWithoutAnIDStillSucceeds(t *testing.T) {
 	old := listedWait
 	listedWait = 50 * time.Millisecond

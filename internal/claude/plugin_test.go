@@ -220,6 +220,25 @@ func TestNewer(t *testing.T) {
 	}
 }
 
+func TestTellsEnds(t *testing.T) {
+	for version, want := range map[string]bool{"0.1.8": true, "0.1.9": true, "0.2": true, "1.0.0": true, "0.1.7": false, "0.1": false, "": false, "0.1.8-dev": false} {
+		if got := TellsEnds(version); got != want {
+			t.Errorf("TellsEnds(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+func TestAPluginDirectorysVersionIsItsManifests(t *testing.T) {
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	dir := filepath.Join("..", "..", "integrations", "claude-code")
+	(&Adapter{Hub: h, Bin: filepath.Join(t.TempDir(), "no-claude"), Plugin: dir}).checkPlugin(context.Background())
+	got := h.State().Plugins[Agent]
+	if !got.Installed || !got.Enabled || !TellsEnds(got.Version) {
+		t.Errorf("this checkout's plugin directory gives %+v, want it installed at a version that tells how turns end", got)
+	}
+}
+
 func TestCheckOffer(t *testing.T) {
 	const fetched = "plugin|marketplace|update|slorp\nplugin|marketplace|list|--json"
 	tests := []struct {

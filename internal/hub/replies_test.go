@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -328,6 +329,42 @@ func TestRepliesAreSavedBeforeTheyMove(t *testing.T) {
 	}
 	if len(handed) != 2 {
 		t.Errorf("%d replies were handed out, want both", len(handed))
+	}
+}
+
+func TestADroppedReplyKeepsWhyItWasDropped(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := New(k, st)
+	h.SetRoster(agent, []Session{idle("s1", "/w", "")})
+	refused, err := h.Enqueue("s1", "/x")
+	must(t, err)
+	stopped, err := h.Enqueue("s1", "go on")
+	must(t, err)
+	delivered, err := h.Enqueue("s1", "and on")
+	must(t, err)
+	_, err = h.Claim("s1")
+	must(t, err)
+	must(t, h.AckDropped(refused.ID, "  "+strings.Repeat("é", ReasonLimit+5)))
+	must(t, h.AckDropped(stopped.ID, ""))
+	must(t, h.Ack(delivered.ID, Delivered))
+	must(t, h.AckDropped(delivered.ID, "too late"))
+
+	for name, h := range map[string]*Hub{"kept": h, "reopened": New(k, st)} {
+		h.SetRoster(agent, []Session{idle("s1", "/w", "")})
+		got := map[string]Reply{}
+		for _, r := range session(t, h, "s1").Replies {
+			got[r.ID] = r
+		}
+		if r := got[refused.ID]; r.State != Dropped || r.Reason != strings.Repeat("é", ReasonLimit) {
+			t.Errorf("%s: a reply dropped with a reason is %s with %d runes of reason, want dropped with the first %d", name, r.State, len([]rune(r.Reason)), ReasonLimit)
+		}
+		if r := got[stopped.ID]; r.State != Dropped || r.Reason != "" {
+			t.Errorf("%s: a reply dropped with no reason = %+v", name, r)
+		}
+		if r := got[delivered.ID]; r.State != Delivered || r.Reason != "" {
+			t.Errorf("%s: a delivered reply acknowledged again as dropped = %+v, want it left delivered", name, r)
+		}
 	}
 }
 

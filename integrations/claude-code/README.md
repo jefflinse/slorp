@@ -2,7 +2,7 @@
 
 A Claude Code plugin that connects each session to the local [Slorp](../../) service.
 
-- Reports each turn as it starts and ends, so Slorp can show what the session is doing and what it last said.
+- Reports each turn as it starts and ends, so Slorp can show what the session is doing and what it last said, and how each turn ended: answered, interrupted, refused or failed, which reply of Slorp's began it, and whether another prompt joined it.
 - Sends on the text of each response as the model writes it, so the session's page in Slorp shows the response while it is being written. For this the plugin sits in the path of every response of the session's own loop: it reads each piece and passes it on exactly as it came. A subagent's responses are passed through unread.
 - Delivers replies written in Slorp to the session as your own prompts.
 - Reports how the session's subagents stand: which are running, waiting or have failed, what each says it is doing, and its latest token readings and cost.
@@ -70,9 +70,10 @@ python3 -B integrations/claude-code/turn-gate.py --trace
 The gate needs what the smoke needs and, like it, uses no account: the same home of its own and loopback model. It answers, for sessions Slorp starts, whether a turn's end and its answer can be tied to the message Slorp delivered. Slorp runs a wrapper in Claude Code's place that adds a probe plugin to each `claude --bg` by a second `--plugin-dir` and changes nothing else. One session is started by the wrapper directly, with Slorp's arguments, to see a first prompt Slorp has not trimmed. The probe posts what `prompt.submit`, `turn.start`, `turn.complete` and the session's own events carry to a loopback listener. The gate asserts:
 
 - once a turn has ended the roster row reads status `idle`, state `working`, and each reply queued then is delivered and begins a turn of its own;
-- a reply comes back as its turn's `turn.start` text byte for byte, and a first prompt likewise once Slorp has trimmed the space round it, which Claude Code itself keeps; a reply beginning with `/` is never delivered, and a first prompt `/x` runs as a command;
+- a reply comes back as its turn's `turn.start` text byte for byte, and a first prompt likewise once Slorp has trimmed the space round it, which Claude Code itself keeps; a reply beginning with `/` is never delivered and is acknowledged dropped with what Claude Code said, and a first prompt `/x` runs as a command;
 - every turn has one turnId from `turn.start` to `turn.complete`, the first prompt's included, and what `reason` and `answer` are for an answer, a tool call then an answer, an empty response, an API error, a refusal and an Esc from an attached terminal; a refused session's roster row reads state `blocked`;
 - Slorp's Stop ends the session with no `turn.complete`; a reply never joins a running turn, and a prompt typed into one from an attached terminal joins it with no `turn.start` of its own;
+- the end Slorp files of each turn, as `GET /api/sessions` shows it: a turn a reply began names that reply and is `answered`, `failed` or `refused` as its reason says, a session's first turn names none, a turn typed into is joined, and an Esc is `interrupted`;
 - a first prompt of 200,000 bytes starts its session and reaches the model whole. Linux caps one argument at 128 KiB, so expect this to fail there; it has been run on macOS only;
 - a session keeps its id across every turn and an automatic compaction, brought on by a response that reports a nearly full context.
 
