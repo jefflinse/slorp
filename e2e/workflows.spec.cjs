@@ -1297,6 +1297,8 @@ test('a response with nowhere to go under Attention, on Home and in the Attentio
 })
 
 /* The canvas's zoom and pan. */
+/* What the pane scrolls past the canvas's bottom by, in pixels at any zoom. */
+const ROOM = 64
 const bar = o => o.page.getByRole('group', { name: 'Canvas' })
 const zoomButton = (o, name) => bar(o).getByRole('button', { name })
 const percent = o => bar(o).locator('[data-to="reset"]').textContent()
@@ -1328,25 +1330,25 @@ async function wheelWith(o, key, at, deltaY) {
 test('the canvas is 4000 by 2400, and its scroll follows how far it is zoomed', async t => {
   const o = await world(t, { workflows: [LOOP] })
   const size = () => o.page.locator('.wscroll').evaluate(el => [el.scrollWidth, el.scrollHeight])
-  assert.deepEqual(await size(), [4000, 2400])
+  assert.deepEqual(await size(), [4000, 2400 + ROOM])
   assert.deepEqual(await o.page.locator('#wfcanvas').evaluate(c => [c.offsetWidth, c.offsetHeight]), [4000, 2400])
   assert.equal(await percent(o), '100%')
   await zoomTo(o, 50)
-  assert.deepEqual(await size(), [2000, 1200])
+  assert.deepEqual(await size(), [2000, 1200 + ROOM])
   assert.deepEqual(await o.page.locator('#wfcanvas').evaluate(c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]), [2000, 1200])
   await zoomTo(o, 150)
-  assert.deepEqual(await size(), [6000, 3600])
+  assert.deepEqual(await size(), [6000, 3600 + ROOM])
   const b = await o.card('Implementer').boundingBox()
   assert.deepEqual([b.width, b.height], [294, 108], 'text and cards scale together')
   assert.equal(await o.page.locator('#wfcanvas').evaluate(c => getComputedStyle(c).transform), 'matrix(1.5, 0, 0, 1.5, 0, 0)')
 })
 
-test('the zoom buttons step from 25% to 150%, the percentage returns to 100%, and all are buttons the keyboard works', async t => {
+test('the zoom buttons step from 20% to 150%, the percentage returns to 100%, and all are buttons the keyboard works', async t => {
   const o = await world(t, { workflows: [LOOP] })
   assert.deepEqual(await bar(o).getByRole('button').evaluateAll(all => all.map(b => b.getAttribute('aria-label') || b.textContent)), ['Zoom Out', '100%, Back to 100%', 'Zoom In', 'Fit', 'Arrange'])
   const steps = []
-  for (let i = 0; i < 7; i++) { await zoomButton(o, 'Zoom Out').click(); steps.push(await percent(o)) }
-  assert.deepEqual(steps, ['75%', '67%', '50%', '33%', '25%', '25%', '25%'])
+  for (let i = 0; i < 8; i++) { await zoomButton(o, 'Zoom Out').click(); steps.push(await percent(o)) }
+  assert.deepEqual(steps, ['75%', '67%', '50%', '33%', '25%', '20%', '20%', '20%'])
   await zoomButton(o, /Back to 100%/).click()
   assert.equal(await percent(o), '100%')
   const up = []
@@ -1384,6 +1386,46 @@ test('the buttons stay in their corner of the pane as the canvas scrolls', async
   assert.deepEqual([after.x + after.width, after.y + after.height], [before.x + before.width, before.y + before.height])
 })
 
+test('a card in the canvas\'s bottom-right corner is scrolled clear of the buttons, at 100% and at the lowest zoom', async t => {
+  const o = await world(t, { workflows: [{ ...LOOP, nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p2', 3700, 2300)] }] })
+  /* The window is made short, so that even the lowest zoom has a canvas taller than the pane. */
+  await o.page.setViewportSize({ width: 1500, height: 420 })
+  const inset = Number.parseFloat(await bar(o).evaluate(el => getComputedStyle(el).bottom))
+  for (const pct of [100, 20]) {
+    await zoomTo(o, pct)
+    await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight })
+    const [width, height, across, down] = await o.page.locator('.wscroll').evaluate(el => [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight])
+    const z = pct / 100, buttons = await bar(o).boundingBox(), card = await o.card('Reviewer').boundingBox()
+    assert.equal(width, Math.max(4000 * z, across), `${pct}%: the width is the canvas's, or the pane's where that is less`)
+    assert.equal(height, 2400 * z + ROOM, `${pct}%: the height is the canvas's and the room`)
+    assert.ok(height > down, `${pct}%: there is something to scroll`)
+    assert.ok(ROOM >= buttons.height + inset, `${pct}%: room for the buttons ${buttons.height} and their inset ${inset}`)
+    assert.ok(!overlap(card, buttons), `${pct}%: the card is clear of the buttons`)
+    const pressed = await o.page.evaluate(at => document.elementFromPoint(at.x, at.y)?.closest('.wnode')?.id, { x: card.x + card.width / 2, y: card.y + card.height / 2 })
+    assert.equal(pressed, 'wfn-n2', `${pct}%: the card is what a press there reaches`)
+  }
+  assert.equal(o.asked.length, 0)
+})
+
+test('zooming about a point and Fit are right with the room under the canvas', async t => {
+  const o = await world(t, { workflows: [{ ...LOOP, nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p2', 3700, 2300)] }] })
+  /* Scrolled to the end, with the room under the canvas in view, a point is held through zooming in and out. */
+  await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight })
+  const at = { x: 900, y: 700 }, under = await canvasAt(o, at)
+  await wheelWith(o, 'Control', at, -100)
+  near(await canvasAt(o, at), under, 1, 'in at the end')
+  await wheelWith(o, 'Control', at, 100)
+  near(await canvasAt(o, at), under, 1, 'and out again')
+  /* Fit shows both cards, which are in opposite corners, and not the room. */
+  await zoomButton(o, 'Fit').click()
+  const view = await o.page.locator('.wscroll').evaluate(el => ({ ...el.getBoundingClientRect().toJSON(), width: el.clientWidth, height: el.clientHeight }))
+  for (const label of ['Implementer', 'Reviewer']) {
+    const b = await o.card(label).boundingBox()
+    assert.ok(b.x >= view.x && b.x + b.width <= view.x + view.width && b.y >= view.y && b.y + b.height <= view.y + view.height, `${label} is in the pane`)
+  }
+  assert.equal(await zoomOf(o), 0.2, 'at the lowest, the cards are as far apart as the canvas is wide')
+})
+
 test('a card dragged at 50% and at 150% stays under the pointer and is saved in the canvas\'s own units', async t => {
   const o = await world(t, { workflows: [LOOP] })
   const dragCard = async (label, dx, dy) => {
@@ -1419,7 +1461,7 @@ test('an edge is drawn at 50% from a card\'s handle, and a press moved by a few 
 })
 
 test('a card is dragged past the canvas\'s edge at 50% and kept inside it', async t => {
-  const o = await world(t, { workflows: [{ ...LOOP, nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p2', 3600, 2150)] }] })
+  const o = await world(t, { workflows: [{ ...LOOP, nodes: [node('n1', 'Implementer', 'p1', 80, 200), node('n2', 'Reviewer', 'p2', 3700, 2300)] }] })
   await zoomTo(o, 50)
   await o.page.locator('.wscroll').evaluate(el => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight })
   const b = await o.card('Reviewer').boundingBox(), grip = { x: b.x + 20, y: b.y + 10 }
@@ -1472,7 +1514,7 @@ test('Fit shows every card and chip with a margin at no more than 100%, and leav
   assert.ok((await inView()).inset < 0, 'at 100% the workflow does not fit')
   await zoomButton(o, 'Fit').click()
   const fit = await zoomOf(o), shown = await inView()
-  assert.ok(fit < 1 && fit >= 0.25, `fits at ${fit}`)
+  assert.ok(fit < 1 && fit >= 0.2, `fits at ${fit}`)
   assert.equal(shown.count, 5, 'three chips and two cards')
   assert.ok(shown.inset >= 50, `a margin of ${shown.inset}px`)
   const barBox = await bar(o).boundingBox(), cards = await o.page.locator('#wfcanvas .wnode, #wfcanvas .wchip').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()))
@@ -1897,7 +1939,6 @@ test('Arrange puts ends beside the nodes that lead to them, smaller, and keeps a
 test('where the columns do not fit, their gaps tighten, and where they still do not nothing moves and a toast says so', async t => {
   const chain = n => flow(Array.from({ length: n }, (_, i) => node(`n${i}`, `Step ${i}`, 'p1', 80 + i * 20, 200 + i * 50)), Array.from({ length: n - 1 }, (_, i) => edge(`e${i}`, `n${i}`, `n${i + 1}`, 'h3')))
   const tight = await world(t, { workflows: [chain(10)] })
-  await tight.page.setViewportSize({ width: 2000, height: 900 })
   await arrange(tight)
   const p = await placed(tight), cards = Object.values(p.cards).sort((a, b) => a.x - b.x), widest = Math.max(...Object.values(p.chips).map(r => r.width))
   assertClear(p)
@@ -1905,6 +1946,7 @@ test('where the columns do not fit, their gaps tighten, and where they still do 
   assert.ok(gaps.every(g => g >= widest + 24 && g < widest + 64), `gaps of ${gaps} are tightened but hold their labels`)
   assert.ok(cards.at(-1).x + cards.at(-1).width <= 4000 - 60)
   assert.ok(await zoomOf(tight) < 1, 'and the canvas is zoomed out to show it')
+  assert.deepEqual(await tight.page.evaluate(() => [innerWidth, innerHeight]), [1500, 900], 'in the suite\'s own window')
   const view = await tight.page.locator('.wscroll').evaluate(el => ({ ...el.getBoundingClientRect().toJSON(), width: el.clientWidth }))
   for (const r of await tight.page.locator('#wfcanvas .wnode').evaluateAll(all => all.map(el => el.getBoundingClientRect().toJSON()))) assert.ok(r.left >= view.x && r.right <= view.x + view.width, 'every card is in the pane')
 

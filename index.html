@@ -4320,9 +4320,10 @@ function phrasesBody() {
 /* ───────────────────────── Workflows ───────────────────────── */
 
 /* The canvas a workflow is drawn on, a node's card, an end's and an edge's chip, in pixels at 100%, which is where
-   every position is kept. The canvas is zoomed in these steps, and Fit leaves the margin round what it shows. */
+   every position is kept. The canvas is zoomed in these steps, Fit leaves the margin round what it shows, and the pane
+   scrolls past the canvas's bottom by the room the buttons over it take, their height and their distance from the edge. */
 const WF_W = 4000, WF_H = 2400, NODE_W = 196, NODE_H = 72, END_W = 168, END_H = 52, CHIP_H = 22, CHIP_MAX = 380;
-const WF_ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5], WF_FIT_MARGIN = 56;
+const WF_ZOOMS = [0.2, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5], WF_FIT_MARGIN = 56, WF_ROOM = 64;
 const WF_LEDE = 'A workflow is sessions joined by handoffs. Each node starts a session from a profile, and each edge carries what one session last said on to another, wrapped in a handoff, always or only when the response ends with a phrase. An edge goes on its own so many times, and then asks you or stops.';
 /* What the check says of each workflow, by its id, as the service last said. */
 let problems = {};
@@ -4474,7 +4475,7 @@ function wfCanvas(w, run) {
     return `<button id="wfc-${esc(e.id)}" class="wchip ${wfLevel(mine)} ${sel ? 'sel' : ''}" data-act="wfEdge" data-id="${esc(e.id)}" style="${where}" title="${esc(title)}" aria-pressed="${sel}">${wfMark(wfLevel(mine), mine.map(x => x.text).join(' '))}${esc(text)}</button>`;
   }).join('');
   const z = wfZoomOf(w.id);
-  return `<div class="wsize" style="width:${WF_W * z}px;height:${WF_H * z}px"><div class="wcanvas ${run ? 'run' : ''} ${wfPan?.moved && !wfPan.done ? 'panning' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px${z === 1 ? '' : `;transform:scale(${z})`}"><svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div></div>`;
+  return `<div class="wsize" style="width:${WF_W * z}px;height:${WF_H * z + WF_ROOM}px"><div class="wcanvas ${run ? 'run' : ''} ${wfPan?.moved && !wfPan.done ? 'panning' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px${z === 1 ? '' : `;transform:scale(${z})`}"><svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div></div>`;
 }
 /* The buttons over a corner of the canvas's pane: zoom out, how far it is zoomed, which returns it to 100%, zoom in,
    Fit and, on a workflow and not a run, Arrange. */
