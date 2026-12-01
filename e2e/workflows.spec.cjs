@@ -690,20 +690,28 @@ test('a run is watched as the service changes it, to its end', async t => {
   assert.equal(await o.card('Reviewer').locator('.dot').count(), 0)
   assert.deepEqual(await o.page.locator('#wfcanvas .wchip').allTextContents(), ['Request review · 0 / 3', 'Return findings · changes_required · 0 / 2'])
   assert.equal(await o.card('Implementer').locator('.wm').textContent(), 'Claude Code · Opus')
+  /* The node at work is marked, and the edge its message came along; the run's first message came along none. */
+  const marked = async () => [await o.page.locator('#wfcanvas .wnode.live b').allTextContents(), await o.page.locator('#wfcanvas .wedge.via').evaluateAll(all => all.map(p => [p.id, p.getAttribute('marker-end')].join(' '))),
+    await o.page.locator('#wfcanvas .wchip.via').evaluateAll(all => all.map(c => c.id))]
+  assert.deepEqual(await marked(), [['Implementer'], [], []])
+  assert.equal(await o.card('Implementer').evaluate(c => getComputedStyle(c).animationName), 'wlive')
+  assert.equal(await o.card('Reviewer').evaluate(c => getComputedStyle(c).animationName), 'none')
 
   /* The implementer's turn ends and its response goes to the reviewer, whose message waits while it starts. */
   Object.assign(o.run('r1'), { sent: { e1: 1 }, delivered: 1 })
-  Object.assign(o.run('r1').nodes, { n1: { state: 'resting', session: 'ses_a', entered: 1 }, n2: { state: 'starting', entered: 0, waiting: [{ edge: 'e1', text: 'Review this' }] } })
+  Object.assign(o.run('r1').nodes, { n1: { state: 'resting', session: 'ses_a', entered: 1 }, n2: { state: 'starting', entered: 0, message: { id: 'm2', text: 'Review this', via: ['e1'] }, waiting: [{ edge: 'e1', text: 'Review this' }] } })
   o.data.sessions[0].status = 'idle'
   await o.publish()
+  assert.deepEqual(await marked(), [['Reviewer'], ['wfe-e1 url(#wfm-via)'], ['wfc-e1']])
   assert.equal(await dot('Implementer'), 'dot idle')
   assert.equal(await o.status('Reviewer').textContent(), 'starting · 1 waiting')
   assert.equal(await o.chip('Request review').textContent(), 'Request review · 1 / 3')
 
   Object.assign(o.run('r1'), { sent: { e1: 2, e2: 1 }, delivered: 3 })
-  Object.assign(o.run('r1').nodes, { n1: { state: 'working', session: 'ses_a', entered: 2 }, n2: { state: 'sending', session: 'ses_b', entered: 1 } })
+  Object.assign(o.run('r1').nodes, { n1: { state: 'working', session: 'ses_a', entered: 2, message: { id: 'm3', text: 'Fix it', via: ['e2'] } }, n2: { state: 'sending', session: 'ses_b', entered: 1, message: { id: 'm4', text: 'Again', via: ['e1'] } } })
   o.data.sessions[0].status = 'working'
   await o.publish()
+  assert.deepEqual(await marked(), [['Implementer', 'Reviewer'], ['wfe-e1 url(#wfm-via)', 'wfe-e2 url(#wfm-via)'], ['wfc-e1', 'wfc-e2']])
   assert.equal(await o.card('Implementer').locator('.wn').textContent(), '2×')
   assert.equal(await o.status('Reviewer').textContent(), 'sending')
   assert.equal(await dot('Reviewer'), 'dot idle')
@@ -716,6 +724,7 @@ test('a run is watched as the service changes it, to its end', async t => {
   o.data.archive = [{ id: 'ses_a', agent: 'claude', label: 'Implement and Review · Implementer', endedAt: ago(0) }]
   await o.publish()
   assert.equal(await dot('Implementer'), 'dot done')
+  assert.deepEqual(await marked(), [[], [], []])
   assert.match(await o.panel.locator('.wfacts').textContent(), /Statefinished.*Ended/)
   assert.equal(await o.panel.getByRole('button', { name: 'Stop Run' }).count(), 0)
   assert.equal(await o.page.locator('.kbnav .wrun.on').evaluate(b => b.lastChild.textContent), 'finished')
@@ -750,13 +759,16 @@ test('a run is drawn from its own graph when the workflow has changed since, and
 
 test('a held handoff at its limit is shown, opened in the Send To dialog with the run\'s message, changed and sent, or dropped', async t => {
   const held = { id: 'h1', kind: 'limit', node: 'n2', edge: 'e2', text: 'The reviewer found:\nCache keys collide.\n\nCHANGES REQUIRED' }
-  const o = await runWorld(t, [RUN('r1', { held: [held, { ...held, id: 'h2', text: 'Again' }], sent: { e1: 3, e2: 2 }, delivered: 5 })])
+  const nodes = { n1: { state: 'working', session: 'ses_a', entered: 2, message: { id: 'm2', text: 'Fix it', via: ['e2'] } }, n2: { state: 'resting', session: 'ses_b', entered: 2 } }
+  const o = await runWorld(t, [RUN('r1', { nodes, held: [held, { ...held, id: 'h2', text: 'Again' }], sent: { e1: 3, e2: 2 }, delivered: 5 })])
   assert.equal(await o.listed().locator('.wmark.warn').count(), 1)
   await openRun(o)
   const chip = o.chip('Return findings')
   assert.match(await chip.getAttribute('class'), /held/)
   assert.equal(await chip.locator('.wmark.held').count(), 1)
   assert.match(await o.page.locator('#wfe-e2').getAttribute('class'), /held/)
+  assert.equal(await o.page.locator('#wfcanvas :is(.wedge, .wchip).via').count(), 0)
+  assert.equal(await o.page.locator('#wfe-e2').getAttribute('marker-end'), 'url(#wfm-held)')
   const rows = o.panel.locator('.wheld')
   assert.equal(await rows.count(), 2)
   assert.match(await rows.first().textContent(), /Held at Its Limit.*Reviewer to Implementer.*has gone 2 times on its own, as many as it may/)
@@ -851,6 +863,7 @@ test('a stuck node says why in words, and Use Latest Response is offered only wh
   await openRun(o)
   for (const [i, k] of keys.entries()) {
     assert.equal(await o.status(`Node ${i}`).textContent(), `Stuck: ${short[k]}`)
+    assert.doesNotMatch(await o.page.locator(`#wfn-s${i}`).getAttribute('class'), /live/)
     assert.match(await o.panel.locator(`#wfs-s${i}`).textContent(), new RegExp(reasons[k].replace(/[.?]/g, '\\$&')))
     assert.equal(await o.page.locator(`#wfn-s${i}`).getAttribute('title'), `Node ${i}: ${reasons[k]} Entered one time.`)
   }
@@ -868,6 +881,8 @@ test('a stuck node says why in words, and Use Latest Response is offered only wh
 test('Stop asks first and is sent, a paused run says so, and a run that has ended offers no Stop', async t => {
   const o = await runWorld(t, [RUN('r2', { state: 'paused', nodes: { n1: { state: 'working', session: 'ses_a', entered: 1, mayHaveBegun: true }, n2: { state: 'fresh', entered: 0 } } }), RUN('r1')])
   await openRun(o, 1)
+  const live = o.page.locator('#wfcanvas .wnode.live')
+  assert.equal(await live.count(), 1)
   await o.panel.getByRole('button', { name: 'Stop Run' }).click()
   await o.toast.getByText('Stop the run of "Implement and Review"?').waitFor()
   assert.equal(o.runAsked.length, 0)
@@ -875,10 +890,13 @@ test('Stop asks first and is sent, a paused run says so, and a run that has ende
   await o.page.waitForFunction(() => !document.querySelector('.wpanel [data-act="wfStop"]'))
   assert.deepEqual(posted(o), { url: '/api/runs/r1/stop', body: {} })
   assert.match(await o.panel.locator('.wfacts').textContent(), /Statestopped/)
+  assert.equal(await o.status('Implementer').textContent(), 'working')
+  assert.equal(await live.count(), 0)
 
   await openRun(o, 0)
   assert.match(await o.panel.getByRole('status').textContent(), /Slorp restarted while this run was going, so it was paused\. It cannot be continued.*A message to Implementer may have begun a turn before it stopped\./)
   assert.equal(await o.panel.getByRole('button', { name: 'Stop Run' }).count(), 1)
+  assert.equal(await live.count(), 0)
 })
 
 test('a held handoff and a finished run under Attention open what they are about', async t => {

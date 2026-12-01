@@ -805,6 +805,12 @@ button.wprob:hover { color: var(--accent); }
 .wedge.held { stroke: var(--accent); stroke-dasharray: 6 4; }
 .wcanvas marker.held path { fill: var(--accent); }
 :is(.wnode, .wchip).held { border: 1.5px solid var(--accent); }
+/* A node at work pulses as its dot does, and the edge its message came along is marked more quietly. */
+.wnode.live { border-color: var(--k-local); box-shadow: 0 0 0 1px var(--k-local); animation: wlive 1.8s ease-in-out infinite; }
+@keyframes wlive { 50% { border-color: color-mix(in srgb, var(--k-local) 30%, var(--line)); box-shadow: 0 0 0 1px transparent; } }
+.wedge.via { stroke: color-mix(in srgb, var(--k-local) 65%, var(--ink3)); stroke-width: 1.75; }
+.wcanvas marker.via path { fill: color-mix(in srgb, var(--k-local) 65%, var(--ink3)); }
+.wchip.via { border-color: color-mix(in srgb, var(--k-local) 55%, var(--line)); color: var(--ink); }
 .wmark.held { background: var(--accent); color: var(--bg); }
 .wnode .wn { flex: none; margin-left: auto; color: var(--ink3); font-size: 11px; font-weight: 600; }
 .wnode .wr { display: flex; align-items: center; min-width: 0; margin-top: 1px; color: var(--ink2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -4396,11 +4402,12 @@ const wfMark = (level, said = '') => level ? `<i class="wmark ${level}" role="im
 function wfCanvas(w, run) {
   const g = wfGeometry(w, run), probs = run ? [] : wfProblems(w), pick = run ? null : state.wfPick, about = (key, id) => probs.filter(p => p[key] === id);
   const held = run && wfHeldAt(run), heldOn = (key, id) => held ? held[key].filter(h => h[key] === id) : [];
+  const via = new Set(run ? wfAtWork(run).flatMap(id => run.nodes[id].message?.via || []) : []);
   const picked = (kind, id) => pick?.kind === kind && pick.id === id;
   const drawn = w.edges.filter(e => g[e.id]), named = id => wfLabel(w.nodes.find(n => n.id === id));
-  const markers = ['none', 'warn', 'err', 'sel', 'band', 'held'].map(k => `<marker id="wfm-${k}" class="${k}" viewBox="0 0 10 8" refX="9.5" refY="4" markerWidth="11" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 4L0 8z"/></marker>`).join('');
+  const markers = ['none', 'warn', 'err', 'sel', 'band', 'held', 'via'].map(k => `<marker id="wfm-${k}" class="${k}" viewBox="0 0 10 8" refX="9.5" refY="4" markerWidth="11" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 4L0 8z"/></marker>`).join('');
   const paths = drawn.map(e => {
-    const level = heldOn('edge', e.id).length ? 'held' : wfLevel(about('edge', e.id)), sel = picked('edge', e.id);
+    const level = heldOn('edge', e.id).length ? 'held' : via.has(e.id) ? 'via' : wfLevel(about('edge', e.id)), sel = picked('edge', e.id);
     return `<path id="wfe-${esc(e.id)}" class="wedge ${level} ${sel ? 'sel' : ''}" d="${g[e.id].d}" marker-end="url(#wfm-${sel ? 'sel' : level || 'none'})"/>`;
   }).join('');
   const cards = w.nodes.map(n => {
@@ -4415,7 +4422,7 @@ function wfCanvas(w, run) {
     if (run) {
       const h = heldOn('edge', e.id)[0];
       return h ? `<button id="wfc-${esc(e.id)}" class="wchip held" data-act="wfHeld" data-run="${esc(run.id)}" data-held="${esc(h.id)}" style="${where}" title="${esc(`${title}. ${HELD[h.kind]?.[0] || 'Held'}`)}">${wfHeldMark(h)}${esc(text)}</button>`
-        : `<span id="wfc-${esc(e.id)}" class="wchip" style="${where}" title="${esc(title)}">${esc(text)}</span>`;
+        : `<span id="wfc-${esc(e.id)}" class="wchip ${via.has(e.id) ? 'via' : ''}" style="${where}" title="${esc(title)}">${esc(text)}</span>`;
     }
     return `<button id="wfc-${esc(e.id)}" class="wchip ${wfLevel(mine)} ${sel ? 'sel' : ''}" data-act="wfEdge" data-id="${esc(e.id)}" style="${where}" title="${esc(title)}" aria-pressed="${sel}">${wfMark(wfLevel(mine), mine.map(x => x.text).join(' '))}${esc(text)}</button>`;
   }).join('');
@@ -4539,8 +4546,10 @@ const wfHeldAt = run => ({ edge: run.held.filter(h => h.kind !== 'phrase' && h.e
 const wfHeldMark = h => `<i class="wmark held" role="img" aria-label="Held" title="${esc(HELD[h.kind]?.[0] || 'Held')}">${h.kind === 'phrase' ? '?' : '‖'}</i>`;
 const wfStuckOf = run => run.graph.nodes.filter(n => run.nodes?.[n.id]?.stuck);
 const wfRunMark = r => r.held.length ? wfMark('warn', 'It holds something for you') : wfStuckOf(r).length ? wfMark('err', 'A node is stuck') : '';
+/* The nodes of a running run that are at work: starting, taking a message or in a turn, and not stuck. */
+const wfAtWork = run => run.state !== 'running' ? [] : run.graph.nodes.map(n => n.id).filter(id => ['starting', 'sending', 'working'].includes(run.nodes?.[id]?.state) && !run.nodes[id].stuck);
 /* A node's card in a run: its session's status dot as the session list draws it, how many messages have reached it,
-   what it is doing where its session's status does not say, and why it is stuck when it is. */
+   what it is doing where its session's status does not say, and why it is stuck when it is. A node at work is marked live. */
 function wfRunCard(run, n, held) {
   const p = wfClamp(n.x, n.y), nr = run.nodes?.[n.id] || { state: 'fresh', entered: 0 }, prof = run.profiles.find(x => x.id === n.profile);
   const s = nr.session && live.find(x => x.id === nr.session), gone = !s && nr.session && archive.some(a => a.id === nr.session);
@@ -4548,7 +4557,7 @@ function wfRunCard(run, n, held) {
   const doing = [nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
   const stuck = nr.stuck && (STUCK[nr.stuck] || [nr.stuck, nr.stuck]), line = stuck ? `Stuck: ${stuck[0]}` : doing;
   const entered = `${nr.entered || 0}×`;
-  return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} Entered ${plural(nr.entered || 0, 'time')}.`)}">
+  return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : wfAtWork(run).includes(n.id) ? 'live' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} Entered ${plural(nr.entered || 0, 'time')}.`)}">
     <span class="wl"><b>${esc(wfLabel(n))}</b>${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
     <span class="wm ${prof ? '' : 'off'}">${esc(prof ? profileOn(prof).join(' · ') : 'No profile')}</span><span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
 }
