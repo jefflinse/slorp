@@ -98,6 +98,16 @@ type Checker interface {
 	// and filed under effort now, each a sentence for the user, with
 	// startRuntime consenting to starting Codex's app server.
 	Ready(dir, effort string, profiles []kb.Profile, startRuntime bool) []string
+	// TellsEnds reports whether an open session's agent tells Slorp how each
+	// of its turns ends.
+	TellsEnds(s hub.Session) bool
+}
+
+// From names an open session a run is begun from, and the node of the
+// workflow it is for the run.
+type From struct {
+	Node    string `json:"node"`
+	Session string `json:"session"`
 }
 
 // Parts are what an Engine works through.
@@ -218,50 +228,132 @@ func (e *Engine) Settle() {
 }
 
 // Begin starts a run, by a new ID, of the workflow by that ID in dir, with
-// its sessions filed under effort, from input. startRuntime consents to
-// starting Codex's app server for its Codex sessions. A run that cannot start
-// returns no ID and why not, each a sentence for the user: a workflow that is
-// not there, an error the check finds, no input where there is no opening
-// handoff, or what Checker says.
-func (e *Engine) Begin(workflow, dir, effort, input string, startRuntime bool) (id string, problems []string, err error) {
-	k := e.p.Knowledge.Knowledge()
-	i := slices.IndexFunc(k.Workflows, func(w kb.Workflow) bool { return w.ID == workflow })
-	if i < 0 {
-		return "", []string{"There is no such workflow."}, nil
-	}
-	w := k.Workflows[i]
-	for _, p := range kb.Check(w, k) {
-		if p.Level == kb.ProblemError {
-			problems = append(problems, p.Text)
-		}
-	}
-	if strings.TrimSpace(input) == "" && w.Opening == "" {
-		problems = append(problems, "The run needs an input.")
-	}
-	var profiles []kb.Profile
-	for _, p := range k.Profiles {
-		if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.Profile == p.ID }) {
-			profiles = append(profiles, p)
-		}
-	}
-	if problems = append(problems, e.p.Checker.Ready(dir, effort, profiles, startRuntime)...); len(problems) > 0 {
-		return "", problems, nil
-	}
-	id = newID()
+// its sessions filed under effort, from input or, with from, from an open
+// session as one of its nodes, as BeginFrom does, with input then optional.
+// startRuntime consents to starting Codex's app server for its Codex
+// sessions. A run that cannot start returns no ID and why not, each a
+// sentence for the user: a workflow that is not there, an error the check
+// finds, no input where there is no opening handoff and no session, what
+// Checker says of every node but the session's, or what keeps the session
+// from being the node.
+func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRuntime bool) (id string, problems []string, err error) {
 	err = e.call(func() error {
-		r := Begin(id, w, k, dir, effort, input, time.Now())
+		k := e.p.Knowledge.Knowledge()
+		i := slices.IndexFunc(k.Workflows, func(w kb.Workflow) bool { return w.ID == workflow })
+		if i < 0 {
+			problems = []string{"There is no such workflow."}
+			return nil
+		}
+		w := k.Workflows[i]
+		for _, p := range kb.Check(w, k) {
+			if p.Level == kb.ProblemError {
+				problems = append(problems, p.Text)
+			}
+		}
+		if from == nil && strings.TrimSpace(input) == "" && w.Opening == "" {
+			problems = append(problems, "The run needs an input.")
+		}
+		var b Binding
+		if from != nil {
+			var why []string
+			b, why = e.binding(w, *from)
+			problems = append(problems, why...)
+		}
+		var profiles []kb.Profile
+		for _, p := range k.Profiles {
+			if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.Profile == p.ID && (from == nil || n.ID != from.Node) }) {
+				profiles = append(profiles, p)
+			}
+		}
+		if problems = append(problems, e.p.Checker.Ready(dir, effort, profiles, startRuntime)...); len(problems) > 0 {
+			return nil
+		}
+		id = newID()
+		var r Run
+		var acts []Act
+		if from == nil {
+			r = Begin(id, w, k, dir, effort, input, time.Now())
+		} else {
+			r, acts = BeginFrom(id, w, k, dir, effort, input, b, time.Now())
+		}
 		if _, err := e.keep(r); err != nil {
 			return err
 		}
 		e.consent[id] = startRuntime
 		e.publish()
-		e.apply(id, func(r Run) (Run, []Act) { return Step(r, nil, time.Now()) })
+		if from == nil {
+			e.apply(id, func(r Run) (Run, []Act) { return Step(r, nil, time.Now()) })
+		} else {
+			e.perform(r, acts)
+		}
 		return nil
 	})
-	if err != nil {
-		return "", nil, err
+	if err != nil || len(problems) > 0 {
+		return "", problems, err
 	}
 	return id, nil, nil
+}
+
+// binding returns the open session from names as the node of w it names, or
+// what keeps it from being that node, each a sentence for the user.
+func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
+	var problems []string
+	if i := slices.IndexFunc(w.Nodes, func(n kb.Node) bool { return n.ID == from.Node }); i < 0 || w.Nodes[i].End != "" {
+		problems = append(problems, "The node is not one of the workflow's that has a session.")
+	}
+	open := e.p.Hub.Sessions()
+	i := slices.IndexFunc(open, func(s hub.Session) bool { return s.ID == from.Session })
+	if from.Session == "" || i < 0 {
+		return Binding{}, append(problems, "The session is not open.")
+	}
+	s := open[i]
+	switch {
+	case s.Status == hub.Waiting || s.Pending != nil:
+		problems = append(problems, "The session is waiting on you.")
+	case atWork(s, e.p.Hub.Ends(s.ID)):
+		problems = append(problems, "The session is at work.")
+	}
+	if !s.CanReply {
+		problems = append(problems, "The session cannot be replied to from Slorp.")
+	}
+	if !e.p.Checker.TellsEnds(s) {
+		problems = append(problems, "The session's plugin is too old to say how a turn ended.")
+	}
+	if strings.TrimSpace(s.LastReply) == "" {
+		problems = append(problems, "The session has no response.")
+	}
+	if e.inRun(s) {
+		problems = append(problems, "The session is a node of a run that is running.")
+	}
+	return Binding{Node: from.Node, Session: s.ID, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
+		Prompt: s.LastPrompt, Response: s.LastReply}, problems
+}
+
+// atWork reports whether an open session is in a turn, told by its ends and
+// not by its status alone, which for a Claude Code session in the background
+// reads working between turns: one that reads working is at work unless it
+// has an end no earlier than when it was last told something.
+func atWork(s hub.Session, ends []hub.Ended) bool {
+	if s.Status != hub.Working {
+		return false
+	}
+	return len(ends) == 0 || s.PromptAt.IsZero() || ends[len(ends)-1].At.Before(s.PromptAt)
+}
+
+// inRun reports whether an open session is a node's of a run that is
+// running, known by its id or, while that is not known, by its job.
+func (e *Engine) inRun(s hub.Session) bool {
+	for _, r := range e.runs {
+		if r.State != Running {
+			continue
+		}
+		for _, n := range r.Nodes {
+			if n.Session == s.ID || n.Session == "" && n.Job != "" && n.Job == s.Job {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Get returns the run by that ID, whole, and whether it is kept.

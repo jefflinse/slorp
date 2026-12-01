@@ -427,3 +427,101 @@ func TestARunsNodeStartsWithThePermissionsItsProfileHadWhenTheRunBegan(t *testin
 		}
 	}
 }
+
+// mine opens the session "mine" by hand, as OpenCode's launcher and bridge
+// would one the user started, done with a turn that answered reply.
+func (f *runFixture) mine(reply string) string {
+	f.t.Helper()
+	if err := f.h.OpenManaged("opencode", "mine", "job_mine", "token_mine", nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.h.Apply("opencode", "mine", func(s *hub.Session) {
+		s.Cwd, s.Status, s.PluginVersion, s.LastPrompt, s.LastReply = f.dir, hub.Idle, "0.9.0", "What I asked", reply
+	})
+	return "mine"
+}
+
+func TestBeginningARunFromASessionByRoute(t *testing.T) {
+	f := newRunFixture(t)
+	begin := func(from string) (int, string) {
+		return f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":`+from+`}`)
+	}
+	for _, tt := range []struct{ name, from, want string }{
+		{"a session that is not open", `{"node":"impl","session":"nope"}`, `["The session is not open."]`},
+		{"no session", `{"node":"impl"}`, `["The session is not open."]`},
+		{"no node", `{"session":"nope"}`, `["The node is not one of the workflow's that has a session.","The session is not open."]`},
+		{"from nothing", `null`, `["The run needs an input."]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if code, body := begin(tt.from); code != http.StatusBadRequest || body != tt.want {
+				t.Errorf("= %d %s, want 400 %s", code, body, tt.want)
+			}
+		})
+	}
+	mine := f.mine("Built it.")
+	code, body := begin(`{"node":"impl","session":"` + mine + `"}`)
+	var out struct{ ID string }
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil || out.ID == "" {
+		t.Fatalf("= %d %s, want 202 with an id", code, body)
+	}
+	if code, body := begin(`{"node":"impl","session":"` + mine + `"}`); code != http.StatusBadRequest || body != `["The session is a node of a run that is running."]` {
+		t.Errorf("begun again from the session = %d %s", code, body)
+	}
+	_, whole := f.do("GET", "/api/runs/"+out.ID, "")
+	var raw struct {
+		Nodes map[string]json.RawMessage `json:"nodes"`
+	}
+	if err := json.Unmarshal([]byte(whole), &raw); err != nil || !strings.Contains(string(raw.Nodes["impl"]), `"bound":true`) || strings.Contains(string(raw.Nodes["rev"]), `"bound"`) {
+		t.Errorf("the run whole is %s, want its implementer alone bound", whole)
+	}
+	_, snapshot := f.do("GET", "/api/sessions", "")
+	var brief struct{ Runs []json.RawMessage }
+	if err := json.Unmarshal([]byte(snapshot), &brief); err != nil || len(brief.Runs) != 1 || !strings.Contains(string(brief.Runs[0]), `"bound":true`) {
+		t.Errorf("the runs in the snapshot are %s, want the bound node said so", brief.Runs)
+	}
+	r := f.run(out.ID)
+	if r.Nodes["rev"].Message.Text != "Review: Built it.\nEnd with CHANGES REQUIRED." || r.Nodes["impl"].Session != mine {
+		t.Errorf("the reviewer was sent %q", r.Nodes["rev"].Message.Text)
+	}
+	f.end(out.ID, "rev", hub.EndAnswered, "Wrong.\nCHANGES REQUIRED")
+	f.h.Claim(mine)
+	f.e.Settle()
+	if n := f.run(out.ID).Nodes["impl"]; n.State != workflow.Sending && n.State != workflow.Working || n.Message.Text != "Fix: Wrong.\nCHANGES REQUIRED" {
+		t.Fatalf("the implementer is %s with %q, want the fix sent to the session", n.State, n.Message.Text)
+	}
+	if code, body := f.do("POST", "/api/runs/"+out.ID+"/stop", ""); code != http.StatusNoContent {
+		t.Fatalf("stopping = %d %s", code, body)
+	}
+	if slices.ContainsFunc(f.h.Sessions(), func(s hub.Session) bool { return s.ID == mine }) {
+		t.Error("the bound session the fix reached is still open once the run stopped")
+	}
+}
+
+func TestWhichSessionsTellHowTheirTurnsEnd(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	n := NewRunSessions(NewStarter(h, k, nil, "127.0.0.1:4747"), nil)
+	for _, tt := range []struct {
+		name   string
+		plugin hub.Plugin
+		s      hub.Session
+		want   bool
+	}{
+		{"Claude Code with the plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, true},
+		{"Claude Code with the plugin too old", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.7"}, hub.Session{Agent: "claude"}, false},
+		{"Claude Code with the plugin off", hub.Plugin{Installed: true, Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
+		{"Claude Code without the plugin", hub.Plugin{Version: "0.1.8"}, hub.Session{Agent: "claude"}, false},
+		{"OpenCode by the session's own plugin", hub.Plugin{}, hub.Session{Agent: "opencode", PluginVersion: "0.9.0"}, true},
+		{"OpenCode with an old plugin", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "opencode", PluginVersion: "0.8.0"}, false},
+		{"Codex", hub.Plugin{}, hub.Session{Agent: "codex"}, true},
+		{"another agent", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, hub.Session{Agent: "other", PluginVersion: "9.9.9"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h.SetPlugin("claude", tt.plugin)
+			if got := n.TellsEnds(tt.s); got != tt.want {
+				t.Errorf("= %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

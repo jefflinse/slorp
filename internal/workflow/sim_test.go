@@ -139,6 +139,24 @@ func (s *sim) begin(w kb.Workflow, input string) {
 	s.settle()
 }
 
+// mine is an open session of agent's, its latest response said in answer to
+// "What I asked", bound to node.
+func mine(node, agent, response string) workflow.Binding {
+	return workflow.Binding{Node: node, Session: "s-mine", Agent: agent, Name: "Mine", Dir: "/mine", Branch: "topic",
+		Prompt: "What I asked", Response: response}
+}
+
+// beginFrom begins a run of w from the open session b names, listed as its
+// agent lists it, with input.
+func (s *sim) beginFrom(w kb.Workflow, input string, b workflow.Binding) {
+	s.t.Helper()
+	s.seen[b.Node] = workflow.Seen{Listed: true, Session: b.Session, Name: b.Name, Dir: b.Dir, Branch: b.Branch}
+	s.call("BeginFrom", func(workflow.Run) (workflow.Run, []workflow.Act) {
+		return workflow.BeginFrom("run1", w, know, "/work", "e1", input, b, s.now)
+	})
+	s.settle()
+}
+
 func (s *sim) call(name string, f func(workflow.Run) (workflow.Run, []workflow.Act)) {
 	s.t.Helper()
 	in := s.r
@@ -184,8 +202,17 @@ func (s *sim) perform(acts []workflow.Act) {
 	for _, a := range acts {
 		line := a.Do + " " + a.Node
 		switch a.Do {
-		case workflow.DoStart, workflow.DoQueue:
+		case workflow.DoStart:
 			line += ": " + a.Text
+		case workflow.DoQueue:
+			if a.Session == "s-mine" {
+				line += " to mine"
+			}
+			line += ": " + a.Text
+		case workflow.DoRead:
+			if a.Session == "s-mine" {
+				line += " mine"
+			}
 		case workflow.DoCancel:
 			line += " " + a.Reply
 		case workflow.DoStop:

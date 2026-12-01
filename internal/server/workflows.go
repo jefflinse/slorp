@@ -13,6 +13,7 @@ import (
 	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/opencode"
 	"github.com/jefflinse/slorp/internal/workflow"
 )
 
@@ -23,7 +24,7 @@ import (
 func wholeReply(ctx context.Context, history map[string]History, s hub.Session, kept string) (text string, whole bool, why string) {
 	read := history[s.Agent].Reply
 	switch {
-	case !replyCut(kept):
+	case !hub.MayBeCut(kept):
 		return kept, true, ""
 	case read == nil:
 		return kept, false, "this agent keeps no record Slorp can read"
@@ -114,6 +115,23 @@ func (n *RunSessions) Ready(dir, effort string, profiles []kb.Profile, startRunt
 	return problems
 }
 
+// TellsEnds reports whether an open session's agent tells Slorp how each of
+// its turns ends: a Claude Code session's when Claude Code has the Slorp
+// plugin turned on at a version that does, an OpenCode session's when its own
+// plugin's version does, and a Codex session's always.
+func (n *RunSessions) TellsEnds(s hub.Session) bool {
+	switch s.Agent {
+	case claude.Agent:
+		p := n.starter.hub.State().Plugins[claude.Agent]
+		return p.Installed && p.Enabled && claude.TellsEnds(p.Version)
+	case opencode.Agent:
+		return opencode.TellsEnds(s.PluginVersion)
+	case codex.Agent:
+		return true
+	}
+	return false
+}
+
 func (n *RunSessions) open(id string) (hub.Session, bool) {
 	sessions := n.starter.hub.Sessions()
 	i := slices.IndexFunc(sessions, func(s hub.Session) bool { return s.ID == id })
@@ -146,11 +164,12 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 	// cannot begin, with what keeps it from beginning.
 	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Workflow     string `json:"workflow"`
-			Dir          string `json:"dir"`
-			Effort       string `json:"effort"`
-			Input        string `json:"input"`
-			StartRuntime bool   `json:"startRuntime"`
+			Workflow     string         `json:"workflow"`
+			Dir          string         `json:"dir"`
+			Effort       string         `json:"effort"`
+			Input        string         `json:"input"`
+			From         *workflow.From `json:"from"`
+			StartRuntime bool           `json:"startRuntime"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -158,7 +177,7 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 		if dir, err := directory(in.Dir); err == nil {
 			in.Dir = dir
 		}
-		id, problems, err := runs.Begin(in.Workflow, in.Dir, in.Effort, in.Input, in.StartRuntime)
+		id, problems, err := runs.Begin(in.Workflow, in.Dir, in.Effort, in.Input, in.From, in.StartRuntime)
 		switch {
 		case len(problems) > 0:
 			writeJSON(w, http.StatusBadRequest, problems)

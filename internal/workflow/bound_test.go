@@ -1,0 +1,248 @@
+package workflow_test
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/workflow"
+)
+
+// boundScenarios are runs begun from an open session, played start to end.
+var boundScenarios = []struct {
+	name string
+	play func(*sim)
+}{
+	{"an always-edge hands the session's response on, and the reviewer's findings come back to the session", boundLoop},
+	{"a phrase edge holds the response for the phrase", boundPhrase},
+	{"a response that ends with the phrase an edge waits on goes along it", boundPhraseEnding},
+	{"an edge into an end reaches it", boundIntoEnd},
+	{"a node with no edge out has nowhere to go", boundNowhere},
+	{"a cut response is read whole before it goes", boundCutRead},
+	{"a cut response that cannot be read whole is held", boundCutUnread},
+	{"the session's harness says what begins with a slash", boundSlash},
+	{"stop stops the bound session only while it is at work", boundStop},
+}
+
+func TestRunsBegunFromASession(t *testing.T) {
+	for _, sc := range boundScenarios {
+		t.Run(sc.name, func(t *testing.T) { sc.play(newSim(t)) })
+	}
+}
+
+func TestARunBegunFromASessionSavedAndLoadedBeforeEveryCallBehavesTheSame(t *testing.T) {
+	for _, sc := range boundScenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			plain, tripped := newSim(t), newSim(t)
+			tripped.trip = true
+			sc.play(plain)
+			sc.play(tripped)
+			if !reflect.DeepEqual(plain.all, tripped.all) {
+				t.Errorf("acts differ:\n  plain %q\ntripped %q", plain.all, tripped.all)
+			}
+			if a, b := encode(t, plain.r), encode(t, tripped.r); a != b {
+				t.Errorf("runs differ:\n  plain %s\ntripped %s", a, b)
+			}
+		})
+	}
+}
+
+// isBound checks that a node is bound to the session s-mine, rests, and was
+// never sent its first message.
+func (s *sim) isBound(node string) {
+	s.t.Helper()
+	n := s.node(node)
+	if !n.Bound || n.Session != "s-mine" || n.Name != "Mine" || n.Dir != "/mine" || n.Branch != "topic" || n.Job != "" {
+		s.t.Errorf("%s is %+v, want it bound to the session", node, n)
+	}
+	if j := encode(s.t, s.r); !strings.Contains(j, `"bound":true`) {
+		s.t.Errorf("the run says nothing of the node being bound: %s", j)
+	}
+}
+
+func boundLoop(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("impl", "opencode", "Built it."))
+	s.took("start rev: " + review("Built it."))
+	s.isBound("impl")
+	if n := s.node("impl"); n.State != workflow.Resting || n.Entered != 0 || n.Message.Text != "" || len(n.Waiting) != 0 || n.Agent != "opencode" {
+		s.t.Errorf("the entry, bound, is %+v; want it resting and sent nothing", n)
+	}
+	if s.node("rev").Bound || s.r.Delivered != 1 || s.r.Sent["go"] != 1 {
+		s.t.Errorf("rev bound %v, delivered %d, sent %v", s.node("rev").Bound, s.r.Delivered, s.r.Sent)
+	}
+	s.answer("rev", "Nits.\nCHANGES REQUIRED")
+	s.took("queue impl to mine: Fix: Nits.\nCHANGES REQUIRED")
+	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != "q1" || n.Entered != 1 {
+		s.t.Errorf("the bound node is %+v, want the fix reached its session", n)
+	}
+	s.ends("impl", hub.Ended{Answer: "Typed by hand.", Outcome: hub.EndAnswered})
+	s.took()
+	s.answer("impl", "v2")
+	s.took("queue rev: " + review("v2"))
+	s.answer("rev", "WORK APPROVED")
+	s.took()
+	s.is(workflow.Finished)
+	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 2, "back": 1}) || s.r.Delivered != 3 || s.node("impl").Entered != 1 {
+		s.t.Errorf("sent %v, delivered %d, impl entered %d", s.r.Sent, s.r.Delivered, s.node("impl").Entered)
+	}
+}
+
+func boundPhrase(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("rev", "codex", "Looks fine to me."))
+	s.took()
+	s.isBound("rev")
+	h := s.only(workflow.HeldPhrase)
+	if h.Node != "rev" || h.Turn == nil || h.Turn.Response != "Looks fine to me." || !slices.Equal(h.Turn.Asked, []string{changes.ID}) {
+		s.t.Fatalf("held %+v", h)
+	}
+	if n := s.node("impl"); n.State != workflow.Fresh || len(n.Waiting) != 0 {
+		s.t.Errorf("the entry is %+v, want it sent nothing", n)
+	}
+	s.is(workflow.Running)
+	s.choose(h.ID, changes.ID)
+	s.took("start impl: Fix: Looks fine to me.")
+	if s.r.Sent["back"] != 1 || s.r.Delivered != 1 {
+		s.t.Errorf("sent %v, delivered %d", s.r.Sent, s.r.Delivered)
+	}
+}
+
+func boundPhraseEnding(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("rev", "codex", "Broken.\n**CHANGES REQUIRED**"))
+	s.took("start impl: Fix: Broken.\n**CHANGES REQUIRED**")
+	if len(s.r.Held) != 0 {
+		s.t.Errorf("held %+v", s.r.Held)
+	}
+	s.answer("impl", "v2")
+	s.took("queue rev to mine: " + review("v2"))
+}
+
+func boundIntoEnd(s *sim) {
+	s.beginFrom(ending(2, kb.ThenAsk, "close"), "", mine("rev", "claude", "Looks right.\nWORK APPROVED"))
+	s.took()
+	s.ended(workflow.OutcomeSuccess, "ok")
+	equal(s.t, "reached", reached(s), []string{"ok|rev|done|Result of Mine: Looks right.\nWORK APPROVED"})
+	if s.node("impl").State != workflow.Fresh || s.r.Delivered != 0 || len(s.r.Sent) != 0 {
+		s.t.Errorf("impl %s, delivered %d, sent %v", s.node("impl").State, s.r.Delivered, s.r.Sent)
+	}
+}
+
+func boundNowhere(s *sim) {
+	w := graph("Pair", []string{"a", "b"}, "a>b")
+	w.Nodes = append(w.Nodes, kb.Node{ID: "ok", Label: "OK", End: kb.EndSuccess})
+	s.beginFrom(w, "", mine("b", "opencode", "Done."))
+	s.took()
+	h := s.only(workflow.HeldNowhere)
+	if h.Node != "b" || h.Turn == nil || h.Turn.Response != "Done." || h.Turn.Session != "Mine" {
+		s.t.Errorf("held %+v", h)
+	}
+	s.is(workflow.Running)
+	s.route(h.ID, "", "ok")
+	s.ended(workflow.OutcomeSuccess, "ok")
+}
+
+// cutTail is a response a bridge cut to the end of it, unmarked.
+var cutTail = strings.Repeat("y", hub.ReplyLimit-4) + "\nend"
+
+func boundCutRead(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("impl", "opencode", cutTail))
+	s.took("read impl mine")
+	if n := s.node("impl"); !n.Reading || n.State != workflow.Resting || n.Turn == nil || n.Turn.Response != cutTail {
+		s.t.Errorf("impl is %+v, want it resting with its response being read", n)
+	}
+	s.is(workflow.Running)
+	s.read("impl", "The whole of it.")
+	s.took("start rev: " + review("The whole of it."))
+	if n := s.node("impl"); n.Reading || n.Turn != nil {
+		s.t.Errorf("impl is %+v once read", n)
+	}
+}
+
+func boundCutUnread(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("impl", "opencode", cutTail))
+	s.took("read impl mine")
+	s.unread("impl", "The record is gone.")
+	s.took()
+	h := s.only(workflow.HeldCut)
+	if h.Node != "impl" || h.Edge != "go" || h.Text != review(cutTail) || h.Why != "The record is gone." || !h.Own {
+		s.t.Errorf("held %+v", h)
+	}
+	s.is(workflow.Running)
+}
+
+func boundSlash(s *sim) {
+	w := graph("Pair", []string{"a", "b"}, "a>b", "b>a")
+	s.beginFrom(w, "", mine("a", "claude", "go"))
+	s.took("start b: go")
+	s.answer("b", "/compact now")
+	s.took()
+	if h := s.only(workflow.HeldFailed); h.Node != "a" || h.Text != "/compact now" || !strings.Contains(h.Why, `"/"`) {
+		s.t.Errorf("held %+v, want the message to the session of Claude Code's held", h)
+	}
+
+	s = newSim(s.t)
+	w.Nodes[0].Profile = "cc"
+	s.beginFrom(w, "", mine("a", "opencode", "go"))
+	s.answer("b", "/compact now")
+	s.took("start b: go", "queue a to mine: /compact now")
+	if len(s.r.Held) != 0 {
+		s.t.Errorf("held %+v, want the message to the session of OpenCode's sent", s.r.Held)
+	}
+}
+
+func boundStop(s *sim) {
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("impl", "opencode", "Built it."))
+	s.stop()
+	s.took("start rev: "+review("Built it."), "stop rev s-rev")
+
+	s = newSim(s.t)
+	s.beginFrom(loop(2, kb.ThenAsk), "", mine("impl", "opencode", "Built it."))
+	s.answer("rev", "CHANGES REQUIRED")
+	s.stop()
+	s.took("start rev: "+review("Built it."), "queue impl to mine: Fix: CHANGES REQUIRED", "stop impl s-mine")
+}
+
+func TestTheFirstHandoffFromASessionIsFilledInFromIt(t *testing.T) {
+	w := graph("Pair", []string{"a", "b"}, "a>b")
+	w.Edges[0].Handoff = "vars"
+	for _, tt := range []struct{ name, input, want string }{
+		{"with no input", "", "start b: Done.|What I asked|Mine|/mine|topic||WORK APPROVED"},
+		{"with an input", "the input", "start b: Done.|What I asked|Mine|/mine|topic|the input|WORK APPROVED"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSim(t)
+			s.beginFrom(w, tt.input, mine("a", "opencode", "Done."))
+			s.took(tt.want)
+			if s.r.Input != tt.input {
+				t.Errorf("the run's input is %q, want %q", s.r.Input, tt.input)
+			}
+		})
+	}
+}
+
+func TestARunIsBegunFromNoNodeThatIsAnEndOrNotOfTheWorkflow(t *testing.T) {
+	for _, node := range []string{"ok", "nope"} {
+		r, acts := workflow.BeginFrom("run1", ending(2, kb.ThenAsk, ""), know, "/work", "", "", mine(node, "opencode", "Done."), newSim(t).now)
+		if len(acts) != 0 || len(r.Held) != 0 {
+			t.Errorf("begun from %q: acts %+v, held %+v", node, acts, r.Held)
+		}
+		for id, n := range r.Nodes {
+			if n.Bound || n.State != workflow.Fresh || len(n.Waiting) > 0 {
+				t.Errorf("begun from %q, %s is %+v", node, id, n)
+			}
+		}
+	}
+}
+
+func TestABoundNodeIsTakenToHaveBeenAskedForEachPhraseItsEdgesWaitOn(t *testing.T) {
+	w := graph("Fan", []string{"a", "b", "c"}, "b>a", "b>c", "a>b")
+	w.Edges[0].When, w.Edges[1].When, w.Edges[2].When = changes.ID, changes.ID, "ph3"
+	w.Edges = append(w.Edges, kb.Edge{ID: "b>c2", From: "b", To: "c", Handoff: "plain", When: approved.ID, Limit: 1, Then: kb.ThenAsk})
+	s := newSim(t)
+	s.beginFrom(w, "", mine("b", "opencode", "Hmm."))
+	if h := s.only(workflow.HeldPhrase); !slices.Equal(h.Turn.Asked, []string{changes.ID, approved.ID}) {
+		t.Errorf("asked %v, want each phrase the edges out of it wait on, once", h.Turn.Asked)
+	}
+}

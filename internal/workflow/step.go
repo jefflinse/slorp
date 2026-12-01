@@ -654,13 +654,18 @@ func (r *Run) outcome() (string, string) {
 
 // deliver sends a message to a node that is fresh or resting: it starts the
 // node's session with it, or queues it as a reply. A message the session
-// cannot take is held as failed.
+// cannot take, by its agent's rules or for a bound node its session's, is
+// held as failed.
 func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	n := r.Nodes[id]
 	m.Text, m.SentAt = strings.TrimSpace(m.Text), now
 	text := m.Text
+	agent := r.profile(id).Engine
+	if n.Bound {
+		agent = n.Agent
+	}
 	switch {
-	case r.profile(id).Engine == kb.EngineClaude && strings.HasPrefix(text, "/"):
+	case agent == kb.EngineClaude && strings.HasPrefix(text, "/"):
 		r.fail(id, m, `Claude Code takes a message that begins with "/" as a command.`)
 		return nil
 	case n.State == Fresh && len(text) > startLimit:
@@ -766,7 +771,8 @@ func (r *Run) finished() bool {
 	return true
 }
 
-// busy reports whether a node is in a turn or on its way into one.
+// busy reports whether a node is in a turn or on its way into one, or its
+// response is being read whole.
 func (n *NodeRun) busy() bool {
-	return n.State == Starting || n.State == Sending || n.State == Working
+	return n.State == Starting || n.State == Sending || n.State == Working || n.Reading
 }

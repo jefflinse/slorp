@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,35 @@ type manifest struct {
 	Main    string            `json:"main"`
 	Exports map[string]string `json:"exports"`
 	Managed bool              `json:"slorpManaged,omitempty"`
+}
+
+// endsVersion is the first version of the plugin that tells Slorp how each of
+// a session's turns ended.
+const endsVersion = "0.9.0"
+
+// TellsEnds reports whether the plugin at version, as a session's
+// PluginVersion gives it, tells Slorp how each of the session's turns ended.
+// A version that is not dotted numbers does not.
+func TellsEnds(version string) bool {
+	dotted := func(v string) []int {
+		var ns []int
+		for part := range strings.SplitSeq(v, ".") {
+			n, err := strconv.Atoi(part)
+			if err != nil || n < 0 {
+				return nil
+			}
+			ns = append(ns, n)
+		}
+		return ns
+	}
+	have, want := dotted(version), dotted(endsVersion)
+	if have == nil {
+		return false
+	}
+	for len(have) < len(want) {
+		have = append(have, 0)
+	}
+	return slices.Compare(have, want) >= 0
 }
 
 var bundleFiles = []string{"package.json", "slorp.ts", "tui.ts", "presence.ts", "quotas.ts", "native.ts", "forms.ts", "service.js", "server.ts"}

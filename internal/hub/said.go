@@ -3,6 +3,7 @@ package hub
 import (
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -45,6 +46,13 @@ func Tail(s string, n int) string {
 		return string(r)
 	}
 	return "…" + string(r[len(r)-n:])
+}
+
+// MayBeCut reports whether a session's last message, as Slorp keeps it, may
+// be only the end of what was said: a bridge sends at most ReplyLimit UTF-16
+// units of it, and a transcript gives that many runes.
+func MayBeCut(kept string) bool {
+	return len(utf16.Encode([]rune(kept))) >= ReplyLimit
 }
 
 const (

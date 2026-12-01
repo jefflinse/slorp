@@ -93,3 +93,21 @@ func TestDecideKeepsToWhatAPromptAllows(t *testing.T) {
 		t.Errorf("Await = %+v, %v; want a deny with no message", dec, ok)
 	}
 }
+
+func TestMayBeCut(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kept string
+		want bool
+	}{
+		{"short", "Done.", false},
+		{"one short of the limit", strings.Repeat("y", ReplyLimit-1), false},
+		{"at the limit, unmarked as a bridge cuts", strings.Repeat("y", ReplyLimit), true},
+		{"marked as Tail cuts", Tail(strings.Repeat("y", ReplyLimit+5), ReplyLimit), true},
+		{"at the limit in UTF-16 units and not in runes", strings.Repeat("😀", ReplyLimit/2), true},
+	} {
+		if got := MayBeCut(tt.kept); got != tt.want {
+			t.Errorf("%s: = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

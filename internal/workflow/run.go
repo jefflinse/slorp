@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/kb"
 )
 
@@ -142,6 +143,23 @@ type NodeRun struct {
 	// MayHaveBegun is whether a reply the run could not take back when it was
 	// paused may have begun a turn.
 	MayHaveBegun bool `json:"mayHaveBegun,omitempty"`
+	// Bound is whether the node's session was open before the run and was
+	// given to it, and not started by it, and Agent is that session's agent,
+	// by which the node is judged in place of its profile's.
+	Bound bool   `json:"bound,omitempty"`
+	Agent string `json:"agent,omitempty"`
+}
+
+// Binding is an open session a run is begun from as one of its nodes, as the
+// hub has it.
+type Binding struct {
+	Node, Session, Agent string
+	// Name, Dir and Branch are what the session is called, the directory it
+	// works in and the branch it is on.
+	Name, Dir, Branch string
+	// Prompt is what it was last told, and Response what it last said, the end
+	// of it alone where only that is kept.
+	Prompt, Response string
 }
 
 // Arrival is a message that has come for a node, along an edge or, as the
@@ -212,6 +230,44 @@ type Held struct {
 // message wait for the entry node: the opening handoff filled in, or input as
 // written.
 func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, now time.Time) Run {
+	r := begin(id, w, k, dir, effort, input, now)
+	first := Arrival{Text: input}
+	if h, ok := r.handoff(w.Opening); ok {
+		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "prompt": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
+	}
+	if n := r.Nodes[w.Entry]; n != nil && !r.end(w.Entry) {
+		n.Waiting = []Arrival{first}
+	}
+	return r
+}
+
+// BeginFrom returns a run as Begin does, begun from an open session as the
+// node b names in place of a first message to the entry, which is sent
+// nothing. The node rests, bound to the session, and the session's latest
+// response is taken as the response of the node's turn and handed on as any
+// turn's is, once read whole where it may be only the end of it. Of the
+// phrases the node's edges wait on, the node is taken to have been asked for
+// each. A node that is an end or not of w leaves the run begun with nothing to
+// do.
+func BeginFrom(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, b Binding, now time.Time) (Run, []Act) {
+	r := begin(id, w, k, dir, effort, input, now)
+	n := r.Nodes[b.Node]
+	if n == nil || r.end(b.Node) {
+		return r, nil
+	}
+	n.State, n.Bound, n.Agent = Resting, true, b.Agent
+	n.Session, n.Name, n.Dir, n.Branch = b.Session, b.Name, b.Dir, b.Branch
+	t := Turn{Response: b.Response, Prompt: b.Prompt, Session: b.Name, Dir: b.Dir, Branch: b.Branch, Asked: r.waitedOn(b.Node)}
+	if hub.MayBeCut(b.Response) {
+		n.Turn, n.Reading = &t, true
+		return r, []Act{{Do: DoRead, Node: b.Node, Session: b.Session}}
+	}
+	r.carry(b.Node, t, now)
+	return r, r.advance(now)
+}
+
+// begin returns a run with every node fresh and nothing sent.
+func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, now time.Time) Run {
 	w.Nodes, w.Edges = slices.Clone(w.Nodes), slices.Clone(w.Edges)
 	r := Run{
 		ID: id, Graph: w, Dir: dir, Effort: effort, Input: input, State: Running,
@@ -237,13 +293,6 @@ func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 	}
 	for _, n := range w.Nodes {
 		r.Nodes[n.ID] = &NodeRun{State: Fresh}
-	}
-	first := Arrival{Text: input}
-	if h, ok := r.handoff(w.Opening); ok {
-		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "prompt": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
-	}
-	if n := r.Nodes[w.Entry]; n != nil && !r.end(w.Entry) {
-		n.Waiting = []Arrival{first}
 	}
 	return r
 }
@@ -321,6 +370,18 @@ func (r *Run) asked(text string) []string {
 	var ids []string
 	for _, p := range Asked(text, r.Phrases) {
 		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// waitedOn returns the IDs of the run's phrases that the edges out of a node
+// wait on, each once, in the order of the edges.
+func (r *Run) waitedOn(node string) []string {
+	var ids []string
+	for _, e := range r.Graph.Edges {
+		if e.From == node && e.When != "" && !slices.Contains(ids, e.When) {
+			ids = append(ids, e.When)
+		}
 	}
 	return ids
 }

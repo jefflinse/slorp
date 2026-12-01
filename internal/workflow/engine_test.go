@@ -402,7 +402,7 @@ func (r *rig) workflow(w kb.Workflow) string {
 
 func (r *rig) begin(workflow, input string) string {
 	r.t.Helper()
-	id, problems, err := r.e.Begin(workflow, r.dir, "", input, false)
+	id, problems, err := r.e.Begin(workflow, r.dir, "", input, nil, false)
 	if err != nil || len(problems) > 0 {
 		r.t.Fatalf("Begin = %v, %v", problems, err)
 	}
@@ -726,7 +726,7 @@ func TestAStoppedRunStopsASessionItsReplyReached(t *testing.T) {
 func TestAStoppedRunStopsASessionStillStarting(t *testing.T) {
 	r := newRig(t)
 	r.oc.hold, r.oc.entered = make(chan struct{}), make(chan struct{}, 1)
-	id, problems, err := r.e.Begin(r.loop(1, "oc"), r.dir, "", "the task", false)
+	id, problems, err := r.e.Begin(r.loop(1, "oc"), r.dir, "", "the task", nil, false)
 	if err != nil || len(problems) > 0 {
 		t.Fatal(problems, err)
 	}
@@ -925,7 +925,7 @@ func TestStartingARunIsRefusedForWhatKeepsItFromStarting(t *testing.T) {
 		{"Codex not running", codex, r.dir, "", "go", []string{"Codex is not running. Choose to start its app server, or open Codex in a terminal first."}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			id, problems, err := r.e.Begin(tt.workflow, tt.dir, tt.effort, tt.input, false)
+			id, problems, err := r.e.Begin(tt.workflow, tt.dir, tt.effort, tt.input, nil, false)
 			if id != "" || err != nil || !slices.Equal(problems, tt.want) {
 				t.Errorf("Begin = %q, %q, %v; want %q", id, problems, err, tt.want)
 			}
@@ -941,7 +941,7 @@ func TestConsentToStartCodexReachesEachCodexStart(t *testing.T) {
 	w := r.workflow(kb.Workflow{Name: "Mixed", Entry: "a",
 		Nodes: []kb.Node{{ID: "a", Profile: r.id["cx"]}, {ID: "b", Profile: r.id["oc"]}},
 		Edges: []kb.Edge{{ID: "e", From: "a", To: "b", Handoff: r.id["plain"], Limit: 1, Then: kb.ThenAsk}}})
-	id, problems, err := r.e.Begin(w, r.dir, "", "go", true)
+	id, problems, err := r.e.Begin(w, r.dir, "", "go", nil, true)
 	if err != nil || len(problems) > 0 {
 		t.Fatal(problems, err)
 	}
@@ -1011,7 +1011,7 @@ func TestAClaudeCodeSessionStartedAndNotFiledGoesOn(t *testing.T) {
 	w := r.workflow(kb.Workflow{Name: "Handed to Claude Code", Entry: "a",
 		Nodes: []kb.Node{{ID: "a", Profile: r.id["oc"]}, {ID: "b", Profile: r.id["cc"]}},
 		Edges: []kb.Edge{{ID: "e", From: "a", To: "b", Handoff: r.id["plain"], Limit: 1, Then: kb.ThenAsk}}})
-	id, problems, err := r.e.Begin(w, r.dir, e.ID, "go", false)
+	id, problems, err := r.e.Begin(w, r.dir, e.ID, "go", nil, false)
 	if err != nil || len(problems) > 0 {
 		t.Fatal(problems, err)
 	}

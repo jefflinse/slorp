@@ -666,3 +666,19 @@ func TestInterruptedInstallRetainsCleanupState(t *testing.T) {
 		t.Fatalf("duplicate companion left behind: %s, %v", b, err)
 	}
 }
+
+func TestTellsEnds(t *testing.T) {
+	for version, want := range map[string]bool{"0.9.0": true, "0.9.1": true, "0.10": true, "0.9": true, "1.0.0": true, "0.9.0.1": true,
+		"0.8.9": false, "0.8": false, "": false, "0.9.0-dev": false, "-1.0": false} {
+		if got := TellsEnds(version); got != want {
+			t.Errorf("TellsEnds(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+func TestTheBundledPluginTellsEnds(t *testing.T) {
+	_, version, err := bundled("http://127.0.0.1:4747")
+	if err != nil || !TellsEnds(version) {
+		t.Errorf("the bundled plugin is %q, %v; want one that tells ends", version, err)
+	}
+}

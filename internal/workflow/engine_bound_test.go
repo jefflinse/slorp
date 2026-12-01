@@ -1,0 +1,272 @@
+package workflow_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/workflow"
+)
+
+// mine opens the session "mine" by hand, as OpenCode's launcher and bridge
+// would one the user started, done with its first turn having answered reply
+// to "What I asked", and has change make it otherwise.
+func (r *rig) mine(reply string, change func(*hub.Session)) string {
+	r.t.Helper()
+	if err := r.h.OpenManaged("opencode", "mine", "job_mine", "token_mine", nil); err != nil {
+		r.t.Fatal(err)
+	}
+	r.h.Apply("opencode", "mine", func(s *hub.Session) {
+		s.Name, s.Cwd, s.Branch, s.Status, s.PluginVersion = "My session", r.dir, "topic", hub.Idle, "0.9.0"
+		s.LastPrompt, s.PromptAt, s.LastReply = "What I asked", time.Now().Add(-time.Minute), reply
+		s.End(hub.Ended{Turn: "t0", Prompt: "What I asked", Answer: reply, Outcome: hub.EndAnswered, At: time.Now()})
+		if change != nil {
+			change(s)
+		}
+	})
+	return "mine"
+}
+
+// claudeMine lists the Claude Code session "cc_mine" by hand, in the
+// background, reading working between its turns as Claude Code's roster says
+// of one, its last end at ended and its last prompt at prompted.
+func (r *rig) claudeMine(prompted, ended time.Time) string {
+	r.t.Helper()
+	r.cc.mu.Lock()
+	r.cc.roster = append(r.cc.roster, hub.Session{ID: "cc_mine", Agent: "claude", Kind: "background", Job: "cc-job-mine", Cwd: r.dir, Status: hub.Working})
+	roster := slices.Clone(r.cc.roster)
+	r.cc.mu.Unlock()
+	r.h.SetRoster("claude", roster)
+	r.h.Apply("claude", "cc_mine", func(s *hub.Session) {
+		s.LastPrompt, s.PromptAt, s.LastReply = "What I asked", prompted, "Built it."
+		s.End(hub.Ended{Turn: "t0", Answer: "Built it.", Outcome: hub.EndAnswered, At: ended})
+	})
+	return "cc_mine"
+}
+
+func (r *rig) beginFrom(flow, node, session, input string) (string, []string) {
+	r.t.Helper()
+	id, problems, err := r.e.Begin(flow, r.dir, "", input, &workflow.From{Node: node, Session: session}, false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.e.Settle()
+	return id, problems
+}
+
+func (r *rig) runs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.running)
+}
+
+func TestTheLoopBegunFromASessionComesBackToIt(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	equal(t, "started", r.oc.texts(), []string{review("Built it.")})
+	n := r.node(id, "impl")
+	if !n.Bound || n.Session != mine || n.State != workflow.Resting || n.Name != "My session" || n.Dir != r.dir || n.Branch != "topic" || n.Agent != "opencode" {
+		t.Errorf("the implementer is %+v, want it resting, bound to the session", n)
+	}
+	if run := r.run(id); run.Input != "" || run.Nodes["rev"].Bound {
+		t.Errorf("the run has input %q and its reviewer bound %v", run.Input, run.Nodes["rev"].Bound)
+	}
+	rev := r.node(id, "rev").Session
+	if got := r.runs(); !slices.Contains(got, mine) || !slices.Contains(got, rev) {
+		t.Errorf("the hub was told the run's sessions are %v, want the bound session among them", got)
+	}
+	r.answer(id, "rev", "No.\nCHANGES REQUIRED")
+	equal(t, "queued", r.sent(), []string{mine + ": Fix: No.\nCHANGES REQUIRED"})
+	r.answer(id, "impl", "v2")
+	equal(t, "queued", r.sent(), []string{mine + ": Fix: No.\nCHANGES REQUIRED", rev + ": " + review("v2")})
+	r.answer(id, "rev", "WORK APPROVED")
+	r.is(id, workflow.Finished)
+	equal(t, "started", r.oc.texts(), []string{review("Built it.")})
+	if got := r.runs(); slices.Contains(got, mine) {
+		t.Errorf("the hub was told the run's sessions are %v once it finished", got)
+	}
+}
+
+func TestARunIsNotBegunFromASessionThatCannotBeANode(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		node   string
+		change func(*hub.Session)
+		claude string // the version of Claude Code's plugin
+		want   []string
+	}{
+		{name: "not open", node: "impl", change: nil, want: []string{"The session is not open."}},
+		{name: "at work", node: "impl", change: func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now().Add(time.Second) },
+			want: []string{"The session is at work."}},
+		{name: "working with no end since its prompt", node: "impl", change: func(s *hub.Session) { s.Status, s.Ends = hub.Working, nil },
+			want: []string{"The session is at work."}},
+		{name: "waiting", node: "impl", change: func(s *hub.Session) { s.Status = hub.Waiting },
+			want: []string{"The session is waiting on you."}},
+		{name: "asking for a permission", node: "impl", change: func(s *hub.Session) { s.Pending = &hub.Pending{ID: "p1", Tool: "Bash"} },
+			want: []string{"The session is waiting on you."}},
+		{name: "a plugin too old", node: "impl", change: func(s *hub.Session) { s.PluginVersion = "0.8.9" },
+			want: []string{"The session's plugin is too old to say how a turn ended."}},
+		{name: "no response", node: "impl", change: func(s *hub.Session) { s.LastReply = "  " },
+			want: []string{"The session has no response."}},
+		{name: "an end", node: "ok", want: []string{"The node is not one of the workflow's that has a session."}},
+		{name: "no such node", node: "nope", want: []string{"The node is not one of the workflow's that has a session."}},
+		{name: "everything at once", node: "", change: func(s *hub.Session) { s.Status, s.PluginVersion, s.LastReply = hub.Waiting, "", "" },
+			want: []string{"The node is not one of the workflow's that has a session.", "The session is waiting on you.",
+				"The session's plugin is too old to say how a turn ended.", "The session has no response."}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			session := "nope"
+			if tt.name != "not open" {
+				session = r.mine("Built it.", tt.change)
+			}
+			id, problems := r.beginFrom(r.ends(), tt.node, session, "")
+			equal(t, "problems", problems, tt.want)
+			if id != "" || r.led.any(func(workflow.Run) bool { return true }) {
+				t.Errorf("a run was begun: %q", id)
+			}
+		})
+	}
+}
+
+func TestAClaudeCodeSessionIsJudgedByItsEndsAndItsPlugin(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name            string
+		prompted, ended time.Time
+		plugin          hub.Plugin
+		apply           bool
+		want            []string
+	}{
+		{"between turns, reading working", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, true, nil},
+		{"in a turn", now, now.Add(-time.Minute), hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, true, []string{"The session is at work."}},
+		{"a plugin too old", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.7"}, true,
+			[]string{"The session's plugin is too old to say how a turn ended."}},
+		{"a plugin turned off", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Version: "0.1.8"}, true,
+			[]string{"The session's plugin is too old to say how a turn ended."}},
+		{"no bridge", now.Add(-time.Minute), now, hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"}, false,
+			[]string{"The session cannot be replied to from Slorp."}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			session := r.claudeMine(tt.prompted, tt.ended)
+			if !tt.apply {
+				r.h.SetRoster("claude", nil)
+				r.cc.roster = []hub.Session{{ID: "cc_mine2", Agent: "claude", Kind: "background", Job: "cc-job-mine2", Cwd: r.dir, Status: hub.Idle, LastReply: "Built it."}}
+				r.h.SetRoster("claude", r.cc.roster)
+				session = "cc_mine2"
+			}
+			r.h.SetPlugin("claude", tt.plugin)
+			id, problems := r.beginFrom(r.loop(1, "cc"), "impl", session, "")
+			equal(t, "problems", problems, tt.want)
+			if len(tt.want) > 0 {
+				return
+			}
+			if n := r.node(id, "impl"); !n.Bound || n.Agent != "claude" || n.Session != session {
+				t.Errorf("the implementer is %+v", n)
+			}
+			equal(t, "started", r.oc.texts(), []string{review("Built it.")})
+		})
+	}
+}
+
+func TestASessionInARunningRunIsNotBegunFromUntilTheRunEnds(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	first, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	in := []string{"The session is a node of a run that is running."}
+	_, problems = r.beginFrom(r.ends(), "impl", mine, "")
+	equal(t, "problems", problems, in)
+	rev := r.node(first, "rev").Session
+	r.h.Apply("opencode", rev, func(s *hub.Session) { s.PluginVersion, s.LastReply, s.Status = "0.9.0", "Reviewed.", hub.Idle })
+	_, problems = r.beginFrom(r.ends(), "impl", rev, "")
+	equal(t, "problems", problems, in)
+	if err := r.e.Stop(first); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	second, problems := r.beginFrom(r.ends(), "impl", mine, "")
+	if len(problems) > 0 || !r.node(second, "impl").Bound {
+		t.Errorf("once the run stopped, = %v, %+v", problems, r.node(second, "impl"))
+	}
+}
+
+func TestOnlyTheNodesStartedAreCheckedForBeingReadyToStart(t *testing.T) {
+	r := newRig(t)
+	r.h.SetPlugin("claude", hub.Plugin{})
+	flow := r.loop(1, "cc")
+	mine := r.mine("Built it.", nil)
+	if _, problems := r.beginFrom(flow, "impl", mine, ""); len(problems) > 0 {
+		t.Errorf("begun from the session as the node on Claude Code = %v, want it begun", problems)
+	}
+	other := r.workflow(kb.Workflow{Name: "Other", Entry: "impl",
+		Nodes: []kb.Node{{ID: "impl", Label: "Implementer", Profile: r.id["oc"]}, {ID: "rev", Label: "Reviewer", Profile: r.id["cc"]}},
+		Edges: []kb.Edge{{ID: "go", From: "impl", To: "rev", Handoff: r.id["review"], Limit: 1, Then: kb.ThenAsk}}})
+	r.h.Apply("opencode", "mine2", func(s *hub.Session) {
+		s.Status, s.PluginVersion, s.LastReply, s.Cwd = hub.Idle, "0.9.0", "Built it.", r.dir
+	})
+	_, problems := r.beginFrom(other, "impl", "mine2", "")
+	equal(t, "problems", problems, []string{"Claude Code does not have the Slorp plugin, which tells Slorp how each turn ends."})
+}
+
+func TestARunBegunFromASessionNeedsNoInput(t *testing.T) {
+	r := newRig(t)
+	flow := r.graph(kb.ThenAsk, []string{"a", "b"}, "a>b")
+	if _, problems, _ := r.e.Begin(flow, r.dir, "", "", nil, false); !slices.Equal(problems, []string{"The run needs an input."}) {
+		t.Errorf("an ordinary run with no input = %v", problems)
+	}
+	id, problems := r.beginFrom(flow, "a", r.mine("Built it.", nil), "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	equal(t, "started", r.oc.texts(), []string{"Built it."})
+	if n := r.node(id, "a"); n.Entered != 0 || n.Message.Text != "" {
+		t.Errorf("the entry, bound, was sent %+v", n.Message)
+	}
+}
+
+func TestStoppingARunStopsItsBoundSessionAtWork(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	id, _ := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	r.answer(id, "rev", "CHANGES REQUIRED")
+	r.take(mine)
+	if n := r.node(id, "impl"); n.State != workflow.Working {
+		t.Fatalf("the implementer is %s, want it working on the fix", n.State)
+	}
+	if err := r.e.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	r.is(id, workflow.Stopped)
+	equal(t, "stopped", r.oc.halted(), []string{"job_mine"})
+}
+
+func TestACutResponseIsReadWholeBeforeTheRunBegunFromItGoesOn(t *testing.T) {
+	r := newRig(t)
+	whole := "The whole of it."
+	r.reads = func(_ context.Context, id, ends string) (string, error) {
+		if id != "mine" || ends != cutTail {
+			t.Errorf("read %s ending %d runes, want mine ending as kept", id, len([]rune(ends)))
+		}
+		return whole, nil
+	}
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", r.mine(cutTail, nil), "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	equal(t, "started", r.oc.texts(), []string{review(whole)})
+	if n := r.node(id, "impl"); n.Reading || n.State != workflow.Resting {
+		t.Errorf("the implementer is %+v", n)
+	}
+}

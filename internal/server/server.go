@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/claude"
@@ -1677,13 +1676,6 @@ func localOnly(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// replyCut reports whether a session's last message, as Slorp keeps it, may
-// be only the end of what was said: a bridge sends at most hub.ReplyLimit
-// UTF-16 units of it, and a transcript gives that many runes.
-func replyCut(kept string) bool {
-	return len(utf16.Encode([]rune(kept))) >= hub.ReplyLimit
 }
 
 // editFailed is the status for an edit to the knowledge base or settings
