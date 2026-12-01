@@ -88,7 +88,9 @@ func NewStarter(h *hub.Hub, k *kb.Store, launchers map[string]Launcher, host str
 }
 
 // Start begins a session as asked and files it. It returns the session's
-// id, or the job it runs as when its agent has not listed it yet. A start
+// id, or the job it runs as when its agent has not listed it yet. A Codex
+// session's sandbox and approvals are kept at the launch's checkpoint, before
+// its first prompt, so a start that fails with an id has them kept. A start
 // refused before anything was launched is a Refused; one launched and not
 // filed wraps ErrNotFiled; any other error is the launcher's, with the id it
 // gave.
@@ -176,6 +178,16 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	if in.StartRuntime {
 		launchCtx = hub.WithRuntimeStart(launchCtx)
 	}
+	permissions := kb.CodexPermissions{Sandbox: in.CodexSandbox, Approvals: in.CodexApprovals}
+	if permissions != (kb.CodexPermissions{}) {
+		journal := launchCtx
+		launchCtx = hub.WithLaunchCheckpoint(launchCtx, func(id string) error {
+			if err := k.File(id, "", "", permissions); err != nil {
+				return err
+			}
+			return hub.CheckpointLaunch(journal, id)
+		})
+	}
 	id, err := launcher.Start(launchCtx, start)
 	if err != nil {
 		return id, createdJob, err
@@ -183,7 +195,7 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	// Without an id there is nothing to file yet; the session still
 	// shows up, sorted the way any other would be.
 	if id != "" {
-		err = k.File(id, in.Effort, in.Role, kb.CodexPermissions{Sandbox: in.CodexSandbox, Approvals: in.CodexApprovals})
+		err = k.File(id, in.Effort, in.Role, permissions)
 	}
 	if err != nil {
 		if agent != claude.Agent {
