@@ -334,6 +334,8 @@ const (
 	KindFailed     = "failed"
 	// KindContext is a session whose context window is nearly full.
 	KindContext = "context"
+	// KindHandoff is something a run of a workflow holds until the user says.
+	KindHandoff = "handoff"
 
 	// contextWarn is how full, in percent, a context window is before the
 	// user is told.
@@ -369,6 +371,10 @@ type Item struct {
 	Pull string `json:"pull,omitempty"`
 	// Point is the point of the pull request's discussion an item was raised for.
 	Point string `json:"point,omitempty"`
+	// Run is the run of a workflow an item is about, and Held what the run
+	// holds that it asks about.
+	Run  string `json:"run,omitempty"`
+	Held string `json:"held,omitempty"`
 	// Effort is the effort the item is filed under, empty when unsorted.
 	Effort    string `json:"effort"`
 	EffortVia string `json:"effortVia,omitempty"`
@@ -811,15 +817,17 @@ type Reply struct {
 	// elsewhere. It is empty for a reply queued before Slorp kept it.
 	Owner string `json:"owner,omitempty"`
 	// Reason is why a dropped reply was dropped, as its bridge said, at most
-	// ReasonLimit runes, or ReasonCancelled for one Cancel took back; empty
-	// where neither said.
+	// ReasonLimit runes, or ReasonCancelled for one Cancel took back or one
+	// still queued for a run Slorp started when Slorp started again; empty
+	// where none of those said.
 	Reason string `json:"reason,omitempty"`
 }
 
 // ReasonLimit is how much of why a reply was dropped is kept, in runes.
 const ReasonLimit = 300
 
-// ReasonCancelled is the Reason of a reply Cancel took back.
+// ReasonCancelled is the Reason of a reply taken back before its session
+// was given it.
 const ReasonCancelled = "Slorp took it back before its session was given it"
 
 // What ran a session when a reply was queued for it, as a Reply's Owner.
@@ -892,6 +900,10 @@ type Hub struct {
 	// listeners hear of each write to a session's Saying, and rev counts them.
 	listeners map[chan struct{}]struct{}
 	rev       uint64
+	// running holds the sessions of runs of workflows under way, and
+	// runItems what those runs ask of the user, as SetRuns last said.
+	running  map[string]bool
+	runItems []Item
 }
 
 // unreadReport is which agent last reported a session whose kept record
@@ -950,6 +962,9 @@ func Open(k *kb.Store, c Cache) (*Hub, error) {
 	for _, r := range h.replies {
 		managed := h.unsettled[r.SessionID].Managed || h.archive[r.SessionID].Managed
 		if (r.State == Queued || r.State == Claimed) && (r.Owner == OwnerRun || r.Owner == "" && managed) {
+			if r.State == Queued {
+				r.Reason = ReasonCancelled
+			}
 			r.State = Dropped
 			h.warn(h.cache.Put("reply", r.ID, r))
 		}
@@ -1932,7 +1947,7 @@ func (h *Hub) State() State {
 		feeds[id] = f.FeedStatus
 	}
 	know := h.kb.Knowledge()
-	return State{Sessions: sessions, Items: append(items(sessions), h.fed()...), Efforts: h.efforts(sessions), Summarizer: h.summ,
+	return State{Sessions: sessions, Items: append(append(items(sessions), h.fed()...), h.runItems...), Efforts: h.efforts(sessions), Summarizer: h.summ,
 		Settings: h.settings.clone(), Knowledge: know, Problems: know.Problems(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
 }
 
@@ -2080,6 +2095,22 @@ func (h *Hub) Touch() {
 			h.remember(s)
 		}
 	}
+	h.changed()
+}
+
+// SetRuns says which sessions belong to runs of workflows under way, each of
+// which asks for the user only when it is stopped unless its role says none,
+// and the items those runs raise, which follow every other item. The next
+// publish goes to subscribers whether or not anything else has changed.
+func (h *Hub) SetRuns(sessions []string, items []Item) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.running = map[string]bool{}
+	for _, id := range sessions {
+		h.running[id] = true
+	}
+	h.runItems = slices.Clone(items)
+	h.last = ""
 	h.changed()
 }
 
@@ -2501,6 +2532,9 @@ func (h *Hub) snapshot() []Session {
 			c.Role, c.RoleVia, c.attention = role.ID, kb.ViaUser, role.Attention
 		} else if s.roleGuess != "" && h.kb.HasRole(s.roleGuess) {
 			c.Role, c.RoleVia = s.roleGuess, ViaGuess
+		}
+		if h.running[s.ID] && c.attention != kb.AttentionNone {
+			c.attention = kb.AttentionStopped
 		}
 		for _, r := range h.replies {
 			if r.SessionID == s.ID {

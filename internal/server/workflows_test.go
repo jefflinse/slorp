@@ -1,0 +1,336 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jefflinse/slorp/internal/hub"
+	"github.com/jefflinse/slorp/internal/integrations"
+	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/testdb"
+	"github.com/jefflinse/slorp/internal/workflow"
+)
+
+// opener starts OpenCode sessions as its launcher does, each open at once
+// as a run of Slorp's own.
+type opener struct {
+	h  *hub.Hub
+	mu sync.Mutex
+	n  int
+	// first is the id of the message each session was started with.
+	first map[string]string
+}
+
+func (l *opener) Start(ctx context.Context, s hub.Launch) (string, error) {
+	l.mu.Lock()
+	l.n++
+	id := fmt.Sprintf("ses_%d", l.n)
+	l.first[id] = s.Message
+	l.mu.Unlock()
+	hub.ReportLaunchJob(ctx, id, "job_"+id)
+	return id, l.h.OpenManaged("opencode", id, "job_"+id, "token_"+id, func(h *hub.Session) { h.Cwd, h.Status = s.Dir, hub.Working })
+}
+
+func (l *opener) Resume(context.Context, string, string, string) error { return nil }
+
+func (l *opener) Stop(_ context.Context, job string) error {
+	l.h.CloseManaged("token_" + strings.TrimPrefix(job, "job_"))
+	return nil
+}
+
+type runFixture struct {
+	t       *testing.T
+	h       *hub.Hub
+	k       *kb.Store
+	e       *workflow.Engine
+	oc      *opener
+	handler http.Handler
+	dir     string
+	id      map[string]string
+	turns   int
+}
+
+func newRunFixture(t *testing.T) *runFixture {
+	t.Helper()
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	f := &runFixture{t: t, h: h, k: k, oc: &opener{h: h, first: map[string]string{}}, dir: t.TempDir(), id: map[string]string{}}
+	must := func(name, id string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.id[name] = id
+	}
+	id, err := k.AddProfile(kb.Profile{Name: "OpenCode", Engine: kb.EngineOpenCode})
+	must("oc", id, err)
+	id, err = k.AddPhrase(kb.Phrase{Name: "changes_required", Text: "CHANGES REQUIRED"})
+	must("changes", id, err)
+	id, err = k.AddHandoff(kb.Handoff{Name: "Review", Text: "Review: {{response}}\nEnd with {{phrases.changes_required}}."})
+	must("review", id, err)
+	id, err = k.AddHandoff(kb.Handoff{Name: "Fix", Text: "Fix: {{response}}"})
+	must("fix", id, err)
+	id, err = k.AddWorkflow(kb.Workflow{Name: "Loop", Entry: "impl",
+		Nodes: []kb.Node{{ID: "impl", Label: "Implementer", Profile: f.id["oc"]}, {ID: "rev", Label: "Reviewer", Profile: f.id["oc"]}},
+		Edges: []kb.Edge{
+			{ID: "go", From: "impl", To: "rev", Handoff: f.id["review"], Limit: 3, Then: kb.ThenAsk},
+			{ID: "back", From: "rev", To: "impl", Handoff: f.id["fix"], When: f.id["changes"], Limit: 1, Then: kb.ThenAsk},
+		}})
+	must("loop", id, err)
+
+	starter := NewStarter(h, k, map[string]Launcher{"opencode": f.oc}, "127.0.0.1:4747")
+	history := map[string]History{"opencode": {Reply: func(context.Context, string, string) (string, error) {
+		return "", errors.New("the record is gone")
+	}}}
+	nodes := NewRunSessions(starter, history)
+	f.e, err = workflow.Open(workflow.Parts{Hub: h, Knowledge: k, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.e.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	f.handler = WithRuns(starter, f.e, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, history, nil, nil, nil, nil, nil, Page(nil, ""))
+	return f
+}
+
+func (f *runFixture) do(method, path, body string) (int, string) {
+	f.t.Helper()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	f.handler.ServeHTTP(w, req)
+	f.e.Settle()
+	return w.Code, strings.TrimSpace(w.Body.String())
+}
+
+func (f *runFixture) run(id string) workflow.Run {
+	f.t.Helper()
+	code, body := f.do("GET", "/api/runs/"+id, "")
+	var r workflow.Run
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &r) != nil {
+		f.t.Fatalf("GET the run = %d %s", code, body)
+	}
+	return r
+}
+
+// begin starts the loop and returns its id.
+func (f *runFixture) begin() string {
+	f.t.Helper()
+	code, body := f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","input":"the task"}`)
+	var out struct{ ID string }
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil || out.ID == "" {
+		f.t.Fatalf("POST /api/runs = %d %s, want 202 with an id", code, body)
+	}
+	return out.ID
+}
+
+// end has a node's session take what was sent to it and end the turn it
+// began: one that took the replies claimed or, with none, the message the
+// session was started with.
+func (f *runFixture) end(run, node, outcome, answer string) {
+	f.t.Helper()
+	session := f.run(run).Nodes[node].Session
+	replies, _ := f.h.Claim(session)
+	var took []string
+	for _, r := range replies {
+		f.h.Ack(r.ID, hub.Delivered)
+		took = append(took, r.ID)
+	}
+	f.e.Settle()
+	if len(took) == 0 {
+		f.oc.mu.Lock()
+		took = []string{f.oc.first[session]}
+		f.oc.mu.Unlock()
+	}
+	f.turns++
+	turn := fmt.Sprint(f.turns)
+	f.h.Apply("opencode", session, func(s *hub.Session) {
+		s.End(hub.Ended{Turn: turn, Replies: took, Answer: answer, Outcome: outcome, At: time.Now()})
+		s.Status, s.LastReply = hub.Idle, hub.Tail(answer, hub.ReplyLimit)
+	})
+	f.e.Settle()
+}
+
+func TestStartingARunAnswersWithItsIDOrWhatKeepsItFromStarting(t *testing.T) {
+	f := newRunFixture(t)
+	for _, tt := range []struct{ name, body, want string }{
+		{"a body that is not JSON", `{`, "bad request body"},
+		{"no such workflow", `{"workflow":"nope","dir":"` + f.dir + `","input":"go"}`, `["There is no such workflow."]`},
+		{"problems of the moment", `{"workflow":"` + f.id["loop"] + `","dir":"relative","effort":"nope","input":"go"}`,
+			`["The directory must be an absolute path, or start with ~.","There is no such effort."]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if code, body := f.do("POST", "/api/runs", tt.body); code != http.StatusBadRequest || body != tt.want {
+				t.Errorf("= %d %s, want 400 %s", code, body, tt.want)
+			}
+		})
+	}
+	id := f.begin()
+	if r := f.run(id); r.State != workflow.Running || r.Nodes["impl"].State != workflow.Working || r.Nodes["impl"].Message.Text != "the task" {
+		t.Errorf("the run begun is %s with its entry %s, want running with the input delivered", r.State, r.Nodes["impl"].State)
+	}
+	if code, _ := f.do("GET", "/api/runs/nope", ""); code != http.StatusNotFound {
+		t.Errorf("GET an unknown run = %d, want 404", code)
+	}
+}
+
+func TestAnsweringWhatARunHolds(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	f.end(id, "impl", hub.EndAnswered, "Built it.")
+	f.end(id, "rev", hub.EndAnswered, "Not sure.")
+	held := f.run(id).Held
+	if len(held) != 1 || held[0].Kind != workflow.HeldPhrase || held[0].Turn.Response != "Not sure." {
+		t.Fatalf("held %+v, want a phrase with the response whole", held)
+	}
+	h := "/api/runs/" + id + "/held/" + held[0].ID
+	for _, tt := range []struct {
+		name, path, body string
+		code             int
+	}{
+		{"an unknown run", "/api/runs/nope/held/" + held[0].ID, `{"do":"drop"}`, 404},
+		{"an unknown thing held", "/api/runs/" + id + "/held/nope", `{"do":"drop"}`, 404},
+		{"a body that is not JSON", h, `{`, 400},
+		{"something else to do", h, `{"do":"keep"}`, 400},
+		{"a phrase sent", h, `{"do":"send","text":"go"}`, 400},
+		{"a phrase that was not asked for", h, `{"do":"phrase","phrase":"nope"}`, 400},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if code, body := f.do("POST", tt.path, tt.body); code != tt.code {
+				t.Errorf("= %d %s, want %d", code, body, tt.code)
+			}
+		})
+	}
+	if code, body := f.do("POST", h, `{"do":"phrase","phrase":"`+f.id["changes"]+`"}`); code != http.StatusNoContent {
+		t.Fatalf("choosing the phrase = %d %s", code, body)
+	}
+	if n := f.run(id).Nodes["impl"]; n.State != workflow.Sending || n.Message.Text != "Fix: Not sure." {
+		t.Errorf("the implementer is %s with %q, want the fix sent", n.State, n.Message.Text)
+	}
+	f.end(id, "impl", hub.EndAnswered, "Built it again.")
+	f.end(id, "rev", hub.EndAnswered, "CHANGES REQUIRED")
+	held = f.run(id).Held
+	if len(held) != 1 || held[0].Kind != workflow.HeldLimit {
+		t.Fatalf("held %+v, want the edge at its limit", held)
+	}
+	h = "/api/runs/" + id + "/held/" + held[0].ID
+	if code, body := f.do("POST", h, `{"do":"send","text":"  "}`); code != http.StatusBadRequest || body != "there is nothing to send" {
+		t.Errorf("sending nothing = %d %s, want 400 with why", code, body)
+	}
+	if code, body := f.do("POST", h, `{"do":"drop"}`); code != http.StatusNoContent {
+		t.Fatalf("dropping = %d %s", code, body)
+	}
+	if r := f.run(id); r.State != workflow.Finished {
+		t.Errorf("the run is %s once the last thing it held was dropped, want finished", r.State)
+	}
+	if code, _ := f.do("POST", h, `{"do":"drop"}`); code != http.StatusNotFound {
+		t.Errorf("dropping again = %d, want 404", code)
+	}
+}
+
+func TestUsingTheLatestResponseByRoute(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	latest := "/api/runs/" + id + "/nodes/impl/latest"
+	if code, _ := f.do("POST", "/api/runs/nope/nodes/impl/latest", ""); code != http.StatusNotFound {
+		t.Errorf("on an unknown run = %d, want 404", code)
+	}
+	if code, _ := f.do("POST", "/api/runs/"+id+"/nodes/nope/latest", ""); code != http.StatusNotFound {
+		t.Errorf("on an unknown node = %d, want 404", code)
+	}
+	if code, body := f.do("POST", latest, ""); code != http.StatusBadRequest || body != "Use Latest Response is not offered on that node" {
+		t.Errorf("on a node that is not stuck = %d %s, want 400 with why", code, body)
+	}
+	f.end(id, "impl", hub.EndInterrupted, strings.Repeat("x", hub.ReplyLimit+1))
+	if code, body := f.do("POST", latest, ""); code != http.StatusBadGateway || !strings.Contains(body, "the record is gone") {
+		t.Errorf("with what it said cut and unreadable = %d %s, want 502 with why", code, body)
+	}
+	f.h.Apply("opencode", f.run(id).Nodes["impl"].Session, func(s *hub.Session) { s.LastReply = "Done by hand." })
+	if code, body := f.do("POST", latest, ""); code != http.StatusNoContent {
+		t.Fatalf("= %d %s", code, body)
+	}
+	if n := f.run(id).Nodes["rev"]; n.State != workflow.Working || n.Message.Text != "Review: Done by hand.\nEnd with CHANGES REQUIRED." {
+		t.Errorf("the reviewer is %s with %q, want it given what the implementer last said", n.State, n.Message.Text)
+	}
+}
+
+func TestStoppingARunByRoute(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	if code, _ := f.do("POST", "/api/runs/nope/stop", ""); code != http.StatusNotFound {
+		t.Errorf("an unknown run = %d, want 404", code)
+	}
+	if code, body := f.do("POST", "/api/runs/"+id+"/stop", ""); code != http.StatusNoContent {
+		t.Fatalf("= %d %s", code, body)
+	}
+	if r := f.run(id); r.State != workflow.Stopped || slices.ContainsFunc(f.h.Sessions(), func(s hub.Session) bool { return s.ID == r.Nodes["impl"].Session }) {
+		t.Errorf("the run is %s, want it stopped with its working session stopped", r.State)
+	}
+	if code, body := f.do("POST", "/api/runs/"+id+"/stop", ""); code != http.StatusBadRequest || body != "the run has ended" {
+		t.Errorf("stopping it again = %d %s, want 400 with why", code, body)
+	}
+}
+
+func TestTheSnapshotCarriesRunsWithoutTheirText(t *testing.T) {
+	f := newRunFixture(t)
+	older := f.begin()
+	f.end(older, "impl", hub.EndAnswered, "secret work")
+	f.end(older, "rev", hub.EndAnswered, "secret doubt")
+	newer := f.begin()
+	code, body := f.do("GET", "/api/sessions", "")
+	var got struct {
+		Runs  []workflow.Run `json:"runs"`
+		Items []hub.Item     `json:"items"`
+	}
+	var raw struct{ Runs json.RawMessage }
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || json.Unmarshal([]byte(body), &raw) != nil {
+		t.Fatalf("= %d %s", code, body)
+	}
+	if len(got.Runs) != 2 || got.Runs[0].ID != newer || got.Runs[1].ID != older {
+		t.Fatalf("runs %+v, want both, the latest first", got.Runs)
+	}
+	if text := string(raw.Runs); strings.Contains(text, "secret") || strings.Contains(text, "the task") {
+		t.Errorf("the runs in the snapshot carry text: %s", text)
+	}
+	if r := got.Runs[1]; len(r.Held) != 1 || r.Held[0].Kind != workflow.HeldPhrase || r.Nodes["rev"].State != workflow.Resting {
+		t.Errorf("the run in brief is %+v, want what it holds and where its nodes stand", r)
+	}
+	if !slices.ContainsFunc(got.Items, func(it hub.Item) bool {
+		return it.Kind == hub.KindHandoff && it.Run == older && it.Held == got.Runs[1].Held[0].ID
+	}) {
+		t.Errorf("items %+v, want what the run holds", got.Items)
+	}
+	plain := New(f.h, f.k, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil, nil, nil, nil, nil, nil, nil, Page(nil, ""))
+	w := httptest.NewRecorder()
+	plain.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/api/sessions", nil))
+	if !strings.Contains(w.Body.String(), `"runs":[]`) {
+		t.Error("a server that follows no runs does not say runs is empty")
+	}
+}
+
+func TestARunKeepsItsDirectoryAsAnAbsolutePath(t *testing.T) {
+	f := newRunFixture(t)
+	code, body := f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":" `+f.dir+`/./ ","input":"the task"}`)
+	var out struct{ ID string }
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil || out.ID == "" {
+		t.Fatalf("POST /api/runs = %d %s, want 202 with an id", code, body)
+	}
+	if got := f.run(out.ID).Dir; got != f.dir {
+		t.Errorf("the run's directory = %q, want %q", got, f.dir)
+	}
+}

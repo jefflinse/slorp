@@ -30,6 +30,7 @@ import (
 	"github.com/jefflinse/slorp/internal/kb"
 	"github.com/jefflinse/slorp/internal/opencode"
 	"github.com/jefflinse/slorp/internal/terminal"
+	"github.com/jefflinse/slorp/internal/workflow"
 )
 
 // modelName is what an agent's name for one of its models looks like.
@@ -276,6 +277,13 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 // through which it starts the sessions the page asks for, and with which it
 // shares what the bridge hears of Claude Code's turns.
 func Handler(starter *Starter, m *integrations.Manager, feeds Feeds, history map[string]History, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	return WithRuns(starter, nil, m, feeds, history, plugins, delegates, prober, terminals, upgrader, page)
+}
+
+// WithRuns is Handler with the runs of workflows runs follows: their routes,
+// and every run kept, in brief, as runs in GET /api/sessions. With no runs,
+// there are no run routes and runs is empty.
+func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, feeds Feeds, history map[string]History, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
 	h, k, launchers := starter.hub, starter.kb, starter.launchers
 	mux := http.NewServeMux()
 	here := machine{Platform: runtime.GOOS}
@@ -307,13 +315,21 @@ func Handler(starter *Starter, m *integrations.Manager, feeds Feeds, history map
 	})
 
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
+		kept := []workflow.Run{}
+		if runs != nil {
+			kept = runs.Runs()
+		}
 		writeJSON(w, http.StatusOK, struct {
 			hub.State
 			machine
 			Integrations []integrations.Status        `json:"integrations"`
 			Capabilities map[string]agentCapabilities `json:"capabilities"`
-		}{h.State(), here, m.Status(r.Context()), capabilities})
+			Runs         []workflow.Run               `json:"runs"`
+		}{h.State(), here, m.Status(r.Context()), capabilities, kept})
 	})
+	if runs != nil {
+		runRoutes(mux, runs)
+	}
 
 	mux.HandleFunc("GET /api/actions", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, struct {
@@ -909,22 +925,12 @@ func Handler(starter *Starter, m *integrations.Manager, feeds Feeds, history map
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		kept := sessions[at].LastReply
 		out := struct {
 			Text  string `json:"text"`
 			Whole bool   `json:"whole"`
 			Why   string `json:"why,omitempty"`
-		}{Text: kept, Whole: !replyCut(kept)}
-		if read := history[sessions[at].Agent].Reply; out.Whole {
-		} else if read == nil {
-			out.Why = "this agent keeps no record Slorp can read"
-		} else if said, err := read(r.Context(), id, strings.TrimLeft(kept, "…\uFFFD")); err != nil {
-			out.Why = err.Error()
-		} else if said == "" {
-			out.Why = "the session's record does not hold it"
-		} else {
-			out.Text, out.Whole = said, true
-		}
+		}{}
+		out.Text, out.Whole, out.Why = wholeReply(r.Context(), history, sessions[at], sessions[at].LastReply)
 		writeJSON(w, http.StatusOK, out)
 	})
 

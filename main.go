@@ -31,6 +31,7 @@ import (
 	"github.com/jefflinse/slorp/internal/server"
 	"github.com/jefflinse/slorp/internal/store"
 	"github.com/jefflinse/slorp/internal/terminal"
+	"github.com/jefflinse/slorp/internal/workflow"
 )
 
 //go:embed index.html
@@ -159,7 +160,6 @@ func run() (exe string, restart bool) {
 	h.Rostered(claude.Agent)
 	tools := integrations.NewManager(func() map[string]bool { return h.Settings().Integrations }, integrations.GitHub(integrations.Exec))
 	transcripts := &claude.Adapter{Hub: h, Bin: *claudeBin, Home: home, Interval: 5 * time.Second, Plugin: *plugin, URL: "http://" + *addr, Updates: 24 * time.Hour}
-	go transcripts.Run(ctx)
 	configHome := os.Getenv("XDG_CONFIG_HOME")
 	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
@@ -167,10 +167,32 @@ func run() (exe string, restart bool) {
 	oc := &opencode.Adapter{Hub: h, Interval: 2 * time.Second, Silence: 30 * time.Second,
 		Bin: *opencodeBin, Home: home, Data: *data, URL: "http://" + *addr,
 		ConfigDir: filepath.Join(configHome, "opencode"), ExtraConfigDir: os.Getenv("OPENCODE_CONFIG_DIR"), ConfigFile: os.Getenv("OPENCODE_CONFIG")}
-	defer func() { stop(); oc.Shutdown() }()
-	go oc.Run(ctx)
 	cx := &codex.Adapter{Hub: h, Bin: *codexBin, CodexHome: codex.CodexHome(home), Version: release.Installed(), Interval: 2 * time.Second}
+	history := map[string]server.History{
+		claude.Agent: {
+			Exchanges: func(_ context.Context, id string, limit int) ([]hub.Exchange, error) {
+				return transcripts.Exchanges(id, limit)
+			},
+			Reply: func(_ context.Context, id, ends string) (string, error) { return transcripts.Reply(id, ends) },
+		},
+		opencode.Agent: {Exchanges: oc.Exchanges, Reply: oc.Reply},
+		codex.Agent:    {Exchanges: cx.Exchanges, Reply: cx.Reply},
+	}
+	starter := server.NewStarter(h, k, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc, codex.Agent: cx}, *addr)
+	nodes := server.NewRunSessions(starter, history)
+	runs, err := workflow.Open(workflow.Parts{Hub: h, Knowledge: k, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
+	if err != nil {
+		log.Fatalf("runs: %v", err)
+	}
+	defer func() { stop(); oc.Shutdown() }()
+	go transcripts.Run(ctx)
+	go oc.Run(ctx)
 	go cx.Run(ctx)
+	followed := make(chan struct{})
+	go func() {
+		runs.Run(ctx)
+		close(followed)
+	}()
 	summarizer := &enrich.Enricher{Hub: h, Resolve: started.Config, Offer: tools.Offer}
 	go summarizer.Run(ctx)
 
@@ -196,17 +218,7 @@ func run() (exe string, restart bool) {
 	})
 	go poller.Run(ctx)
 
-	history := map[string]server.History{
-		claude.Agent: {
-			Exchanges: func(_ context.Context, id string, limit int) ([]hub.Exchange, error) {
-				return transcripts.Exchanges(id, limit)
-			},
-			Reply: func(_ context.Context, id, ends string) (string, error) { return transcripts.Reply(id, ends) },
-		},
-		opencode.Agent: {Exchanges: oc.Exchanges, Reply: oc.Reply},
-		codex.Agent:    {Exchanges: cx.Exchanges, Reply: cx.Reply},
-	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(h, k, tools, poller, history, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc, codex.Agent: cx}, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
+	srv := &http.Server{Addr: *addr, Handler: server.WithRuns(starter, runs, tools, poller, history, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
@@ -215,5 +227,7 @@ func run() (exe string, restart bool) {
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Printf("server: %v", err)
 	}
+	stop()
+	<-followed
 	return exe, again.Load()
 }
