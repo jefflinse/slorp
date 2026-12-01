@@ -2117,7 +2117,7 @@ test('Arrange on what it has arranged moves nothing and sends nothing however of
   }
 })
 
-test('Arrange, pressed twice, moves nothing the second time and sends nothing, on forty small workflows from a seed', async t => {
+test('Arrange, pressed twice, moves nothing the second time and sends nothing, and leaves no label over a card, on forty small workflows from a seed', async t => {
   const flows = smallFlows(1, 40)
   const o = await world(t, { workflows: flows })
   const at = id => o.page.evaluate(id => Object.fromEntries(workflowOf(id).nodes.map(n => [n.id, [n.x, n.y]])), id)
@@ -2127,6 +2127,8 @@ test('Arrange, pressed twice, moves nothing the second time and sends nothing, o
     await o.page.waitForFunction(id => state.wfSel === id, w.id)
     await arrangeButton(o).click()
     await o.settled()
+    if (await o.toast.getByText('do not fit').count()) { unstable.push(`${w.name} (not arranged)`); continue }
+    clearOfLabels(await placed(o), w.name)
     const arranged = await at(w.id), sent = o.asked.length
     await arrangeButton(o).click()
     const said = await o.toast.getByText('The nodes are arranged already').count()
@@ -2167,8 +2169,12 @@ test('nodes the entry does not lead to go in a row below, in the order of where 
   assert.equal(c.n4.x, c.n1.x)
 })
 
-/* No label over any card. */
-const clearOfLabels = (p, what = '') => { for (const [e, rc] of Object.entries(p.chips)) for (const [id, rd] of Object.entries(p.cards)) assert.ok(!overlap(rc, rd), `${what} the label of ${e} is over the card ${id}`) }
+/* No label over any card, and no card over another. */
+const clearOfLabels = (p, what = '') => {
+  const cards = Object.entries(p.cards)
+  for (const [e, rc] of Object.entries(p.chips)) for (const [id, rd] of cards) assert.ok(!overlap(rc, rd), `${what} the label of ${e} is over the card ${id}`)
+  cards.forEach(([a, ra], i) => cards.slice(i + 1).forEach(([b, rb]) => assert.ok(!overlap(ra, rb), `${what} the cards ${a} and ${b} are apart`)))
+}
 /* An entry and the node it leads to, and nodes the entry does not lead to, with the edges among them. */
 const unreached = (names, pairs, heights = names.map(() => 800)) => flow([node('e', 'Entry', 'p1', 100, 100), node('f', 'Next', 'p1', 500, 100), ...names.map((id, i) => node(id, id.toUpperCase(), 'p1', 100 + 400 * i, heights[i]))],
   [edge('ef', 'e', 'f', 'h1'), ...pairs.map(([a, b, more], i) => edge(`${a}${b}${i}`, a, b, 'h2', more))], 'e')
@@ -2218,7 +2224,48 @@ test('nine nodes the entry does not lead to, all joined to each other, are set l
   assert.equal(o.asked.length, 0)
 })
 
-/* Workflows of an entry and three to six nodes it does not lead to, with random edges among them: loops, edges twice over, and back. */
+test('the label of an edge from a node the entry does not lead to, back to the entry, is not over a card in the row', async t => {
+  const o = await world(t, { workflows: [unreached(['a', 'b', 'c'], [['b', 'a'], ['a', 'c'], ['c', 'e']])] })
+  await arrange(o)
+  const p = await placed(o)
+  clearOfLabels(p)
+  assertClear(p)
+  /* A chain of edges among eight cards, the last of them to the entry, whose labels are partly over cards and not by their middles. */
+  const chain = await world(t, { workflows: [flow([60, 228, 228, 361, 228, 228, 228, 388].map((y, i) => node(`n${i}`, `N${i}`, 'p1', 100 + i * 40, y)), [edge('e70', 'n7', 'n0', 'h1'), edge('e27', 'n2', 'n7', 'h2'), edge('e52', 'n5', 'n2', 'h2')], 'n0')] })
+  await arrange(chain)
+  clearOfLabels(await placed(chain), 'chain')
+  /* Four cards with loops and edges back to the first, where a card moved down has nowhere to go, and is moved up. */
+  const back = await world(t, { workflows: [flow([450, 900, 400, 200].map((y, i) => node(`n${i}`, `N${i}`, 'p1', 100 + i * 40, y)),
+    [[3, 0], [1, 2], [0, 0], [1, 1], [1, 0], [3, 0], [0, 2], [0, 0], [3, 0]].map(([a, b], i) => edge(`e${a}${b}${i}`, `n${a}`, `n${b}`, 'h1')), 'n0')] })
+  await arrange(back)
+  clearOfLabels(await placed(back), 'back')
+})
+
+test('a card a label is over is moved clear of it, to the way asked first where the canvas has room, and the row below is put down for it', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  /* The label of the edge from u to v is over m, which is between them, in columns of their own. The row below is r, where there is one. */
+  const clear = (y, first, { row, column = [] } = {}) => o.page.evaluate(([y, first, row, column]) => {
+    const card = (id, x, y) => ({ id, label: id, profile: 'p1', gather: false, x, y })
+    const w = { id: 'wx', entry: 'u', nodes: [card('u', 100, y), card('m', 500, y), card('v', 900, y), ...column.map(([id, at]) => card(id, 500, at)), ...(row ? [card('r', 100, row)] : [])], edges: [{ id: 'uv', from: 'u', to: 'v', handoff: 'h1', when: '', limit: 1, then: 'ask' }] }
+    wfFont()
+    const out = wfClear(w, { uv: wfChipWide(w.edges[0], w, null, []) }, Object.fromEntries(w.nodes.map(n => [n.id, { x: n.x, y: n.y }])), [['u'], ['m', ...column.map(c => c[0])].sort((a, b) => w.nodes.find(n => n.id === a).y - w.nodes.find(n => n.id === b).y), ['v']], () => 0, first)
+    return out && Object.fromEntries(Object.entries(out).map(([id, p]) => [id, p.y]))
+  }, [y, first, row, column])
+  /* The label is 22 high and centred on the middle of the cards, 36 down, and 6 is left clear. */
+  assert.equal((await clear(1000, 1)).m, 1053, 'down')
+  assert.equal((await clear(1000, -1)).m, 947, 'up')
+  assert.equal((await clear(2300, 1)).m, 2247, 'not past the bottom of the canvas')
+  assert.equal((await clear(20, -1)).m, 73, 'not past the top')
+  const pushed = await clear(1000, 1, { row: 1100 })
+  assert.deepEqual([pushed.m, pushed.r], [1053, 1149], 'the row below is put down to be 24 clear')
+  const held = await clear(2200, 1, { row: 2320 })
+  assert.deepEqual([held.m, held.r], [2147, 2320], 'and not past the bottom of the canvas')
+  /* A column of twenty-five cards, apart by the least, from the top of the canvas to the bottom, where none can be moved. */
+  assert.equal(await clear(968, 1, { column: Array.from({ length: 24 }, (_, i) => [`c${i}`, 8 + 96 * (i < 10 ? i : i + 1)]) }), null, 'a column with no room')
+})
+
+/* Workflows of an entry, a few cards it leads to and an end, and three to six nodes it does not lead to, with random edges
+   among them and from them to the cards it does lead to: loops, edges twice over, and back. */
 function unreachedFlows(seed, count) {
   let s = seed
   const next = n => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 2 ** 32) * n) }
@@ -2230,14 +2277,18 @@ function unreachedFlows(seed, count) {
       seen.add(key)
       pairs.push([names[a], names[b]])
     }
+    const reached = ['e', 'f', 'g1', 'g2', 'g3', 'z']
+    for (let k = 1 + next(3); k > 0; k--) pairs.push([names[next(names.length)], reached[next(reached.length)]])
     const w = unreached(names, pairs, names.map(() => 700 + 40 * next(5)))
     w.nodes.slice(2).forEach(n => { n.x = 100 + 300 * next(8) })
     w.edges.slice(1).forEach(e => { e.handoff = ['h1', 'h2', 'h3', 'h4'][next(4)]; e.limit = 1 + next(3) })
+    w.nodes.push(...['g1', 'g2', 'g3'].map((id, i) => node(id, id.toUpperCase(), 'p1', 900 + 300 * i, 100 + 120 * next(4))), end('z', 'Done', 'success', 500, 300))
+    w.edges.push(...['g1', 'g2', 'g3'].map(id => edge(`e${id}`, 'e', id, 'h1')), edge('fz', 'f', 'z', 'h4'))
     return { ...w, id: `u${g}`, name: `Row ${String(g).padStart(2, '0')}` }
   })
 }
 
-test('on thirty rows of nodes the entry does not lead to, from a seed, no label is over a card, and arranging again moves nothing', async t => {
+test('on thirty rows of nodes the entry does not lead to, from a seed, with edges among them and to the cards it leads to, no label is over a card, and arranging again moves nothing', async t => {
   const flows = unreachedFlows(3, 30)
   const o = await world(t, { workflows: flows })
   const at = id => o.page.evaluate(id => Object.fromEntries(workflowOf(id).nodes.map(n => [n.id, [n.x, n.y]])), id)
