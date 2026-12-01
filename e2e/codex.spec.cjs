@@ -244,36 +244,73 @@ test('a Codex start is filled with a profile\'s sandbox and approvals, keeps a s
   assert.deepEqual([Object.hasOwn(plain, 'codexSandbox'), Object.hasOwn(plain, 'codexApprovals')], [false, false])
 })
 
-/* A profile whose Codex sandbox and approvals a service that does not take them would ignore, and the dialog
-   opened from it. */
-async function startFromBuilds(o) {
+/* The New Session dialog opened from a Codex profile that sets what it is given, on a service that is running Codex. */
+async function startFromBuilds(o, sets = { codexSandbox: 'read-only', codexApprovals: 'ask' }) {
   o.data.plugins.codex.running = true
-  o.data.knowledge.profiles = [{ id: 'p1', name: 'Builds', engine: 'codex', default: true, dir: '/work/project', codexSandbox: 'read-only', codexApprovals: 'ask' }]
+  o.data.knowledge.profiles = [{ id: 'p1', name: 'Builds', engine: 'codex', default: true, dir: '/work/project', ...sets }]
   await o.tick()
   await o.page.locator('#tools').getByRole('button', { name: 'New Session', exact: true }).click()
   const dialog = o.page.getByRole('dialog', { name: 'New Session' })
   await dialog.locator('select[name="model"] option[value="gpt-x"]').waitFor({ state: 'attached' })
-  return { dialog, field: name => dialog.locator(`[name="${name}"]`), start: dialog.getByRole('button', { name: 'Start Session', exact: true }) }
+  return { dialog, field: name => dialog.locator(`[name="${name}"]`), start: dialog.getByRole('button', { name: 'Start Session', exact: true }),
+    status: dialog.locator('#start-status'), asConfigured: dialog.getByRole('button', { name: 'Set As Configured' }) }
 }
 const startsSent = o => o.calls.filter(c => c.path === '/api/sessions').map(c => { const { requestId, ...body } = c.body; return body })
+const PLAIN = { agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '' }
+const NOT_TAKEN = 'This Slorp is older than its page and does not take Read Only and Ask You: restart it, or set them back to As Configured.'
+/* Waits for a start to be sent or for the dialog to say why it was not. */
+async function settled(o, status) {
+  for (let tries = 0; tries < 300 && !startsSent(o).length && !/does not take/.test(await status.innerText()); tries++) await delay(10)
+}
 
-test('with no Codex permissions in the service, the New Session dialog has no Sandbox or Approvals, and a profile that sets them sends neither', async t => {
-  const o = await world(t, [], ['codex'])
-  const { field, start } = await startFromBuilds(o)
-  assert.deepEqual([await field('model').count(), await field('sandbox').count(), await field('approvals').count(), await field('permissionMode').count()], [1, 0, 0, 0])
-  await field('prompt').fill('Do the work')
-  await start.click()
-  await waitUntil(() => startsSent(o).length === 1)
-  assert.deepEqual(startsSent(o), [{ agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '' }])
-})
-
-test('a Codex sandbox and approvals are not sent when the service stops taking them between the dialog being drawn and the request', async t => {
+test('a Codex start holding Read Only and Ask You posts nothing when the service stops taking them, says so, and goes ahead once they are set back to As Configured', async t => {
   const o = await world(t)
-  const { field, start } = await startFromBuilds(o)
+  const { dialog, field, start, status, asConfigured } = await startFromBuilds(o)
   assert.deepEqual([await field('sandbox').inputValue(), await field('approvals').inputValue()], ['read-only', 'ask'])
   await field('prompt').fill('Do the work')
   await o.page.evaluate(() => { capabilities.codex.permissions = undefined })
   await start.click()
+  await settled(o, status)
+  assert.deepEqual(startsSent(o), [])
+  assert.deepEqual([await status.innerText(), await dialog.count(), await start.isDisabled(), await field('sandbox').count(), await field('approvals').count()], [NOT_TAKEN, 1, true, 0, 0])
+  await asConfigured.click()
+  assert.deepEqual([await status.innerText(), await asConfigured.count(), await start.isDisabled()], ['', 0, false])
+  await start.click()
   await waitUntil(() => startsSent(o).length === 1)
-  assert.deepEqual(startsSent(o), [{ agent: 'codex', dir: '/work/project', name: '', prompt: 'Do the work', role: '', effort: '', model: '', variant: '' }])
+  assert.deepEqual(startsSent(o), [PLAIN])
+})
+
+test('a Codex start from a profile that sets a sandbox and approvals a service does not take says so when the dialog opens, posts nothing, and goes ahead once they are set back to As Configured', async t => {
+  const o = await world(t, [], ['codex'])
+  const { dialog, field, start, status, asConfigured } = await startFromBuilds(o)
+  assert.deepEqual([await field('model').count(), await field('sandbox').count(), await field('approvals').count(), await field('permissionMode').count()], [1, 0, 0, 0])
+  assert.deepEqual([await status.innerText(), await start.isDisabled()], [NOT_TAKEN, true])
+  await field('prompt').fill('Do the work')
+  assert.deepEqual([await status.innerText(), await start.isDisabled(), startsSent(o)], [NOT_TAKEN, true, []])
+  await asConfigured.click()
+  assert.deepEqual([await status.innerText(), await dialog.count(), await start.isDisabled()], ['', 1, false])
+  await start.click()
+  await waitUntil(() => startsSent(o).length === 1)
+  assert.deepEqual(startsSent(o), [PLAIN])
+})
+
+test('a Codex start that sets neither a sandbox nor approvals goes ahead where the service takes no permissions, and so does one set to As Configured', async t => {
+  const o = await world(t, [], ['codex'])
+  const { field, start, status } = await startFromBuilds(o, { codexSandbox: '', codexApprovals: '' })
+  await field('prompt').fill('Do the work')
+  assert.deepEqual([await field('sandbox').count(), await status.innerText(), await start.isDisabled()], [0, '', false])
+  await start.click()
+  await waitUntil(() => startsSent(o).length === 1)
+  assert.deepEqual(startsSent(o), [PLAIN])
+})
+
+test('a Codex start from the keyboard posts nothing either when the service stops taking the Read Only and Ask You it holds, and says so', async t => {
+  const o = await world(t)
+  const { dialog, field, status } = await startFromBuilds(o)
+  await field('prompt').fill('Do the work')
+  await o.page.evaluate(() => { capabilities.codex.permissions = undefined })
+  await o.page.keyboard.press('ControlOrMeta+Enter')
+  await settled(o, status)
+  assert.deepEqual(startsSent(o), [])
+  assert.deepEqual([await status.innerText(), await dialog.count(), await field('sandbox').count()], [NOT_TAKEN, 1, 0])
 })

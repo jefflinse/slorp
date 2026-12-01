@@ -2708,22 +2708,36 @@ test('a run dialog open with a session as a node when the service stops taking f
   assert.match(await dialog.getByRole('alert').textContent(), OLDER_RUN)
 })
 
-test('a Send To dialog with the session as a node goes back to the workflow\'s input when the service stops taking from, and begins an ordinary run', async t => {
+test('a Send To dialog with the session as a node keeps that choice when the service stops taking from, says so, sends nothing, and goes ahead as the workflow\'s input once that is chosen', async t => {
   const o = await fromWorld(t)
   const d = await sendTo(o)
   await d.to.selectOption('workflow:w1')
   await d.how.selectOption('node:n2')
-  assert.deepEqual([await d.message.count(), await d.handoff.count()], [0, 0])
   delete o.data.runsFrom
   await o.publish()
-  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.message.count(), await d.handoff.count()], [['As Its Input'], 'input', 1, 1])
-  assert.equal(await d.message.inputValue(), DRAFT)
+  assert.match(await d.dialog.getByRole('alert').textContent(), OLDER_RUN)
+  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.go.isDisabled(), await d.message.count(), await d.handoff.count()], [['As Its Input', 'As the Node Reviewer'], 'node:n2', true, 0, 0])
+  assert.deepEqual([o.runAsked.length, await d.dialog.locator('.mfoot span').first().textContent()], [0, ''])
+  await d.how.selectOption('input')
+  assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.go.isDisabled(), await d.message.inputValue(), await d.handoff.count(), await texts(d.how)], [0, false, DRAFT, 1, ['As Its Input']])
   await d.go.click()
   const dialog = runDialog(o, 'Implement and Review')
   await dialog.waitFor()
   assert.equal(await dialog.locator('#run-from').count(), 0)
   await startAndSettle(dialog)
   assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: DRAFT, startRuntime: false } })
+})
+
+test('a Send To dialog with the session as a node begins nothing when the service stops taking from after the dialog was drawn, and says so', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  await o.page.evaluate(() => { runsFrom = false })
+  await d.go.click()
+  await d.dialog.getByRole('alert').waitFor()
+  assert.match(await d.dialog.getByRole('alert').textContent(), OLDER_RUN)
+  assert.deepEqual([await runDialog(o, 'Implement and Review').count(), await d.dialog.count(), o.runAsked.length], [0, 1, 0])
 })
 
 test('a run dialog open with a session as a node begins nothing when the service stops taking from after the dialog was drawn', async t => {

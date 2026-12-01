@@ -630,41 +630,111 @@ test('with no Claude Code permissions in the service, a change to a profile send
   assert.deepEqual(page.posts, [['/api/profiles/p1', { model: 'sonnet' }], ['/api/profiles/p1', { engine: 'local' }]])
 })
 
-test('with no Claude Code permissions in the service, the New Session dialog has no Permission Mode, for Claude Code or a local model, and a profile that sets one sends none', async t => {
-  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' })]), off: ['claude'] })
+/* The New Session dialog, and the line it says a held choice cannot be honored in. */
+const startDialog = page => {
+  const dialog = page.getByRole('dialog', { name: 'New Session' })
+  return { dialog, field: name => dialog.locator(`[name="${name}"]`), start: dialog.getByRole('button', { name: 'Start Session' }), status: dialog.locator('#start-status'),
+    asConfigured: dialog.getByRole('button', { name: 'Set As Configured' }) }
+}
+const sessionsPosted = page => page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body)
+/* Waits for a session to be started or for the dialog to say why it was not. */
+async function settled(page, status) {
+  for (let tries = 0; tries < 300 && !sessionsPosted(page).length && !await status.count(); tries++) await new Promise(resolve => setTimeout(resolve, 10))
+}
+const NOT_TAKEN = (names, them) => `This Slorp is older than its page and does not take ${names}: restart it, or set ${them} back to As Configured.`
+
+test('with no Claude Code permissions in the service, a New Session dialog started from a profile that sets a mode says so, posts nothing, and goes ahead once the mode is set back to As Configured', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' }),
+    profile('p2', 'Thinker', { engine: 'local', dir: '/work/elsewhere', permissionMode: 'acceptEdits' }), profile('p3', 'Plain', { dir: '/work/elsewhere' })]), off: ['claude'] })
   await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  const { field, start, status, asConfigured } = startDialog(page)
+
   await startFrom(page, 'Reviews')
-  const dialog = page.getByRole('dialog', { name: 'New Session' }), field = name => dialog.locator(`[name="${name}"]`)
   await field('prompt').fill('Review it')
-  assert.deepEqual([await field('model').count(), await field('permissionMode').count()], [1, 0])
-  await dialog.getByRole('group', { name: 'What it runs on' }).getByRole('button', { name: 'fixture', exact: true }).click()
-  assert.deepEqual([await field('temperature').count(), await field('permissionMode').count()], [1, 0])
-  await dialog.getByRole('group', { name: 'What it runs on' }).getByRole('button', { name: 'Claude Code', exact: true }).click()
-  await dialog.getByRole('button', { name: 'Start Session' }).click()
+  assert.deepEqual([await field('model').count(), await field('permissionMode').count(), await status.innerText(), await start.isDisabled()], [1, 0, NOT_TAKEN('Auto Mode', 'it'), true])
+  assert.deepEqual(sessionsPosted(page), [])
+  await asConfigured.click()
+  assert.deepEqual([await status.count(), await start.isDisabled()], [0, false])
+  await start.click()
   await page.waitForFunction(() => !document.querySelector('.modal.start'))
-  assert.deepEqual(page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: '', effortLevel: '' }])
+  assert.deepEqual(sessionsPosted(page), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: '', effortLevel: '' }])
+
+  await startFrom(page, 'Thinker')
+  await field('prompt').fill('Think it over')
+  assert.deepEqual([await field('temperature').count(), await field('permissionMode').count(), await status.innerText(), await start.isDisabled()], [1, 0, NOT_TAKEN('Accept Edits', 'it'), true])
+  await asConfigured.click()
+  await start.click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(sessionsPosted(page).at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Think it over', role: '', effort: '', local: { thinking: true, temperature: null } })
+
+  await startFrom(page, 'Plain')
+  await field('prompt').fill('Plain work')
+  assert.deepEqual([await field('permissionMode').count(), await status.count(), await start.isDisabled()], [0, 0, false])
+  await start.click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(sessionsPosted(page).at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Plain work', role: '', effort: '', model: '', effortLevel: '' })
 })
 
-test('a Claude Code permission mode is not sent when the service stops taking it between the dialog or the profile being drawn and the request', async t => {
-  const page = await world(t, 'settings', kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' })]))
+test('a New Session dialog holding a Claude Code or local mode posts nothing when the service stops taking it, says so, and goes ahead once the mode is set back to As Configured', async t => {
+  const page = await world(t, 'settings', kept([profile('p1', 'Reviews', { default: true, dir: '/work/elsewhere', permissionMode: 'auto' }), profile('p2', 'Thinker', { engine: 'local', dir: '/work/elsewhere', permissionMode: 'acceptEdits' })]))
+  await page.getByRole('button', { name: /^Session Profiles/ }).click()
+  const { dialog, field, start, status, asConfigured } = startDialog(page)
+  const take = on => page.evaluate(on => { capabilities.claude.permissions = on || undefined }, on)
+
+  await startFrom(page, 'Reviews')
+  await field('prompt').fill('Review it')
+  assert.deepEqual([await field('permissionMode').inputValue(), await status.count()], ['auto', 0])
+  await take(false)
+  await start.click()
+  await settled(page, status)
+  assert.deepEqual(sessionsPosted(page), [])
+  assert.deepEqual([await status.innerText(), await dialog.count(), await start.isDisabled(), await field('permissionMode').count()], [NOT_TAKEN('Auto Mode', 'it'), 1, true, 0])
+  await asConfigured.click()
+  await start.click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(sessionsPosted(page), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: '', effortLevel: '' }])
+
+  await take(true)
+  await startFrom(page, 'Thinker')
+  await field('prompt').fill('Think it over')
+  assert.equal(await field('permissionMode').inputValue(), 'acceptEdits')
+  await take(false)
+  await page.keyboard.press('ControlOrMeta+Enter')
+  await settled(page, status)
+  assert.equal(sessionsPosted(page).length, 1)
+  assert.deepEqual([await status.innerText(), await dialog.count(), await start.isDisabled()], [NOT_TAKEN('Accept Edits', 'it'), 1, true])
+  await asConfigured.click()
+  await start.click()
+  await page.waitForFunction(() => !document.querySelector('.modal.start'))
+  assert.deepEqual(sessionsPosted(page).at(-1), { dir: '/work/elsewhere', name: '', prompt: 'Think it over', role: '', effort: '', local: { thinking: true, temperature: null } })
+})
+
+test('a profile change to a permission the service stops taking is refused with a word and not shown as made, making it a local one clears nothing the service does not take, and a change to anything else still goes', async t => {
+  const page = await world(t, 'settings', { ...kept([profile('p1', 'Reviews', { dir: '/work/elsewhere', model: 'opus', permissionMode: 'auto' }), profile('p2', 'Builds', { engine: 'codex', codexModel: 'gpt-x' })]), ...CODEX_ON })
   await edit(page, 'Reviews')
   const mode = page.getByLabel('Profile permission mode')
   await mode.waitFor()
   await page.evaluate(() => { capabilities.claude.permissions = undefined })
   await mode.selectOption('acceptEdits')
-  await page.getByLabel('Profile model').selectOption('sonnet')
+  await page.locator('#toast').getByText(OLDER).waitFor()
+  assert.deepEqual([page.posts, await page.evaluate(() => profileById('p1').permissionMode)], [[], 'auto'])
+  await page.getByRole('group', { name: 'What a session runs on' }).getByRole('button', { name: 'fixture', exact: true }).click()
   await posted(page, 1)
-  assert.deepEqual(page.posts, [['/api/profiles/p1', { model: 'sonnet' }]])
+  assert.deepEqual(page.posts, [['/api/profiles/p1', { engine: 'local' }]])
+  await page.getByLabel('Profile model').selectOption('sonnet')
+  await posted(page, 2)
+  assert.deepEqual(page.posts.at(-1), ['/api/profiles/p1', { model: 'sonnet' }])
 
-  await page.evaluate(() => { capabilities.claude.permissions = true })
-  await startFrom(page, 'Reviews')
-  const dialog = page.getByRole('dialog', { name: 'New Session' })
-  await dialog.locator('[name=permissionMode]').waitFor()
-  await dialog.locator('[name=prompt]').fill('Review it')
-  await page.evaluate(() => { capabilities.claude.permissions = undefined })
-  await dialog.getByRole('button', { name: 'Start Session' }).click()
-  await page.waitForFunction(() => !document.querySelector('.modal.start'))
-  assert.deepEqual(page.posts.filter(([url]) => url === '/api/sessions').map(([, body]) => body), [{ dir: '/work/elsewhere', name: '', prompt: 'Review it', role: '', effort: '', model: 'sonnet', effortLevel: '' }])
+  await edit(page, 'Builds')
+  await page.getByLabel('Profile sandbox').waitFor()
+  await page.evaluate(() => { capabilities.codex.permissions = undefined })
+  await page.getByLabel('Profile sandbox').selectOption('read-only')
+  await page.locator('#toast').getByText(OLDER).waitFor()
+  assert.deepEqual([page.posts.length, await page.evaluate(() => [profileById('p2').codexSandbox, profileById('p2').codexApprovals])], [2, [undefined, undefined]])
+  await page.getByLabel('Profile Codex model').fill('gpt-y')
+  await page.getByLabel('Profile Codex model').press('Tab')
+  await posted(page, 3)
+  assert.deepEqual(page.posts.at(-1), ['/api/profiles/p2', { codexModel: 'gpt-y' }])
 })
 
 test('with no Codex permissions in the service, a Codex profile has no Sandbox or Approvals, says why, and its summary and card carry nothing of them', async t => {
@@ -682,18 +752,6 @@ test('with no Codex permissions in the service, a Codex profile has no Sandbox o
   assert.deepEqual(page.posts, [['/api/profiles/p1', { codexModel: 'gpt-y' }]])
   await edit(page, 'Reviews')
   assert.deepEqual([await page.getByLabel('Profile permission mode').count(), await page.locator('.pedit .none').count()], [1, 0])
-})
-
-test('a Codex sandbox or approvals chosen in a profile is not sent when the service stops taking them after the profile was drawn', async t => {
-  const page = await world(t, 'settings', { ...kept([profile('p1', 'Builds', { engine: 'codex', codexModel: 'gpt-x' })]), ...CODEX_ON })
-  await edit(page, 'Builds')
-  await page.getByLabel('Profile sandbox').waitFor()
-  await page.evaluate(() => { capabilities.codex.permissions = undefined })
-  await page.getByLabel('Profile sandbox').selectOption('read-only')
-  await page.getByLabel('Profile Codex model').fill('gpt-y')
-  await page.getByLabel('Profile Codex model').press('Tab')
-  await posted(page, 1)
-  assert.deepEqual(page.posts, [['/api/profiles/p1', { codexModel: 'gpt-y' }]])
 })
 
 test('Codex\'s Workspace Write and Read Only say what Slorp can promise of them, and leave network access and other folders to Codex\'s own configuration', async t => {

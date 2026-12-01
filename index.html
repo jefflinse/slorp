@@ -1814,9 +1814,19 @@ function startVariants() {
   const data = startCatalog.agent === startWith ? startCatalog.data : null, model = startDraft[startWith]?.model || data?.defaults.model;
   return data?.models.find(m => m.id === model)?.variants || [];
 }
+/* The permissions the New Session dialog holds that ask for something, as the service names each. */
+const startPermits = () => asked(startWith === 'codex' ? { codexSandbox: startDraft.codex.sandbox, codexApprovals: startDraft.codex.approvals }
+  : startWith === 'opencode' ? {} : { permissionMode: startDraft[startWith].permissionMode });
+/* Why the dialog cannot start a session where it holds a permission the service does not take. */
+function startPermitProblem() {
+  const permits = startPermits(), names = untaken(permits).map(key => PERMISSION_CHOICES[key].find(([v]) => v === permits[key])?.[1] || permits[key]);
+  return names.length ? `This Slorp is older than its page and does not take ${names.join(' and ')}: restart it, or set ${names.length > 1 ? 'them' : 'it'} back to As Configured.` : '';
+}
+const startAsConfiguredButton = () => startPermitProblem() ? ' <button type="button" class="btn" data-act="startAsConfigured">Set As Configured</button>' : '';
 function startProblem() {
   if (partialStart) return 'A conversation already exists. View it before preparing a new session.';
   if (!startSupported()) return 'This engine cannot start sessions.';
+  if (startPermitProblem()) return startPermitProblem();
   if (startWith === 'opencode') {
     if (!lifecycleCap('opencode', 'launchOptions')) return 'OpenCode launch options are not supported by this service.';
     if (startCatalog.loading) return 'Loading OpenCode launch options…';
@@ -1840,6 +1850,7 @@ function startProblem() {
 }
 function syncStartSubmit() {
   const form = $('[data-form="start"]'), button = form?.querySelector('button.go');
+  if (form && !!startPermitProblem() !== !!form.querySelector('[data-act="startAsConfigured"]')) { render(); return; }
   const problem = startProblem();
   if (button) { button.disabled = launching || !!problem || !form.checkValidity(); button.title = problem; }
   const status = $('#start-status');
@@ -1881,7 +1892,7 @@ function codexOptions(pick) {
   return pick('model', 'Codex Model', models, opts.model) + pick('variant', 'Reasoning Effort', efforts, opts.variant)
     + (takesSandbox() ? pick('sandbox', 'Sandbox', CODEX_SANDBOXES, opts.sandbox) + pick('approvals', 'Approvals', CODEX_APPROVALS, opts.approvals, opts.sandbox ? [''] : []) : '')
     + (codexRunning() ? '' : `<label class="wide tick"><input type="checkbox" name="startRuntime" ${opts.startRuntime ? 'checked' : ''}><span>Start Codex's app server. Codex is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>`)
-    + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}</div>`;
+    + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}${startAsConfiguredButton()}</div>`;
 }
 const START_ENGINES = ['claude', 'opencode', 'codex', 'local'];
 const CODEX_EFFORTS = [['', 'Default'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High']];
@@ -1894,11 +1905,13 @@ const CODEX_SANDBOXES = [['', 'As Configured'], ['read-only', 'Read Only'], ['wo
 const CODEX_APPROVALS = [['', 'As Configured'], ['ask', 'Ask You'], ['auto-review', 'Auto-review'], ['never', 'Never Ask']];
 const permissionModes = engine => engine === 'local' ? PERMISSION_MODES.filter(([v]) => v !== 'auto') : PERMISSION_MODES;
 /* Whether the service takes a permission mode on Claude Code and local sessions, and a sandbox and approvals on Codex's.
-   `taken` keeps of a request's fields the permissions the service takes, and every field that is not one. */
+   `untaken` names, of a request's fields, the permissions it does not take, and `asked` keeps those that are set. */
 const takesModes = () => capabilities.claude?.permissions === true;
 const takesSandbox = () => capabilities.codex?.permissions === true;
 const PERMISSION_TAKEN = { permissionMode: takesModes, codexSandbox: takesSandbox, codexApprovals: takesSandbox };
-const taken = fields => Object.fromEntries(Object.entries(fields).filter(([key]) => PERMISSION_TAKEN[key]?.() ?? true));
+const PERMISSION_CHOICES = { permissionMode: PERMISSION_MODES, codexSandbox: CODEX_SANDBOXES, codexApprovals: CODEX_APPROVALS };
+const untaken = fields => Object.keys(fields).filter(key => PERMISSION_TAKEN[key] && !PERMISSION_TAKEN[key]());
+const asked = fields => Object.fromEntries(Object.entries(fields).filter(([, v]) => v));
 const OLDER_PERMISSIONS = 'This Slorp is older than its page and needs restarting to set permissions.';
 const OLDER_RUNS_FROM = 'This Slorp is older than its page and needs restarting to begin a run from a session.';
 const PERMISSION_HELP = {
@@ -2036,6 +2049,7 @@ function startModal() {
         : on === 'opencode' ? openCodeOptions() : on === 'codex' ? codexOptions(pick) : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
           <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>
           ${takesModes() ? pick('permissionMode', 'Permission Mode', permissionModes('local'), last.permissionMode) : ''}`}
+      ${(on === 'claude' || on === 'local') && startPermitProblem() ? `<div class="none wide" role="status"><span id="start-status">${esc(startPermitProblem())}</span>${startAsConfiguredButton()}</div>` : ''}
       ${terminalApp() && lifecycleCap(on === 'local' ? 'claude' : on, 'attach') ? `<label class="wide tick"><input type="checkbox" name="terminal" ${startDraft.terminal ? 'checked' : ''}><span>Open it in ${esc(terminalApp().name)} once it has started</span></label>` : ''}
       ${(on === 'opencode' || on === 'codex') && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
       <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : on === 'codex' ? 'Codex' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
@@ -4152,10 +4166,9 @@ const defaultProfile = () => knowledge.profiles.find(p => p.default);
 const serviceSaid = err => toast(err instanceof TypeError ? 'Could not reach the Slorp service' : `That did not work: ${err.message}`);
 /* Changes a profile, here at once and then in the service, which is told only what changed, and says why when
    the service would not have it. What was typed for the profile is then drawn again from what the service kept.
-   A permission the service does not take is neither kept nor sent. */
+   A change to a permission the service does not take is neither made nor sent, and says so. */
 function setProfile(p, changes) {
-  changes = taken(changes);
-  if (!Object.keys(changes).length) return;
+  if (untaken(changes).length) { toast(OLDER_PERMISSIONS); return; }
   Object.assign(p, changes);
   if (changes.default) for (const o of knowledge.profiles) o.default = o === p;
   const id = p.id;
@@ -5363,7 +5376,10 @@ const HANDOFF_NEW = '__new';
 const HANDOFF_FLOW = 'workflow:', HANDOFF_INPUT = 'input';
 const handoffFlow = () => handoff?.to?.startsWith(HANDOFF_FLOW) ? workflowOf(handoff.to.slice(HANDOFF_FLOW.length)) : null;
 const flowNodes = w => w.nodes.filter(n => !n.end);
-const handoffNode = () => runsFrom && handoffFlow()?.nodes.find(n => !n.end && `node:${n.id}` === handoff.as) || null;
+const handoffChosen = () => handoffFlow()?.nodes.find(n => !n.end && `node:${n.id}` === handoff.as) || null;
+/* The node the session is to be, and the node it was chosen to be when the service has since stopped taking a run from a session. */
+const handoffNode = () => runsFrom ? handoffChosen() : null;
+const handoffHeld = () => runsFrom ? null : handoffChosen();
 /* As much of a session's last message as the service keeps. One this long may be only the end of what was said,
    and all of it is then read from the session's own record. */
 const REPLY_KEPT = 30000;
@@ -5437,27 +5453,28 @@ function handoffModal() {
       `<button type="button" class="btn" data-act="heldDrop" ${at} ${handoff.sending ? 'disabled' : ''}>Drop</button><button class="btn go" ${busy}>${handoff.sending ? 'Sending…' : h.kind === 'failed' ? 'Try Again' : 'Send'}</button>`);
   }
   const [near, far] = handoffTargets(s), flow = handoffFlow(), to = handoff.to = handoff.to === HANDOFF_NEW || flow || near.concat(far).some(x => x.id === handoff.to) ? handoff.to : '';
-  const node = handoffNode();
-  if (!node) handoff.as = HANDOFF_INPUT;
+  const node = handoffNode(), held = handoffHeld();
+  if (!node && !held) handoff.as = HANDOFF_INPUT;
   const option = x => `<option value="${esc(x.id)}" ${x.id === to ? 'selected' : ''}>${esc(clip(x.label, 70))} · ${esc(KINDS[x.agent] || x.agent)} · ${statusOf(x)[1]}</option>`;
   const group = (name, list) => list.length ? `<optgroup label="${esc(name)}">${list.map(option).join('')}</optgroup>` : '';
   const flows = workflows().length ? `<optgroup label="Workflows">${workflows().map(w => `<option value="${esc(HANDOFF_FLOW + w.id)}" ${HANDOFF_FLOW + w.id === to ? 'selected' : ''}>${esc(clip(w.name, 70))}</option>`).join('')}</optgroup>` : '';
   const notes = node ? [] : [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
     s.status === 'working' && 'This session is working again, so this is what it said before.'].filter(Boolean);
-  const way = flow && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${node ? '' : 'selected'}>As Its Input</option>${runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('') : ''}</select></label>`;
-  const message = node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>`
+  const way = flow && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${node || held ? '' : 'selected'}>As Its Input</option>${runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('')
+    : held ? `<option value="node:${esc(held.id)}" selected disabled>As the Node ${esc(clip(wfLabel(held), 50))}</option>` : ''}</select></label>`;
+  const message = held ? `<div class="none wide" role="alert">${OLDER_RUNS_FROM}</div>` : node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>`
     : handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>' : box(`from ${esc(clip(s.label, 60))}; change anything before it goes`, 'handoff-text', to);
   const foot = to === HANDOFF_NEW ? 'Opens the New Session dialog with this as its prompt, in the same directory.'
-    : node ? `Opens the dialog to run ${esc(flow.name)}, with this session as ${esc(wfLabel(node))}.` : flow ? `Opens the dialog to run ${esc(flow.name)}, with this message as its input, in the same directory.` : 'Arrives as your next message once that session is idle.';
+    : held ? '' : node ? `Opens the dialog to run ${esc(flow.name)}, with this session as ${esc(wfLabel(node))}.` : flow ? `Opens the dialog to run ${esc(flow.name)}, with this message as its input, in the same directory.` : 'Arrives as your next message once that session is idle.';
   return shell('Send To Another Session', `
-      ${node ? '' : `<label><span>Handoff</span><select class="btn" data-change="handoffWith" aria-label="Handoff">${knowledge.handoffs.map(h => `<option value="${esc(h.id)}" ${h.id === handoff.with ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}<option value="" ${handoffById(handoff.with) ? '' : 'selected'}>None, Just the Response</option></select></label>`}
+      ${node || held ? '' : `<label><span>Handoff</span><select class="btn" data-change="handoffWith" aria-label="Handoff">${knowledge.handoffs.map(h => `<option value="${esc(h.id)}" ${h.id === handoff.with ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}<option value="" ${handoffById(handoff.with) ? '' : 'selected'}>None, Just the Response</option></select></label>`}
       <label><span>Send To</span><select class="btn" data-change="handoffTo" aria-label="Send to" ${to ? '' : 'data-first'}>${to ? '' : '<option value="" selected disabled>Choose a Session…</option>'}${group(`In ${effortById(s.effort || 'unsorted').name}`, near)}${group(near.length ? 'Elsewhere' : 'Open Sessions', far)}${flows}<option value="${HANDOFF_NEW}" ${to === HANDOFF_NEW ? 'selected' : ''}>A New Session…</option></select></label>
       ${way || ''}
       ${message}
       ${notes.length ? `<div class="none wide" role="status">${notes.join(' ')}</div>` : ''}
       ${knowledge.handoffs.length ? '' : '<div class="none wide">You have no handoffs yet. One wraps the response in words of yours. <button type="button" class="btn" data-act="handoffEdit">Write One</button></div>'}`,
     foot,
-    `<button class="btn go" ${handoff.sending || handoff.reading && !node ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW || flow ? 'Continue…' : 'Send'}</button>`);
+    `<button class="btn go" ${handoff.sending || held || handoff.reading && !node ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW || flow ? 'Continue…' : 'Send'}</button>`);
 }
 /* Sends the message in the dialog on: to an open session as the user's next message there, into the New
    Session dialog as its prompt, or into the dialog a run of a workflow is begun from, as its input or with the
@@ -5947,7 +5964,7 @@ const actions = {
   themeTo: d => { state.theme = d.to; },
   attentionTo: d => { state.legacyAttention = d.to === 'on'; },
   profileSel: d => { state.profileSel = state.profileSel === d.id ? null : d.id; profileDirTyping = false; profileCatalog = {}; },
-  profileTo: d => { const p = profileById(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on', ...(d.key === 'engine' && d.to === 'local' && p.permissionMode === 'auto' ? { permissionMode: '' } : {}) }); },
+  profileTo: d => { const p = profileById(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on', ...(d.key === 'engine' && d.to === 'local' && p.permissionMode === 'auto' && takesModes() ? { permissionMode: '' } : {}) }); },
   profileCatalogRetry: d => { loadProfileCatalog(d.dir, true); },
   profileRemove: d => { api('DELETE', `/api/profiles/${d.id}`, null, () => toast('Removed')); return false; },
   handoffSel: d => { state.handoffSel = state.handoffSel === d.id ? null : d.id; },
@@ -6226,6 +6243,7 @@ const actions = {
   startReset: () => { if (!launching && !partialStart?.viewing) { partialStart = null; startAttempt = null; modalFocus = true; } },
   startWith: d => { captureStart(); startWith = d.to; loadStartCatalog(); },
   startCatalogRetry: () => { loadStartCatalog(true); },
+  startAsConfigured: () => { const d = startDraft[startWith]; if (startWith === 'codex') d.sandbox = d.approvals = ''; else d.permissionMode = ''; },
   startThinking: d => { startThinking = !!d.to; },
   stop: d => {
     const s = live.find(x => x.id === d.id);
@@ -6481,15 +6499,16 @@ document.addEventListener('submit', e => {
   }
   if (sec === 'start') {
     captureStart();
-    if (launching || partialStart || startProblem() || !form.reportValidity()) return;
+    if (launching || partialStart) return;
+    if (startPermitProblem()) { render(); return; }
+    if (startProblem() || !form.reportValidity()) return;
     const effort = form.dataset.id === 'unsorted' ? '' : form.dataset.id;
     const local = startWith === 'local', oc = startWith === 'opencode', cx = startWith === 'codex';
     const opts = local ? { engine: 'local', thinking: startThinking, temperature: f.temperature ?? '' } : oc ? { engine: 'opencode' } : cx ? { engine: 'codex' } : { engine: 'claude', model: f.model || '', effortLevel: f.effortLevel || '' };
     const consent = cx && startDraft.codex.startRuntime && !codexRunning();
     const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode }
       : cx ? { agent: 'codex', model: startDraft.codex.model, variant: startDraft.codex.variant, ...(consent ? { startRuntime: true } : {}) } : { model: opts.model, effortLevel: opts.effortLevel };
-    const permits = cx ? { codexSandbox: startDraft.codex.sandbox, codexApprovals: startDraft.codex.approvals } : oc ? {} : { permissionMode: startDraft[startWith].permissionMode };
-    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs, ...Object.fromEntries(Object.entries(taken(permits)).filter(([, v]) => v)) };
+    let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs, ...startPermits() };
     if (oc || cx) {
       try { startAttempt = identifiedLaunch(startAttempt, body); body = startAttempt.body; }
       catch (err) { toast(`Could not prepare a safe launch request: ${err.message}`); return; }
@@ -6534,7 +6553,7 @@ document.addEventListener('submit', e => {
     else { saved(); render(); }
     return;
   }
-  if (sec === 'handoffSend') { if (f.text?.trim() || (!handoff?.run && handoffNode())) (handoff?.run ? sendHeld : sendHandoff)(f.text?.trim() || ''); return; }
+  if (sec === 'handoffSend') { if (handoffHeld()) { render(); return; } if (f.text?.trim() || (!handoff?.run && handoffNode())) (handoff?.run ? sendHeld : sendHandoff)(f.text?.trim() || ''); return; }
   if (sec === 'run') { startRun(); return; }
   if (live) { api('POST', `/api/kb/${sec}`, { ...f, origin: 'you wrote this down' }); clear(); return; }
   if (sec === 'questions') state.kb.questions.unshift({ id, text: f.text, effort: f.effort, age: 0, origin: 'you wrote this down' });
