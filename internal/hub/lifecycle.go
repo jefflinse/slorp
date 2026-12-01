@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // LifecycleResult is the durable outcome of one caller-supplied operation ID.
@@ -51,6 +52,10 @@ func (h *Hub) loadLifecycle() {
 	h.lifecycleErr = errors.Join(h.lifecycleErr, err)
 }
 
+func (r lifecycleRecord) matches(fingerprint string, earlier []string) bool {
+	return r.Fingerprint == fingerprint || slices.Contains(earlier, r.Fingerprint)
+}
+
 func lifecycleResult(r lifecycleRecord) LifecycleResult {
 	result := r.Result
 	result.Status = r.Status
@@ -60,8 +65,10 @@ func lifecycleResult(r lifecycleRecord) LifecycleResult {
 	return result
 }
 
-// ReplayLifecycle returns an existing outcome without admitting new work.
-func (h *Hub) ReplayLifecycle(id, fingerprint string) (LifecycleResult, bool, error) {
+// ReplayLifecycle returns an existing outcome without admitting new work. An
+// outcome journaled under fingerprint, or under one of earlier, the same
+// request's fingerprints under the encodings it had before, is the request's.
+func (h *Hub) ReplayLifecycle(id, fingerprint string, earlier ...string) (LifecycleResult, bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.lifecycleErr != nil {
@@ -71,22 +78,24 @@ func (h *Hub) ReplayLifecycle(id, fingerprint string) (LifecycleResult, bool, er
 	if !exists {
 		return LifecycleResult{}, false, nil
 	}
-	if r.Fingerprint != fingerprint {
+	if !r.matches(fingerprint, earlier) {
 		return LifecycleResult{}, true, fmt.Errorf("%w: requestId was already used with different operation parameters", ErrLifecycleConflict)
 	}
 	return lifecycleResult(r), true, nil
 }
 
-// BeginLifecycle durably reserves an operation before external side effects.
-// Pending entries recovered after restart are never dispatched again.
-func (h *Hub) BeginLifecycle(id, fingerprint, sessionID string) (LifecycleResult, bool, error) {
+// BeginLifecycle durably reserves an operation before external side effects,
+// under fingerprint alone. An existing one is matched as ReplayLifecycle
+// matches it. Pending entries recovered after restart are never dispatched
+// again.
+func (h *Hub) BeginLifecycle(id, fingerprint, sessionID string, earlier ...string) (LifecycleResult, bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.lifecycleErr != nil {
 		return LifecycleResult{}, false, fmt.Errorf("reading lifecycle journal: %w", h.lifecycleErr)
 	}
 	if r, exists := h.lifecycle[id]; exists {
-		if r.Fingerprint != fingerprint {
+		if !r.matches(fingerprint, earlier) {
 			return LifecycleResult{}, false, fmt.Errorf("%w: requestId was already used with different operation parameters", ErrLifecycleConflict)
 		}
 		return lifecycleResult(r), false, nil

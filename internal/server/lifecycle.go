@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -153,7 +154,82 @@ func operationFingerprint(kind, id string, input any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func replayLifecycle(h *hub.Hub, w http.ResponseWriter, key, fingerprint string) bool {
+// startLocalShape is LocalStart as every earlier shape of StartRequest had it.
+type startLocalShape struct {
+	Thinking    bool     `json:"thinking"`
+	Temperature *float64 `json:"temperature"`
+}
+
+// startShapeC09a926 is a start request as POST /api/sessions journaled it
+// before StartRequest named permissions.
+type startShapeC09a926 struct {
+	RequestID    string           `json:"requestId"`
+	Agent        string           `json:"agent"`
+	Dir          string           `json:"dir"`
+	Name         string           `json:"name"`
+	Prompt       string           `json:"prompt"`
+	Effort       string           `json:"effort"`
+	Role         string           `json:"role"`
+	Model        string           `json:"model"`
+	AgentName    string           `json:"agentName"`
+	Variant      string           `json:"variant"`
+	EffortLevel  string           `json:"effortLevel"`
+	Local        *startLocalShape `json:"local"`
+	StartRuntime bool             `json:"startRuntime"`
+}
+
+// startShape327bc4c is a start request as POST /api/sessions journaled it
+// while StartRequest serialized its permission fields when they were empty.
+type startShape327bc4c struct {
+	RequestID      string           `json:"requestId"`
+	Agent          string           `json:"agent"`
+	Dir            string           `json:"dir"`
+	Name           string           `json:"name"`
+	Prompt         string           `json:"prompt"`
+	Effort         string           `json:"effort"`
+	Role           string           `json:"role"`
+	Model          string           `json:"model"`
+	AgentName      string           `json:"agentName"`
+	Variant        string           `json:"variant"`
+	EffortLevel    string           `json:"effortLevel"`
+	Local          *startLocalShape `json:"local"`
+	PermissionMode string           `json:"permissionMode"`
+	CodexSandbox   string           `json:"codexSandbox"`
+	CodexApprovals string           `json:"codexApprovals"`
+	StartRuntime   bool             `json:"startRuntime"`
+}
+
+// startFingerprints returns the fingerprint POST /api/sessions journals in
+// under, then the fingerprints the same request had under each earlier shape
+// of StartRequest that can hold it: today's encoding of in, read into that
+// shape with no field left over, and encoded as that shape would. A request
+// that sets a field a shape lacks has no fingerprint in it, so it never
+// matches what that shape journaled. This holds for a field added later only
+// if it is left out of the encoding when empty.
+func startFingerprints(in StartRequest) []string {
+	wrapped := struct {
+		RequestID string `json:"requestId"`
+		StartRequest
+	}{"", in}
+	fingerprints := []string{operationFingerprint("start", "", wrapped)}
+	today, err := json.Marshal(wrapped)
+	if err != nil {
+		return fingerprints
+	}
+	for _, shape := range []any{&startShapeC09a926{}, &startShape327bc4c{}} {
+		read := json.NewDecoder(bytes.NewReader(today))
+		read.DisallowUnknownFields()
+		if read.Decode(shape) != nil {
+			continue
+		}
+		if f := operationFingerprint("start", "", shape); !slices.Contains(fingerprints, f) {
+			fingerprints = append(fingerprints, f)
+		}
+	}
+	return fingerprints
+}
+
+func replayLifecycle(h *hub.Hub, w http.ResponseWriter, key, fingerprint string, earlier ...string) bool {
 	if key == "" {
 		return false
 	}
@@ -161,7 +237,7 @@ func replayLifecycle(h *hub.Hub, w http.ResponseWriter, key, fingerprint string)
 		http.Error(w, "requestId must be 1–128 ASCII letters, digits, '.', '_', ':' or '-' and start with a letter or digit", http.StatusBadRequest)
 		return true
 	}
-	result, exists, err := h.ReplayLifecycle(key, fingerprint)
+	result, exists, err := h.ReplayLifecycle(key, fingerprint, earlier...)
 	if err != nil {
 		lifecycleError(w, err, "")
 		return true
@@ -174,15 +250,16 @@ func replayLifecycle(h *hub.Hub, w http.ResponseWriter, key, fingerprint string)
 }
 
 // journalLifecycle reserves before work and persists the final response before
-// network delivery. The fingerprint covers parsed parameters, not prompt text alone.
-func journalLifecycle(h *hub.Hub, w http.ResponseWriter, r *http.Request, key, fingerprint, id string) (http.ResponseWriter, *http.Request, func(), bool) {
+// network delivery. The fingerprint covers parsed parameters, not prompt text alone;
+// what was journaled under one of earlier is the same request's.
+func journalLifecycle(h *hub.Hub, w http.ResponseWriter, r *http.Request, key, fingerprint, id string, earlier ...string) (http.ResponseWriter, *http.Request, func(), bool) {
 	if key == "" {
 		return w, r, func() {}, true
 	}
-	if replayLifecycle(h, w, key, fingerprint) {
+	if replayLifecycle(h, w, key, fingerprint, earlier...) {
 		return nil, nil, nil, false
 	}
-	result, admitted, err := h.BeginLifecycle(key, fingerprint, id)
+	result, admitted, err := h.BeginLifecycle(key, fingerprint, id, earlier...)
 	if err != nil {
 		lifecycleError(w, err, id)
 		return nil, nil, nil, false

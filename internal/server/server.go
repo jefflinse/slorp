@@ -423,7 +423,8 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			in.RequestID = ""
 			var finish func()
 			var ok bool
-			w, r, finish, ok = journalLifecycle(h, w, r, key, operationFingerprint("start", "", in), "")
+			fingerprints := startFingerprints(in.StartRequest)
+			w, r, finish, ok = journalLifecycle(h, w, r, key, fingerprints[0], "", fingerprints[1:]...)
 			if !ok {
 				return
 			}

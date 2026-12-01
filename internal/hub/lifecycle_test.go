@@ -74,3 +74,35 @@ func TestLifecycleJournalFailsClosed(t *testing.T) {
 		t.Fatal(result, admitted)
 	}
 }
+
+// An operation journaled under a fingerprint is replayed, and not begun
+// again, for a request whose fingerprint is that one or one of the earlier
+// fingerprints it names; any other is refused, and a new one is journaled
+// under its own fingerprint alone.
+func TestLifecycleJournalTakesEarlierFingerprints(t *testing.T) {
+	h, _, _ := newHub(t)
+	if _, admitted, err := h.BeginLifecycle("op", "old", "ses"); !admitted || err != nil {
+		t.Fatal(admitted, err)
+	}
+	if _, err := h.CompleteLifecycle("op", LifecycleResult{SessionID: "ses", Outcome: "accepted", Status: 202}); err != nil {
+		t.Fatal(err)
+	}
+	if r, exists, err := h.ReplayLifecycle("op", "new", "other", "old"); !exists || err != nil || r.SessionID != "ses" || r.Status != 202 {
+		t.Errorf("replaying under an earlier fingerprint = %+v, %v, %v; want the recorded result", r, exists, err)
+	}
+	if r, admitted, err := h.BeginLifecycle("op", "new", "", "old"); admitted || err != nil || r.SessionID != "ses" || r.Status != 202 {
+		t.Errorf("beginning under an earlier fingerprint = %+v, %v, %v; want the recorded result, not begun", r, admitted, err)
+	}
+	if _, _, err := h.ReplayLifecycle("op", "new", "other"); !errors.Is(err, ErrLifecycleConflict) {
+		t.Errorf("replaying under other fingerprints = %v, want a conflict", err)
+	}
+	if _, admitted, err := h.BeginLifecycle("op", "new", "", "other"); admitted || !errors.Is(err, ErrLifecycleConflict) {
+		t.Errorf("beginning under other fingerprints = %v, %v; want a conflict", admitted, err)
+	}
+	if _, admitted, err := h.BeginLifecycle("op2", "new", "", "old"); !admitted || err != nil {
+		t.Fatal(admitted, err)
+	}
+	if _, _, err := h.ReplayLifecycle("op2", "old"); !errors.Is(err, ErrLifecycleConflict) {
+		t.Errorf("a new operation answered to an earlier fingerprint = %v; want it journaled under its own alone", err)
+	}
+}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -265,10 +266,35 @@ type startRequestC09a926 struct {
 	Message      string `json:"-"`
 }
 
-// A start journaled before the start request named permissions is replayed
-// with its recorded result when the same request comes again, and not refused
-// as a different request under the same id.
-func TestAStartJournaledBeforePermissionsReplays(t *testing.T) {
+// startRequest327bc4c is StartRequest as it was at 327bc4c, which named
+// permissions and serialized them when they were empty, with LocalStart as it
+// was then.
+type startRequest327bc4c struct {
+	Agent       string `json:"agent"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	Prompt      string `json:"prompt"`
+	Effort      string `json:"effort"`
+	Role        string `json:"role"`
+	Model       string `json:"model"`
+	AgentName   string `json:"agentName"`
+	Variant     string `json:"variant"`
+	EffortLevel string `json:"effortLevel"`
+	Local       *struct {
+		Thinking    bool     `json:"thinking"`
+		Temperature *float64 `json:"temperature"`
+	} `json:"local"`
+	PermissionMode string `json:"permissionMode"`
+	CodexSandbox   string `json:"codexSandbox"`
+	CodexApprovals string `json:"codexApprovals"`
+	StartRuntime   bool   `json:"startRuntime"`
+	Message        string `json:"-"`
+}
+
+// A start journaled under any encoding the start request has had is replayed
+// with its recorded result when the same request comes again, and refused
+// when the request comes again with other permissions.
+func TestAStartReplaysUnderEveryEncodingItWasJournaledWith(t *testing.T) {
 	cache := testdb.Open(t)
 	k := testdb.KB(t, cache)
 	h := hub.New(k, cache)
@@ -279,30 +305,71 @@ func TestAStartJournaledBeforePermissionsReplays(t *testing.T) {
 	}}
 	handler := New(h, k, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil,
 		map[string]Launcher{"opencode": l, "codex": l}, nil, nil, nil, nil, nil, Page(nil, ""))
-	dir := t.TempDir()
-	for _, c := range []struct {
-		key, body string
-		before    startRequestC09a926
-	}{
-		{"codex-before", `{"agent":"codex","dir":` + quotedJSON(dir) + `,"prompt":"go","model":"gpt-5","variant":"high","startRuntime":true,"requestId":"codex-before"}`,
-			startRequestC09a926{Agent: "codex", Dir: dir, Prompt: "go", Model: "gpt-5", Variant: "high", StartRuntime: true}},
-		{"opencode-before", `{"agent":"opencode","dir":` + quotedJSON(dir) + `,"name":"Fix","prompt":"go","agentName":"build","requestId":"opencode-before"}`,
-			startRequestC09a926{Agent: "opencode", Dir: dir, Name: "Fix", Prompt: "go", AgentName: "build"}},
-	} {
-		fingerprint := operationFingerprint("start", "", struct {
-			RequestID string `json:"requestId"`
-			startRequestC09a926
-		}{"", c.before})
-		if _, admitted, err := h.BeginLifecycle(c.key, fingerprint, ""); !admitted || err != nil {
-			t.Fatalf("%s: journaling = %v, %v", c.key, admitted, err)
-		}
-		if _, err := h.CompleteLifecycle(c.key, hub.LifecycleResult{SessionID: "ses_" + c.key, Outcome: "accepted", Status: 202}); err != nil {
+	// shapes fingerprint a request's fields, a body without its braces or
+	// requestId, as each revision journaled them.
+	decode := func(fields string, v any) {
+		if err := json.Unmarshal([]byte("{"+fields+"}"), v); err != nil {
 			t.Fatal(err)
 		}
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, journalRequest(context.Background(), "/api/sessions", c.body))
-		if w.Code != 202 || !strings.Contains(w.Body.String(), `"sessionId":"ses_`+c.key+`"`) || calls.Load() != 0 {
-			t.Errorf("%s: replay = %d %s, %d started; want the recorded result", c.key, w.Code, w.Body.String(), calls.Load())
+	}
+	shapes := map[string]func(string) string{
+		"c09a926": func(fields string) string {
+			var v struct {
+				RequestID string `json:"requestId"`
+				startRequestC09a926
+			}
+			decode(fields, &v)
+			return operationFingerprint("start", "", v)
+		},
+		"327bc4c": func(fields string) string {
+			var v struct {
+				RequestID string `json:"requestId"`
+				startRequest327bc4c
+			}
+			decode(fields, &v)
+			return operationFingerprint("start", "", v)
+		},
+		"today": func(fields string) string {
+			var v struct {
+				RequestID string `json:"requestId"`
+				StartRequest
+			}
+			decode(fields, &v)
+			return operationFingerprint("start", "", v)
+		},
+	}
+	dir := quotedJSON(t.TempDir())
+	codexStart := `"agent":"codex","dir":` + dir + `,"prompt":"go","model":"gpt-5","variant":"high","startRuntime":true`
+	openCodeStart := `"agent":"opencode","dir":` + dir + `,"name":"Fix","prompt":"go","agentName":"build"`
+	writing := codexStart + `,"codexSandbox":"workspace-write","codexApprovals":"never"`
+	asking := codexStart + `,"codexSandbox":"read-only","codexApprovals":"ask"`
+	n := 0
+	for _, rev := range []string{"c09a926", "327bc4c", "today"} {
+		cases := []struct{ journaled, retried string }{
+			{codexStart, codexStart}, {openCodeStart, openCodeStart}, {codexStart, writing},
 		}
+		if rev != "c09a926" {
+			cases = append(cases, struct{ journaled, retried string }{writing, writing},
+				struct{ journaled, retried string }{writing, asking}, struct{ journaled, retried string }{writing, codexStart})
+		}
+		for _, c := range cases {
+			n++
+			key := fmt.Sprintf("%s-%d", rev, n)
+			if _, admitted, err := h.BeginLifecycle(key, shapes[rev](c.journaled), ""); !admitted || err != nil {
+				t.Fatalf("%s: journaling = %v, %v", key, admitted, err)
+			}
+			if _, err := h.CompleteLifecycle(key, hub.LifecycleResult{SessionID: "ses_" + key, Outcome: "accepted", Status: 202}); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, journalRequest(context.Background(), "/api/sessions", "{"+c.retried+`,"requestId":"`+key+`"}`))
+			replayed := w.Code == 202 && strings.Contains(w.Body.String(), `"sessionId":"ses_`+key+`"`)
+			if same := c.journaled == c.retried; replayed != same || !same && w.Code != 409 {
+				t.Errorf("%s: journaled {%s} under %s, retried {%s}: %d %s; want replayed %v, else 409", key, c.journaled, rev, c.retried, w.Code, w.Body.String(), same)
+			}
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("%d started; want every retry answered from the journal", calls.Load())
 	}
 }
