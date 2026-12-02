@@ -12,8 +12,9 @@ tell the runtime's address and password for the interrupt). Codex runs as codex/
 fixtures are loaded and used as they are; nothing in them is changed.
 
 Everything is driven and asserted through Slorp's own HTTP API: profiles, phrases, handoffs and workflows
-are saved with POST /api/..., a run is begun with POST /api/runs, followed with GET /api/runs/{id}, answered
-with its held/latest/stop routes, and each session's turn ends (`ends`) are read from /api/sessions. What
+are saved with POST /api/..., a run is begun with POST /api/runs (or from a session with POST
+/api/runs/from), followed with GET /api/runs/{id}, answered with its held/latest/stop routes, and each
+session's turn ends (`ends`) are read from /api/sessions. What
 each model was sent is what its fixture recorded. The models are scripted by what they are asked: a prompt
 carrying `wf:ROLE` is answered as that role (an implementer, a reviewer that asks for changes once and then
 approves, or that never approves, or that names no verdict, or any other role with a line of its own), and
@@ -534,11 +535,12 @@ class World:
     # Runs
 
     def begin(self, workflow, input, origin=None):
-        """Begin a run from input or, with origin, from an open session as one of its nodes, {node, session}."""
+        """Begin a run from input or, with origin, from an open session as one of its nodes, {node, session, label}."""
         body = {'workflow': workflow, 'dir': str(self.work), 'effort': '', 'input': input, 'startRuntime': False}
+        path = '/api/runs'
         if origin:
-            body['from'] = origin
-        status, out = self.slorp.post('/api/runs', body)
+            body['from'], path = origin, '/api/runs/from'
+        status, out = self.slorp.post(path, body)
         assert status == 202, (status, out)
         self.runs.append(out['id'])
         watch = Watch(self.slorp, out['id'])
@@ -980,8 +982,8 @@ def begun(w):
     assert status == 202, (status, reply)
     cc.wait_for(lambda: claude.held('busy'), WAIT, 'the second turn by hand to be held half-way')
     w.slorp.until(sid, 'Slorp to hear that the second turn began', lambda s: s['lastPrompt'] == busy)
-    origin = {'node': 'impl', 'session': sid}
-    status, out = w.slorp.post('/api/runs', {'workflow': flow, 'dir': str(w.work), 'from': origin})
+    origin = {'node': 'impl', 'session': sid, 'label': 'impl'}
+    status, out = w.slorp.post('/api/runs/from', {'workflow': flow, 'dir': str(w.work), 'from': origin})
     assert (status, out) == (400, ['The session is at work.']), (status, out)
     passed('a run is not begun from a Claude Code session started by hand while a turn typed into it by hand is under way: '
            'The session is at work.')

@@ -178,6 +178,8 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		case errors.Is(err, workflow.ErrNotRead):
 			http.Error(w, err.Error(), http.StatusBadGateway)
+		case errors.Is(err, workflow.ErrNodeChanged):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, workflow.ErrClosed):
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		default:
@@ -185,24 +187,23 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 		}
 	}
 
-	// A run is checked and begun, and answered with its id or, when it
-	// cannot begin, with what keeps it from beginning.
-	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Workflow     string         `json:"workflow"`
-			Dir          string         `json:"dir"`
-			Effort       string         `json:"effort"`
-			Input        string         `json:"input"`
-			From         *workflow.From `json:"from"`
-			StartRuntime bool           `json:"startRuntime"`
-		}
-		if !readJSON(w, r, &in) {
-			return
-		}
+	type beginning struct {
+		Workflow string `json:"workflow"`
+		Dir      string `json:"dir"`
+		Effort   string `json:"effort"`
+		Input    string `json:"input"`
+		From     *struct {
+			Node    string  `json:"node"`
+			Session string  `json:"session"`
+			Label   *string `json:"label"`
+		} `json:"from"`
+		StartRuntime bool `json:"startRuntime"`
+	}
+	begin := func(w http.ResponseWriter, in beginning, from *workflow.From) {
 		if dir, err := directory(in.Dir); err == nil {
 			in.Dir = dir
 		}
-		id, problems, err := runs.Begin(in.Workflow, in.Dir, in.Effort, in.Input, in.From, in.StartRuntime)
+		id, problems, err := runs.Begin(in.Workflow, in.Dir, in.Effort, in.Input, from, in.StartRuntime)
 		switch {
 		case len(problems) > 0:
 			writeJSON(w, http.StatusBadRequest, problems)
@@ -210,6 +211,38 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 			failed(w, err)
 		default:
 			writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
+		}
+	}
+
+	// A run is checked and begun from its input, and answered with its id or,
+	// when it cannot begin, with what keeps it from beginning. One from a
+	// session is begun through POST /api/runs/from alone.
+	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
+		var in beginning
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.From != nil {
+			http.Error(w, "a run from a session is begun through POST /api/runs/from", http.StatusBadRequest)
+			return
+		}
+		begin(w, in, nil)
+	})
+
+	// A run is begun from an open session as the node of the workflow it
+	// names by its id and the label it had when it was chosen.
+	mux.HandleFunc("POST /api/runs/from", func(w http.ResponseWriter, r *http.Request) {
+		var in beginning
+		if !readJSON(w, r, &in) {
+			return
+		}
+		switch {
+		case in.From == nil:
+			http.Error(w, "a run from a session names the session and its node", http.StatusBadRequest)
+		case in.From.Label == nil:
+			http.Error(w, "the node's label as it was chosen is required", http.StatusBadRequest)
+		default:
+			begin(w, in, &workflow.From{Node: in.From.Node, Session: in.From.Session, Label: *in.From.Label})
 		}
 	})
 

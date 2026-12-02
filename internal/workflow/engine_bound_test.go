@@ -50,9 +50,22 @@ func (r *rig) claudeMine(prompted, ended time.Time) string {
 	return "cc_mine"
 }
 
+// from returns the open session as the node of flow it names, by the node's
+// label as it now stands.
+func (r *rig) from(flow, node, session string) *workflow.From {
+	r.t.Helper()
+	f := &workflow.From{Node: node, Session: session}
+	for _, w := range r.k.Knowledge().Workflows {
+		if i := slices.IndexFunc(w.Nodes, func(n kb.Node) bool { return n.ID == node }); w.ID == flow && i >= 0 {
+			f.Label = w.Nodes[i].Label
+		}
+	}
+	return f
+}
+
 func (r *rig) beginFrom(flow, node, session, input string) (string, []string) {
 	r.t.Helper()
-	id, problems, err := r.e.Begin(flow, r.dir, "", input, &workflow.From{Node: node, Session: session}, false)
+	id, problems, err := r.e.Begin(flow, r.dir, "", input, r.from(flow, node, session), false)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -118,11 +131,8 @@ func TestARunIsNotBegunFromASessionThatCannotBeANode(t *testing.T) {
 			want: []string{"The session's plugin is too old to say how a turn ended."}},
 		{name: "no response", node: "impl", change: func(s *hub.Session) { s.LastReply = "  " },
 			want: []string{"The session has no response."}},
-		{name: "an end", node: "ok", want: []string{"The node is not one of the workflow's that has a session."}},
-		{name: "no such node", node: "nope", want: []string{"The node is not one of the workflow's that has a session."}},
-		{name: "everything at once", node: "", change: func(s *hub.Session) { s.Status, s.PluginVersion, s.LastReply = hub.Waiting, "", "" },
-			want: []string{"The node is not one of the workflow's that has a session.", "The session is waiting on you.",
-				"The session's plugin is too old to say how a turn ended.", "The session has no response."}},
+		{name: "everything at once", node: "impl", change: func(s *hub.Session) { s.Status, s.PluginVersion, s.LastReply = hub.Waiting, "", "" },
+			want: []string{"The session is waiting on you.", "The session's plugin is too old to say how a turn ended.", "The session has no response."}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)
@@ -134,6 +144,23 @@ func TestARunIsNotBegunFromASessionThatCannotBeANode(t *testing.T) {
 			equal(t, "problems", problems, tt.want)
 			if id != "" || r.led.any(func(workflow.Run) bool { return true }) {
 				t.Errorf("a run was begun: %q", id)
+			}
+		})
+	}
+}
+
+func TestARunIsNotBegunFromASessionAsANodeThatHasChangedSinceItWasChosen(t *testing.T) {
+	for _, tt := range []struct{ name, node, label string }{
+		{"an end", "ok", "Approved"},
+		{"no such node", "nope", "Implementer"},
+		{"a node by another label", "impl", "Builder"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			mine := r.mine("Built it.", nil)
+			id, problems, err := r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: tt.node, Session: mine, Label: tt.label}, false)
+			if !errors.Is(err, workflow.ErrNodeChanged) || id != "" || len(problems) > 0 {
+				t.Errorf("= %q, %v, %v; want it refused as the node having changed", id, problems, err)
 			}
 		})
 	}
@@ -393,7 +420,7 @@ func TestASessionARunIsStartingIsItsFromTheMomentItsLauncherNamesIt(t *testing.T
 			s.End(hub.Ended{Turn: "t0", Answer: "Started.", Outcome: hub.EndAnswered, At: time.Now()})
 		})
 		var err error
-		_, problems, err = r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: "cc_1"}, false)
+		_, problems, err = r.e.Begin(r.ends(), r.dir, "", "", r.from(r.ends(), "impl", "cc_1"), false)
 		if err != nil {
 			t.Error(err)
 		}
@@ -439,7 +466,7 @@ func (r *rig) bindAtOnce(agent, id string, problems *[]string) {
 		s.Status, s.PluginVersion, s.LastReply, s.PromptAt = hub.Idle, "0.9.0", "Answered at once.", time.Now().Add(-time.Minute)
 		s.End(hub.Ended{Turn: "t0", Answer: "Answered at once.", Outcome: hub.EndAnswered, At: time.Now()})
 	})
-	_, got, err := r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: id}, false)
+	_, got, err := r.e.Begin(r.ends(), r.dir, "", "", r.from(r.ends(), "impl", id), false)
 	if err != nil {
 		r.t.Error(err)
 	}
@@ -475,7 +502,7 @@ func TestASessionIsGivenToANewRunAndTakenFromTheOldTogetherOrNotAtAll(t *testing
 	r.restart()
 	r.mine("Built it again.", nil)
 	r.led.failing(func(run workflow.Run) bool { return run.ID != older })
-	if id, _, err := r.e.Begin(r.loop(1, "oc"), r.dir, "", "", &workflow.From{Node: "impl", Session: mine}, false); err == nil || id != "" {
+	if id, _, err := r.e.Begin(r.loop(1, "oc"), r.dir, "", "", r.from(r.loop(1, "oc"), "impl", mine), false); err == nil || errors.Is(err, workflow.ErrNodeChanged) || id != "" {
 		t.Fatalf("Begin = %q, %v; want it to fail", id, err)
 	}
 	r.led.failing(nil)
@@ -531,7 +558,7 @@ func TestASessionARunIsStoppingIsNotGivenToAnotherUntilItIsStopped(t *testing.T)
 		s.End(hub.Ended{Turn: "t9", Answer: "Fixed.", Outcome: hub.EndAnswered, At: time.Now().Add(time.Second)})
 		s.Status, s.LastReply = hub.Idle, "Fixed."
 	})
-	id, problems, err := r.e.Begin(r.ends(), r.dir, "", "", &workflow.From{Node: "impl", Session: mine}, false)
+	id, problems, err := r.e.Begin(r.ends(), r.dir, "", "", r.from(r.ends(), "impl", mine), false)
 	close(r.oc.stopping)
 	r.e.Settle()
 	if err != nil {

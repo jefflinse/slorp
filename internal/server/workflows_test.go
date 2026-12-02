@@ -446,27 +446,40 @@ func (f *runFixture) mine(reply string) string {
 func TestBeginningARunFromASessionByRoute(t *testing.T) {
 	f := newRunFixture(t)
 	begin := func(from string) (int, string) {
-		return f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":`+from+`}`)
+		return f.do("POST", "/api/runs/from", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":`+from+`}`)
 	}
-	for _, tt := range []struct{ name, from, want string }{
-		{"a session that is not open", `{"node":"impl","session":"nope"}`, `["The session is not open."]`},
-		{"no session", `{"node":"impl"}`, `["The session is not open."]`},
-		{"no node", `{"session":"nope"}`, `["The node is not one of the workflow's that has a session.","The session is not open."]`},
-		{"from nothing", `null`, `["The run needs an input."]`},
+	changed := "That node has changed since it was chosen."
+	for _, tt := range []struct {
+		name, from string
+		code       int
+		want       string
+	}{
+		{"a session that is not open", `{"node":"impl","session":"nope","label":"Implementer"}`, http.StatusBadRequest, `["The session is not open."]`},
+		{"no session", `{"node":"impl","label":"Implementer"}`, http.StatusBadRequest, `["The session is not open."]`},
+		{"no node", `{"session":"nope","label":"Implementer"}`, http.StatusConflict, changed},
+		{"a node by another label", `{"node":"impl","session":"nope","label":"Builder"}`, http.StatusConflict, changed},
+		{"no label", `{"node":"impl","session":"nope"}`, http.StatusBadRequest, "the node's label as it was chosen is required"},
+		{"from nothing", `null`, http.StatusBadRequest, "a run from a session names the session and its node"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if code, body := begin(tt.from); code != http.StatusBadRequest || body != tt.want {
-				t.Errorf("= %d %s, want 400 %s", code, body, tt.want)
+			if code, body := begin(tt.from); code != tt.code || body != tt.want {
+				t.Errorf("= %d %s, want %d %s", code, body, tt.code, tt.want)
 			}
 		})
 	}
+	if code, body := f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","input":"the task","from":{"node":"impl","session":"nope","label":"Implementer"}}`); code != http.StatusBadRequest {
+		t.Errorf("a run from a session asked of POST /api/runs = %d %s, want it refused", code, body)
+	}
+	if len(f.oc.launches) != 0 {
+		t.Fatalf("started %d sessions for runs that were refused", len(f.oc.launches))
+	}
 	mine := f.mine("Built it.")
-	code, body := begin(`{"node":"impl","session":"` + mine + `"}`)
+	code, body := begin(`{"node":"impl","session":"` + mine + `","label":"Implementer"}`)
 	var out struct{ ID string }
 	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil || out.ID == "" {
 		t.Fatalf("= %d %s, want 202 with an id", code, body)
 	}
-	if code, body := begin(`{"node":"impl","session":"` + mine + `"}`); code != http.StatusBadRequest || body != `["The session is a node of a run that is running."]` {
+	if code, body := begin(`{"node":"impl","session":"` + mine + `","label":"Implementer"}`); code != http.StatusBadRequest || body != `["The session is a node of a run that is running."]` {
 		t.Errorf("begun again from the session = %d %s", code, body)
 	}
 	_, whole := f.do("GET", "/api/runs/"+out.ID, "")
@@ -571,10 +584,10 @@ func TestARunBegunFromAResponseABridgeCutReadsItWholeWhateverItsTailBeginsWith(t
 	if code, out := f.do("POST", "/api/bridge/poll", string(body)); code != http.StatusOK {
 		t.Fatalf("poll = %d %s", code, out)
 	}
-	code, out := f.do("POST", "/api/runs", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":{"node":"impl","session":"mine"}}`)
+	code, out := f.do("POST", "/api/runs/from", `{"workflow":"`+f.id["loop"]+`","dir":"`+f.dir+`","from":{"node":"impl","session":"mine","label":"Implementer"}}`)
 	var begun struct{ ID string }
 	if code != http.StatusAccepted || json.Unmarshal([]byte(out), &begun) != nil {
-		t.Fatalf("POST /api/runs = %d %s", code, out)
+		t.Fatalf("POST /api/runs/from = %d %s", code, out)
 	}
 	r := f.run(begun.ID)
 	if len(r.Held) != 1 || r.Held[0].Kind != workflow.HeldCut || len(f.oc.launches) != 0 {
@@ -677,5 +690,19 @@ func TestAProfilesSessionsStartOnTheAgentItsEngineNames(t *testing.T) {
 		if got := cmp.Or(in.Agent, claude.Agent); got != kb.AgentOf(engine) {
 			t.Errorf("a %q profile starts on %q, and kb.AgentOf says %q", engine, got, kb.AgentOf(engine))
 		}
+	}
+}
+
+func TestAServerWithoutRunsFromASessionAnswersTheirRouteAsNotAllowed(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/runs/{id}", func(http.ResponseWriter, *http.Request) {})
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "http://127.0.0.1/api/runs/from", strings.NewReader("{}")))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("an older server's routes answer POST /api/runs/from with %d, want 405", w.Code)
+	}
+	f := newRunFixture(t)
+	if code, body := f.do("POST", "/api/runs/from", `{}`); code == http.StatusMethodNotAllowed || code == http.StatusNotFound {
+		t.Errorf("this server answers POST /api/runs/from with %d %s, want its own handler", code, body)
 	}
 }

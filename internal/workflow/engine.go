@@ -41,6 +41,10 @@ var (
 	ErrNotSaved = errors.New("the run could not be saved")
 	// ErrNotRead is what a session last said that could not be read whole.
 	ErrNotRead = errors.New("what the session last said could not be read whole")
+	// ErrNodeChanged is a run begun from a session as a node that is no
+	// longer in the workflow, can no longer have a session, or has another
+	// label than it had when it was chosen.
+	ErrNodeChanged = errors.New("That node has changed since it was chosen.")
 	// ErrClosed is a request made of an engine that is not running.
 	ErrClosed = errors.New("runs are not being followed")
 )
@@ -115,6 +119,8 @@ type Checker interface {
 type From struct {
 	Node    string `json:"node"`
 	Session string `json:"session"`
+	// Label is the node's label as it was when it was chosen.
+	Label string `json:"label"`
 }
 
 // Parts are what an Engine works through.
@@ -260,8 +266,10 @@ func (e *Engine) Settle() {
 // sentence for the user: a workflow that is not there, an error the check
 // finds, no input where there is no opening handoff and no session, what
 // Checker says of every node but the session's, or what keeps the session
-// from being the node. A run begun from a session takes it from every paused
-// or stopped run, as LetGo does.
+// from being the node. One from a session as a node no longer of the
+// workflow, an end, or of another label than from has fails with
+// ErrNodeChanged. A run begun from a session takes it from every paused or
+// stopped run, as LetGo does.
 func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRuntime bool) (id string, problems []string, err error) {
 	err = e.call(func() error {
 		k := e.p.Knowledge.Knowledge()
@@ -271,6 +279,9 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			return nil
 		}
 		w := k.Workflows[i]
+		if from != nil && !slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.ID == from.Node && n.End == "" && n.Label == from.Label }) {
+			return ErrNodeChanged
+		}
 		for _, p := range kb.Check(w, k) {
 			if p.Level == kb.ProblemError {
 				problems = append(problems, p.Text)
@@ -324,9 +335,6 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 // what keeps it from being that node, each a sentence for the user.
 func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	var problems []string
-	if i := slices.IndexFunc(w.Nodes, func(n kb.Node) bool { return n.ID == from.Node }); i < 0 || w.Nodes[i].End != "" {
-		problems = append(problems, "The node is not one of the workflow's that has a session.")
-	}
 	open := e.p.Hub.Sessions()
 	i := slices.IndexFunc(open, func(s hub.Session) bool { return s.ID == from.Session })
 	if from.Session == "" || i < 0 {
