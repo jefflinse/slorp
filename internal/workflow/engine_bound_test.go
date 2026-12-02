@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -1301,4 +1302,75 @@ func TestALaunchRefusedAtItsCheckpointKeepsNoPermissionsForTheSession(t *testing
 	if got := r.k.CodexPermissionsOf("codex_1"); got != (kb.CodexPermissions{}) {
 		t.Errorf("the other run's session was given %+v by a launch that was refused it", got)
 	}
+}
+
+func TestAReplyARunSentIsHandedToNoOneElseUntilItIsSettled(t *testing.T) {
+	t.Run("claimed after a restart whose taking back failed", func(t *testing.T) {
+		r := newRig(t)
+		_, reply := r.fixQueued()
+		r.mu.Lock()
+		r.cancelFails = true
+		r.mu.Unlock()
+		r.restart()
+		r.term()
+		claimed, err := r.h.Claim("term")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(claimed, func(c hub.Reply) bool { return c.ID == reply }) {
+			t.Error("the paused run's reply was handed to the session's bridge before it was taken back")
+		}
+	})
+	t.Run("claimed by a run trimmed since", func(t *testing.T) {
+		r := newRig(t)
+		id, reply := r.fixQueued()
+		if _, err := r.h.Claim("term"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := r.h.Reply(reply); got.State != hub.Claimed {
+			t.Fatalf("the reply is %s, want it claimed", got.State)
+		}
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		w := r.graph(kb.ThenAsk, []string{"one"})
+		for i := range 50 {
+			run := r.begin(w, fmt.Sprintf("task %d", i))
+			r.answer(run, "one", "Done.")
+		}
+		_, problems := r.beginFrom(r.ends(), "impl", "term", "")
+		equal(t, "problems", problems, []string{"A message a run sent the session is not yet known to have reached it or been taken back."})
+	})
+	t.Run("moved to the session that continues its own", func(t *testing.T) {
+		r := newRig(t)
+		mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+		id, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		r.answer(id, "rev", "CHANGES REQUIRED")
+		reply := r.node(id, "impl").Message.ID
+		if got, _ := r.h.Reply(reply); got.State != hub.Queued || got.SessionID != mine {
+			t.Fatalf("the fix is %+v, want it queued for the session", got)
+		}
+		r.h.Link("cc_next", mine)
+		r.cc.mu.Lock()
+		r.cc.roster = []hub.Session{{ID: "cc_next", Agent: "claude", Kind: "background", Job: "cc-job-next", Cwd: r.dir, Status: hub.Working}}
+		roster := slices.Clone(r.cc.roster)
+		r.cc.mu.Unlock()
+		r.h.SetRoster("claude", roster)
+		if got, _ := r.h.Reply(reply); got.SessionID != "cc_next" {
+			t.Fatalf("the fix is for %q, want it moved to the session that continues the conversation", got.SessionID)
+		}
+		r.h.Apply("claude", "cc_next", func(s *hub.Session) {
+			s.LastPrompt, s.PromptAt, s.LastReply = "What I asked", time.Now().Add(-time.Minute), "Built it."
+			s.End(hub.Ended{Turn: "t9", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+		})
+		r.e.Settle()
+		_, problems = r.beginFrom(r.ends(), "impl", "cc_next", "")
+		if !slices.Contains(problems, "A message a run sent the session is not yet known to have reached it or been taken back.") {
+			t.Errorf("a run begun from the session the fix now waits for = %v", problems)
+		}
+	})
 }

@@ -868,6 +868,8 @@ type Hub struct {
 	// checkouts is, for each session's directory, the repositories checked
 	// out there.
 	checkouts map[string][]string
+	// withheld are the replies Claim hands out to no one.
+	withheld map[string]bool
 	// limits is each agent's latest reading of the user's usage windows.
 	limits map[string][]Limit
 	// wrapups is what has been written, or asked to be, about each day.
@@ -2785,19 +2787,30 @@ func (h *Hub) EnqueueAs(sessionID, id, text string) (Reply, error) {
 	return *r, nil
 }
 
+// Withhold has Claim hand out none of the replies by those ids, in place of
+// those withheld before.
+func (h *Hub) Withhold(replies []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.withheld = map[string]bool{}
+	for _, id := range replies {
+		h.withheld[id] = true
+	}
+}
+
 // Claim hands a session's queued replies to its bridge, in order, and claims
 // each at most once: a reply is saved as claimed before it is handed out,
 // and is not handed out again, whether or not the bridge received it. Claim
 // stops at the first that could not be saved, which stays queued with those
 // after it, and returns the replies claimed before it with an error wrapping
-// ErrNotSaved.
+// ErrNotSaved. A reply withheld is not handed out.
 func (h *Hub) Claim(sessionID string) ([]Reply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []Reply
 	var err error
 	for _, r := range h.replies {
-		if r.SessionID != sessionID || r.State != Queued {
+		if r.SessionID != sessionID || r.State != Queued || h.withheld[r.ID] {
 			continue
 		}
 		claimed := *r

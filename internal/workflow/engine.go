@@ -65,6 +65,8 @@ type Hub interface {
 	// SetRuns says which sessions belong to runs under way, and the items
 	// the runs raise, and has the change heard.
 	SetRuns(sessions []string, items []hub.Item)
+	// Withhold has no reply by those ids handed to a session's bridge.
+	Withhold(replies []string)
 }
 
 // Knowledge gives the knowledge base as it now stands.
@@ -455,21 +457,28 @@ func (e *Engine) unsettled(s hub.Session) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.kind != DoStart && res.names(s) })
 }
 
-// outstanding reports whether a reply a run that is not running sent an open
-// session is still queued for it or claimed and not yet known to have reached
-// it.
+// outstanding reports whether a reply a run sent is now for an open session,
+// as the hub has it wherever the reply has moved, and still queued for it or
+// claimed and not yet known to have reached it; a running run's own node's
+// session is held otherwise.
 func (e *Engine) outstanding(s hub.Session) bool {
 	for _, r := range e.runs {
 		for _, n := range r.Nodes {
-			if r.State == Running || n.Session != s.ID || n.Message.ID == "" {
+			if n.Message.ID == "" || r.State == Running && n.Session == s.ID {
 				continue
 			}
-			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && (reply.State == hub.Queued || reply.State == hub.Claimed) {
+			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && reply.SessionID == s.ID && unsettledReply(reply) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// unsettledReply reports whether a reply is still queued, or claimed and not
+// yet known to have reached its session.
+func unsettledReply(reply hub.Reply) bool {
+	return reply.State == hub.Queued || reply.State == hub.Claimed
 }
 
 // Get returns the run by that ID, whole, and whether it is kept.
@@ -1073,7 +1082,8 @@ func (e *Engine) beside(work func(context.Context) func()) {
 }
 
 // trim removes the runs that ended beyond the endedKept that ended last,
-// but for one an act of which is under way or not yet kept with it.
+// but for one an act of which is under way or not yet kept with it, or a reply
+// of which is not yet settled.
 func (e *Engine) trim() {
 	var over []Run
 	for _, r := range e.sorted() {
@@ -1083,7 +1093,7 @@ func (e *Engine) trim() {
 	}
 	slices.SortStableFunc(over, func(a, b Run) int { return b.EndedAt.Compare(a.EndedAt) })
 	for _, r := range over[min(len(over), endedKept):] {
-		if slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.run == r.ID }) {
+		if slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.run == r.ID }) || e.sending(r) {
 			continue
 		}
 		if err := e.p.Store.Delete(kind, r.ID); err != nil {
@@ -1094,6 +1104,16 @@ func (e *Engine) trim() {
 		delete(e.saved, r.ID)
 		delete(e.consent, r.ID)
 	}
+}
+
+// sending reports whether a reply a run sent is not yet settled.
+func (e *Engine) sending(r Run) bool {
+	for _, n := range r.Nodes {
+		if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && n.Message.ID != "" && unsettledReply(reply) {
+			return true
+		}
+	}
+	return false
 }
 
 // sorted returns the runs kept, the latest begun first.
@@ -1115,7 +1135,15 @@ func (e *Engine) publish() {
 	var sessions []string
 	items := []hub.Item{}
 	now, held := time.Now(), map[string]bool{}
+	var withheld []string
 	for _, r := range runs {
+		if r.State == Paused || r.State == Stopped {
+			for _, n := range r.Nodes {
+				if n.Message.ID != "" {
+					withheld = append(withheld, n.Message.ID)
+				}
+			}
+		}
 		switch r.State {
 		case Running:
 			for _, n := range r.Graph.Nodes {
@@ -1143,6 +1171,7 @@ func (e *Engine) publish() {
 	e.mu.Lock()
 	e.view = runs
 	e.mu.Unlock()
+	e.p.Hub.Withhold(withheld)
 	e.p.Hub.SetRuns(sessions, items)
 }
 
