@@ -128,12 +128,11 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	release := a.hold()
 	defer release()
 	seen := make(chan string, 1)
-	var out string
 	var err error
 	ran := make(chan struct{})
 	go func() {
 		defer close(ran)
-		out, err = a.watch(ctx, launchTimeout, dir, func(line string) {
+		_, err = a.watch(ctx, launchTimeout, dir, func(line string) {
 			if job := backgrounded(line); job != "" {
 				select {
 				case seen <- job:
@@ -149,9 +148,6 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 		select {
 		case job = <-seen:
 		default:
-			if err == nil {
-				job = backgrounded(out)
-			}
 		}
 	}
 	if job != "" {
@@ -202,7 +198,8 @@ func (a *Adapter) run(ctx context.Context, within time.Duration, dir string, arg
 }
 
 // watch is run, handing each whole line Claude Code prints to each, when
-// each is not nil, as it is printed.
+// each is not nil, as it is printed, and any last line left without an end
+// once Claude Code exits.
 func (a *Adapter) watch(ctx context.Context, within time.Duration, dir string, each func(line string), args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
@@ -211,7 +208,9 @@ func (a *Adapter) watch(ctx context.Context, within time.Duration, dir string, e
 	var stderr bytes.Buffer
 	out := &lines{each: each}
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = out, &stderr, leftWait
-	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	err := cmd.Run()
+	out.flush()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		said := cmp.Or(strings.TrimSpace(stderr.String()), strings.TrimSpace(out.String()))
 		if said == "" {
 			return "", fmt.Errorf("claude %s: %w", args[0], err)
@@ -240,6 +239,14 @@ func (l *lines) Write(p []byte) (int, error) {
 		l.done += i + 1
 	}
 	return n, nil
+}
+
+// flush hands each what was written after the last whole line.
+func (l *lines) flush() {
+	if l.each != nil && l.done < l.buf.Len() {
+		l.each(string(l.buf.Bytes()[l.done:]))
+		l.done = l.buf.Len()
+	}
 }
 
 func (l *lines) String() string { return l.buf.String() }

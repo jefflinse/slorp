@@ -876,3 +876,22 @@ func TestASessionHandedOverIsNotHeldByALaunchAfterOneReadMissedIt(t *testing.T) 
 		t.Error("the launch's session is not listed once it is named")
 	}
 }
+
+func TestAJobNamedOnALastLineWithNoNewlineIsRead(t *testing.T) {
+	roster := `[{"id":"1234abcd","kind":"background","sessionId":"1234abcd-full","state":"working"}]`
+	var reports []string
+	ctx := hub.WithLaunchJob(context.Background(), func(id, job string) { reports = append(reports, id+"|"+job) })
+
+	bin, _ := fakeClaude(t, roster, "printf 'backgrounded · 1234abcd'")
+	if id, err := (&Adapter{Bin: bin}).Start(ctx, hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "1234abcd-full" {
+		t.Errorf("Start = %q, %v; want the session it named", id, err)
+	}
+	bin, _ = fakeClaude(t, roster, "printf 'backgrounded · 1234abcd'; exit 1")
+	id, err := (&Adapter{Bin: bin}).Start(ctx, hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	if !errors.Is(err, hub.ErrLifecycleUnknown) || !strings.Contains(err.Error(), "backgrounded · 1234abcd") || id != "1234abcd-full" {
+		t.Errorf("Start = %q, %v; want the session it named, its outcome unknown, and what Claude Code said", id, err)
+	}
+	if len(reports) != 2 || reports[0] != "|1234abcd" || reports[1] != "|1234abcd" {
+		t.Errorf("reported %q, want the job once for each launch", reports)
+	}
+}
