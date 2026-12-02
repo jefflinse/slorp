@@ -161,6 +161,8 @@ type Engine struct {
 	saved map[string][]byte
 	// consent holds the runs whose Codex sessions may start its app server.
 	consent map[string]bool
+	// passed is when the latest pass began.
+	passed time.Time
 	// heldAt is when each thing a running run holds was first held, and
 	// opened when the engine opened, since when the hub has heard every end
 	// of a turn of the sessions it lists.
@@ -246,9 +248,8 @@ func (e *Engine) Run(ctx context.Context) {
 	for {
 		var due <-chan time.Time
 		var wake *time.Timer
-		at := e.due(time.Now())
-		if !at.IsZero() {
-			wake = time.NewTimer(time.Until(at))
+		if at := e.next(); !at.IsZero() {
+			wake = time.NewTimer(max(0, time.Until(at)))
 			due = wake.C
 		}
 		select {
@@ -262,9 +263,6 @@ func (e *Engine) Run(ctx context.Context) {
 			e.pass()
 		case f := <-e.reqs:
 			f()
-			if !at.IsZero() && !time.Now().Before(at) {
-				e.pass()
-			}
 		}
 		if wake != nil {
 			wake.Stop()
@@ -272,12 +270,15 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// due returns the earliest time after now at which time alone changes a run
-// kept, as Due says, zero when there is none.
-func (e *Engine) due(now time.Time) time.Time {
+// next returns when the engine is next to pass for time alone: the earliest
+// time, as a run's Due says, that no pass has yet begun at or after. It is
+// worked out afresh after everything the engine does, so that every due time
+// is followed by a pass begun no earlier than it: one already past is due at
+// once, never skipped. It is zero when no run is due.
+func (e *Engine) next() time.Time {
 	var at time.Time
 	for _, r := range e.runs {
-		if d := r.Due(); d.After(now) && (at.IsZero() || d.Before(at)) {
+		if d := r.Due(); d.After(e.passed) && (at.IsZero() || d.Before(at)) {
 			at = d
 		}
 	}
@@ -690,6 +691,7 @@ func (e *Engine) call(f func() error) error {
 // pass steps each run that may have something to do, and reports whether
 // any changed.
 func (e *Engine) pass() bool {
+	e.passed = time.Now()
 	for _, res := range e.results {
 		if res.again != nil {
 			res.again()

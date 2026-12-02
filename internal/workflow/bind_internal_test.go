@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/store"
 	"github.com/jefflinse/slorp/internal/testdb"
 )
 
@@ -212,5 +215,90 @@ func TestAQuietEngineWakesForAStoppedRunsDeadline(t *testing.T) {
 func TestAQuietEngineMissesNoDeadlineThatPassesWhileItDoesARequest(t *testing.T) {
 	if !quietDeadline(t, func(due time.Time) { time.Sleep(time.Until(due) + 50*time.Millisecond) }) {
 		t.Error("the stopped run's start was not given up on once a request outlasted its deadline")
+	}
+}
+
+// slowStore keeps runs in a store, taking until after a time to keep the run
+// by an id the first time it is kept.
+type slowStore struct {
+	*store.Store
+	id    string
+	until time.Time
+	once  sync.Once
+}
+
+func (s *slowStore) PutAll(docs ...store.Doc) error {
+	if slices.ContainsFunc(docs, func(d store.Doc) bool { return d.ID == s.id }) {
+		s.once.Do(func() { time.Sleep(time.Until(s.until)) })
+	}
+	return s.Store.PutAll(docs...)
+}
+
+func TestAQuietEngineMissesNoDeadlineThatPassesWhileItDoesAPass(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	now := time.Now()
+	soon, past := now.Add(-unlisted+time.Second), now.Add(-unlisted-time.Minute)
+	slow := &slowStore{Store: st, until: soon.Add(unlisted + 50*time.Millisecond)}
+	e, err := Open(Parts{Hub: quiet{h}, Knowledge: k, Store: slow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	starting := func(id string, returned time.Time, begun time.Time) {
+		t.Helper()
+		r := Run{ID: id, State: Stopped, StartedAt: begun, EndedAt: begun, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
+			Nodes: map[string]*NodeRun{"a": {State: Starting, Job: "j-" + id, Returned: returned, Message: Message{ID: "m-" + id, SentAt: returned}}}}
+		if _, err := e.keep(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	starting("rA", soon, now)
+	starting("rB", past, now.Add(-time.Hour))
+	e.publish()
+	slow.id = "rB"
+	ticks, unsubscribe := h.Subscribe()
+	defer unsubscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	stop := time.After(10 * time.Second)
+	for {
+		if got, _ := e.Get("rA"); got.Nodes["a"].State == Resting {
+			return
+		}
+		select {
+		case <-ticks:
+		case <-stop:
+			got, _ := e.Get("rB")
+			t.Fatalf("run A's start was not given up on, its deadline passing while the engine kept run B, which is %s", got.Nodes["a"].State)
+		}
+	}
+}
+
+func TestADueTimeAPassHasSeenIsNotDueAgain(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	e, err := Open(Parts{Hub: quiet{hub.New(k, st)}, Knowledge: k, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-unlisted - time.Minute)
+	r := Run{ID: "r1", State: Stopped, StartedAt: past, EndedAt: past, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
+		Nodes: map[string]*NodeRun{"a": {State: Starting, Job: "j1", Returned: past, Message: Message{ID: "m1", SentAt: past}}}}
+	if _, err := e.keep(r); err != nil {
+		t.Fatal(err)
+	}
+	e.await("r1", DoStart, hub.Session{}).node = "a"
+	if at := e.next(); at.IsZero() || at.After(time.Now()) {
+		t.Fatalf("before any pass, the engine is next due at %v, want at once", at)
+	}
+	e.pass()
+	if got := e.runs["r1"].Nodes["a"].State; got != Starting {
+		t.Fatalf("the node whose start is under way is %s, want it still starting", got)
+	}
+	if at := e.next(); !at.IsZero() {
+		t.Errorf("once a pass has seen its due time, the engine is next due at %v, want never, so that it does not pass again and again", at)
 	}
 }
