@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -397,7 +398,10 @@ func TestCheckPluginAsksAgainSoonerAfterAFailure(t *testing.T) {
 	st := testdb.Open(t)
 	a := &Adapter{Hub: hub.New(testdb.KB(t, st), st), Bin: bin, Updates: 24 * time.Hour}
 	a.checkPlugin(context.Background())
-	eventually(t, "the marketplace fetched", func() bool { return asked(calls) == 1 })
+	// Listing the marketplace is the last the check has Claude Code do.
+	eventually(t, "the marketplace listed", func() bool {
+		return asked(calls) == 1 && slices.ContainsFunc(calls(), func(c string) bool { return strings.HasSuffix(c, "|plugin|marketplace|list|--json") })
+	})
 	a.offer.Lock()
 	wait := time.Until(a.offer.again)
 	a.offer.Unlock()

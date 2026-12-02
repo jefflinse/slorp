@@ -14,7 +14,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,12 +121,12 @@ func (a *Adapter) roster(ctx context.Context, all bool) ([]agentRow, error) {
 	if all {
 		args = append(args, "--all")
 	}
-	out, err := exec.CommandContext(ctx, a.Bin, args...).Output()
+	out, err := a.run(ctx, launchTimeout, "", args...)
 	if err != nil {
 		return nil, err
 	}
 	var rows []agentRow
-	return rows, json.Unmarshal(out, &rows)
+	return rows, json.Unmarshal([]byte(out), &rows)
 }
 
 // poll hands the hub the sessions Claude Code has open. What it hands over

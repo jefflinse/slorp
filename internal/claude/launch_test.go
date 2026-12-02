@@ -325,10 +325,15 @@ echo 'backgrounded · 3e14f875'`
 	}
 }
 
+// loaded bounds a wait for what a fixture lets happen at once, with room for
+// a machine under load; it is less than launchTimeout, by which a command
+// that was never let go would end anyway.
+const loaded = 10 * time.Second
+
 // waitFor waits for the file path to exist.
 func waitFor(t *testing.T, path string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(loaded); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
@@ -338,19 +343,48 @@ func waitFor(t *testing.T, path string) {
 	}
 }
 
+// closed reports whether done closes within loaded.
+func closed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-time.After(loaded):
+		return false
+	}
+}
+
+// untilGo is a fixture's shell line that waits, for at most 30 s, for the
+// file "go" beside the fixture, or for the fixture to be gone.
+const untilGo = `d="$(dirname "$0")"; i=0; while [ -d "$d" ] && [ ! -e "$d/go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done`
+
+// letGo returns what lets go a fixture in dir waiting untilGo, and lets it go
+// when the test ends.
+func letGo(t *testing.T, dir string) func() {
+	release := func() { os.WriteFile(filepath.Join(dir, "go"), nil, 0o600) }
+	t.Cleanup(release)
+	return release
+}
+
+// listing returns a fixture's shell line that has the roster beside it list
+// rows, whole, as a reading of it never sees it half written.
+func listing(rows string) string {
+	return `d="$(dirname "$0")"; echo '` + rows + `' > "$d/roster.next" && mv "$d/roster.next" "$d/roster"`
+}
+
 func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
 	old := listedWait
 	listedWait = 50 * time.Millisecond
 	t.Cleanup(func() { listedWait = old })
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
-	// The roster marks each reading of it; a launch lists its session, marks
-	// that it has begun, and finishes once told to go.
+	// A launch lists its session, marks that it has begun, and finishes once
+	// let go.
 	roster := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"}]`
 	both := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"},{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]`
-	script := "#!/bin/sh\nd=\"$(dirname \"$0\")\"\n" +
-		"if [ \"$1 $2\" = \"agents --json\" ]; then cat \"$d/roster\"; touch \"$d/listed\"; exit 0; fi\n" +
-		"echo '" + both + "' > \"$d/roster\"; touch \"$d/started\"; while [ ! -e \"$d/go\" ]; do sleep 0.01; done; echo 'backgrounded · 3e14f875'\n"
+	script := "#!/bin/sh\n" +
+		"if [ \"$1 $2\" = \"agents --json\" ]; then cat \"" + dir + "/roster\"; exit 0; fi\n" +
+		listing(both) + "\ntouch \"" + dir + "/started\"\n" + untilGo + "\necho 'backgrounded · 3e14f875'\n"
+	release := letGo(t, dir)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -388,11 +422,16 @@ func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
 		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
 	}()
 	waitFor(t, filepath.Join(dir, "started"))
-	os.Remove(filepath.Join(dir, "listed"))
 	polled := make(chan error, 1)
 	go func() { polled <- a.poll(context.Background()) }()
-	waitFor(t, filepath.Join(dir, "listed"))
-	time.Sleep(100 * time.Millisecond)
+	// A poll waiting for the launch to let the roster go keeps any new
+	// reader out, and it waits only once it has read the roster.
+	for deadline := time.Now().Add(loaded); a.launching.TryRLock(); time.Sleep(time.Millisecond) {
+		a.launching.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the poll never waited for the launch")
+		}
+	}
 
 	// The turn ends while the poll waits: Claude Code writes the answer to
 	// the transcript, and then the plugin tells the hub of it.
@@ -401,9 +440,7 @@ func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
 		s.LastReply = "new answer"
 		s.End(hub.Ended{Turn: "t2", Answer: "new answer", Outcome: hub.EndAnswered, At: time.Now()})
 	})
-	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	<-launched
 	if err := <-polled; err != nil {
 		t.Fatal(err)
@@ -417,71 +454,115 @@ func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
 }
 
 func TestALaunchHoldsTheRosterBackOnlyUntilItsJobIsKnown(t *testing.T) {
+	old := gateLimit
+	gateLimit = time.Minute
+	t.Cleanup(func() { gateLimit = old })
 	st := testdb.Open(t)
 	h := hub.New(testdb.KB(t, st), st)
 	h.Rostered(Agent)
-	// Claude Code names the job, starts a process that holds its output
-	// open, and is a while yet exiting itself.
-	body := `echo '[{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]' > "$(dirname "$0")/roster"
-sleep 0.3
-echo 'backgrounded · 3e14f875'
-sleep 3 &
-sleep 1.5`
+	// Claude Code lists the session and names its job, and does not exit
+	// until let go.
+	body := listing(`[{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]`) +
+		"\necho 'backgrounded · 3e14f875'\n" + untilGo
 	bin, _ := fakeClaude(t, `[]`, body)
+	release := letGo(t, filepath.Dir(bin))
 	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
 	ctx, stop := context.WithCancel(context.Background())
-	began := time.Now()
-	listed := make(chan time.Duration, 1)
+	listed := make(chan struct{})
+	polled := make(chan struct{})
 	go func() {
+		defer close(polled)
 		for ctx.Err() == nil {
 			a.poll(ctx)
 			if slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "3e14f875-full" }) {
-				listed <- time.Since(began)
+				close(listed)
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	if id, err := a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "3e14f875-full" {
-		t.Fatalf("Start = %q, %v", id, err)
+	var id string
+	var err error
+	launched := make(chan struct{})
+	go func() {
+		defer close(launched)
+		id, err = a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	}()
+	if !closed(listed) {
+		t.Errorf("the session was not listed within %v of a launch naming its job while still running", loaded)
 	}
-	var after time.Duration
-	select {
-	case after = <-listed:
-	case <-time.After(5 * time.Second):
-	}
+	release()
 	stop()
-	if after == 0 || after > 1200*time.Millisecond {
-		t.Errorf("the session was listed %v after a launch began that named its job at 0.3 s, want the roster held back only until then", after)
+	<-polled
+	<-launched
+	if err != nil || id != "3e14f875-full" {
+		t.Errorf("Start = %q, %v", id, err)
 	}
 }
 
 func TestCommandsDoNotWaitForWhatTheyLeaveRunning(t *testing.T) {
-	bin, _ := fakeClaude(t, `[]`, "sleep 2 &\nexit 0")
-	began := time.Now()
-	if err := (&Adapter{Bin: bin}).Stop(context.Background(), "3e14f875"); err != nil {
-		t.Errorf("Stop = %v, want success", err)
+	// Each command leaves behind a process holding its output open until
+	// the test ends.
+	leaving := func(roster, then string) *Adapter {
+		bin, _ := fakeClaude(t, roster, "( "+untilGo+" ) &\n"+then)
+		letGo(t, filepath.Dir(bin))
+		return &Adapter{Bin: bin}
 	}
-	if took := time.Since(began); took > time.Second {
-		t.Errorf("Stop took %v, want it not to wait for what the command left running", took)
+	within := func(what string, do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			do()
+		}()
+		if !closed(done) {
+			t.Errorf("%s did not return within %v while what it left running went on", what, loaded)
+		}
 	}
 
-	bin, _ = fakeClaude(t, `[{"id":"3e14f875","sessionId":"3e14f875-full"}]`, "echo 'backgrounded · 3e14f875'\nsleep 2 &")
-	began = time.Now()
-	if id, err := (&Adapter{Bin: bin}).Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "3e14f875-full" {
-		t.Errorf("Start = %q, %v; want the session it started", id, err)
-	}
-	if took := time.Since(began); took > time.Second {
-		t.Errorf("Start took %v, want it not to wait for what the command left running", took)
-	}
+	a := leaving(`[]`, "exit 0")
+	within("Stop", func() {
+		if err := a.Stop(context.Background(), "3e14f875"); err != nil {
+			t.Errorf("Stop = %v, want success", err)
+		}
+	})
+	a = leaving(`[{"id":"3e14f875","sessionId":"3e14f875-full"}]`, "echo 'backgrounded · 3e14f875'")
+	within("Start", func() {
+		if id, err := a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "3e14f875-full" {
+			t.Errorf("Start = %q, %v; want the session it started", id, err)
+		}
+	})
+	a = leaving(`[]`, "echo 'not logged in' >&2; exit 1")
+	within("a failed Start", func() {
+		if _, err := a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err == nil || err.Error() != "not logged in" {
+			t.Errorf("Start error = %v, want what claude wrote", err)
+		}
+	})
+}
 
-	bin, _ = fakeClaude(t, `[]`, "sleep 2 &\necho 'not logged in' >&2; exit 1")
-	began = time.Now()
-	if _, err := (&Adapter{Bin: bin}).Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err == nil || err.Error() != "not logged in" {
-		t.Errorf("Start error = %v, want what claude wrote", err)
+func TestAPollDoesNotWaitForWhatTheRosterLeavesRunning(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	letGo(t, dir)
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\n( " + untilGo + " ) &\n" +
+		`echo '[{"id":"aaa00000","kind":"interactive","status":"idle","sessionId":"aaa"}]'` + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if took := time.Since(began); took > time.Second {
-		t.Errorf("a failed Start took %v, want it not to wait for what the command left running", took)
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = a.poll(context.Background())
+	}()
+	if !closed(done) {
+		t.Fatalf("a poll did not return within %v while what the roster left running went on", loaded)
+	}
+	if err != nil || len(h.Sessions()) != 1 {
+		t.Errorf("poll = %v with %d sessions, want the one the roster listed", err, len(h.Sessions()))
 	}
 }
 
@@ -495,27 +576,35 @@ func TestALaunchHoldsTheRosterBackForAtMostALimit(t *testing.T) {
 	st := testdb.Open(t)
 	h := hub.New(testdb.KB(t, st), st)
 	h.Rostered(Agent)
-	// Claude Code is slow to name its job, and another session opens.
-	body := `echo '[{"id":"other","kind":"background","sessionId":"other-full","state":"working"}]' > "$(dirname "$0")/roster"
-sleep 1.5
-echo 'backgrounded · 3e14f875'`
+	// Another session opens, and Claude Code names no job until let go.
+	body := listing(`[{"id":"other","kind":"background","sessionId":"other-full","state":"working"}]`) +
+		"\ntouch \"$d/started\"\n" + untilGo + "\necho 'backgrounded · 3e14f875'"
 	bin, _ := fakeClaude(t, `[]`, body)
+	dir := filepath.Dir(bin)
+	release := letGo(t, dir)
 	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
 	launched := make(chan struct{})
 	go func() {
 		defer close(launched)
 		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
 	}()
-	time.Sleep(100 * time.Millisecond)
-	began := time.Now()
-	if err := a.poll(context.Background()); err != nil {
-		t.Fatal(err)
+	waitFor(t, filepath.Join(dir, "started"))
+	var err error
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		err = a.poll(context.Background())
+	}()
+	if !closed(polled) {
+		t.Errorf("a poll was held back %v by a launch that named no job, want no longer than the limit", loaded)
 	}
-	if took := time.Since(began); took > time.Second {
-		t.Errorf("a poll waited %v behind a launch, want no longer than the limit", took)
+	release()
+	<-polled
+	<-launched
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "other-full" }) {
 		t.Error("the poll did not hand over the roster")
 	}
-	<-launched
 }
