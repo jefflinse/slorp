@@ -728,7 +728,7 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		if i >= 0 {
 			o, ends := open[i], open[i].Ends
 			waiting := o.Status == hub.Waiting || o.Pending != nil
-			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch, Prompt: o.LastPrompt, Prompted: o.PromptAt, Turned: o.TurnAt,
+			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch, Prompt: o.LastPrompt, Prompted: o.PromptAt, Turned: o.TurnAt, Untold: o.TurnUntold, Agent: o.Agent,
 				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: ends, Heard: e.opened}
 			if o.Heard.After(s.Heard) {
 				s.Heard = o.Heard

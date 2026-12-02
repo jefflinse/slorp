@@ -225,3 +225,18 @@ func TestATurnEndASnapshotFilesKeepsItsReplyOverARead(t *testing.T) {
 		t.Errorf("reply %q, %s; want the end the snapshot filed, idle", s.LastReply, s.Status)
 	}
 }
+
+func TestATurnStartSaysWhetherItToldWhatBeganItAcrossRosterReads(t *testing.T) {
+	a, h, _ := claude.Transcribed(t, claude.User("go"))
+	tell := bridge(t, h)
+	tell("turn.start", "", "t1")
+	claude.PollNow(t, a)
+	if s := session(h); !s.TurnUntold || s.TurnAt.IsZero() {
+		t.Errorf("untold %v at %v, want a turn begun telling nothing of what began it", s.TurnUntold, s.TurnAt)
+	}
+	tell("turn.start", "next", "t2")
+	claude.PollNow(t, a)
+	if s := session(h); s.TurnUntold {
+		t.Error("a turn begun with a prompt is taken as begun telling nothing")
+	}
+}

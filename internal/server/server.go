@@ -1363,7 +1363,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
 				s.Saying = nil
 				s.Tell(hub.TellsStatus)
-				s.TurnAt = now
+				s.TurnAt, s.TurnUntold = now, in.Text == ""
 				if in.At > 0 {
 					s.TurnAt = time.UnixMilli(in.At)
 				}

@@ -32,8 +32,7 @@ const (
 
 	maxFirstRead = 64 << 20
 	// originRead is how much of a transcript is read for where it began.
-	originRead  = 16 << 20
-	promptLimit = 8000
+	originRead = 16 << 20
 	// exchangeReply is how much of an answer Exchanges keeps, in runes.
 	exchangeReply = hub.ReplyLimit
 )
@@ -454,12 +453,12 @@ func (t *tail) apply(line []byte) {
 	case "last-prompt":
 		// Claude Code's own note of the prompt is cut short and untimed, so
 		// it stands in only for a prompt that was not read from its entry.
-		if said := head(e.LastPrompt, promptLimit); said != "" && !cutFrom(said, t.lastPrompt) {
+		if said := hub.PromptHead(e.LastPrompt); said != "" && !cutFrom(said, t.lastPrompt) {
 			t.lastPrompt, t.promptAt = said, time.Time{}
 		}
 	case "user":
 		if text := e.said(); text != "" {
-			t.lastPrompt = head(text, promptLimit)
+			t.lastPrompt = hub.PromptHead(text)
 			t.promptAt, _ = time.Parse(time.RFC3339, e.Timestamp)
 			t.said, t.saidEarlier = nil, 0
 		}
@@ -547,7 +546,7 @@ func (a *Adapter) Exchanges(sessionID string, limit int) ([]hub.Exchange, error)
 			out = append(out, hub.Exchange{At: c.At, Compacted: c})
 		} else if text := e.said(); text != "" {
 			at, _ := time.Parse(time.RFC3339, e.Timestamp)
-			out = append(out, hub.Exchange{At: at, Prompt: head(text, promptLimit)})
+			out = append(out, hub.Exchange{At: at, Prompt: hub.PromptHead(text)})
 			asked = len(out) - 1
 		} else if e.Type == "assistant" && !e.IsSidechain && asked >= 0 {
 			if text := assistantText(e.Message.Content); text != "" {

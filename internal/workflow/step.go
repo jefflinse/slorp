@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/hub"
@@ -45,9 +44,13 @@ type Seen struct {
 	// works in and the branch it is on.
 	Name, Dir, Branch string
 	// Prompt is what it was last told, at Prompted, zero when not known, and
-	// Turned when it last began a turn, told or not, zero when not known.
+	// Turned when it last began a turn, told or not, zero when not known;
+	// Untold is whether that turn's start told nothing of what began it, and
+	// Agent the agent it is a session of.
 	Prompt           string
 	Prompted, Turned time.Time
+	Untold           bool
+	Agent            string
 	// Waiting, Failed and Closed are whether it waits on the user, has
 	// failed, or has closed, and Idle whether it is known to be in no turn.
 	Waiting, Failed, Closed, Idle bool
@@ -450,18 +453,14 @@ func (r Run) Due() time.Time {
 // toldOther reports whether a session was told something since m was sent
 // that is not m, or began a turn since m was sent telling nothing of what
 // began it, so that the turn it is in is not the one m began. What it was
-// told is m when the two are the same or, where an agent cut what it was
-// told, when m begins with what is left of it, any mark taken off. A prompt
-// was cut only where what is left is at least hub.PromptLimit UTF-16 units,
-// the least any agent or bridge keeps of one it cuts.
+// told is m only when it is one of the forms hub.PromptsAs gives of m for
+// the session's agent, the space round each aside.
 func toldOther(s Seen, m Message) bool {
-	if s.Turned.After(m.SentAt) && s.Turned.After(s.Prompted) {
+	if s.Untold && s.Turned.After(m.SentAt) {
 		return true
 	}
-	told, text := strings.TrimSpace(s.Prompt), strings.TrimSpace(m.Text)
-	left := strings.TrimSpace(strings.TrimSuffix(told, "…"))
-	cut := len(utf16.Encode([]rune(left))) >= hub.PromptLimit
-	same := told != "" && (told == text || cut && strings.HasPrefix(text, left))
+	told := strings.TrimSpace(s.Prompt)
+	same := told != "" && slices.ContainsFunc(hub.PromptsAs(s.Agent, m.Text), func(p string) bool { return strings.TrimSpace(p) == told })
 	return s.Prompted.After(m.SentAt) && !same
 }
 

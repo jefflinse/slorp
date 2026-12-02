@@ -635,7 +635,7 @@ func (a *Adapter) fill(r *record, s *hub.Session) {
 	r.file(s)
 	if v.prompt != "" {
 		if !v.promptAt.Before(s.PromptAt) {
-			s.LastPrompt, s.PromptAt = head(v.prompt, 8000), v.promptAt
+			s.LastPrompt, s.PromptAt = hub.PromptHead(v.prompt), v.promptAt
 		}
 		var dropped int
 		s.Said, dropped = hub.Kept(v.said)

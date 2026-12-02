@@ -1514,7 +1514,7 @@ func TestBindingAndStopReadWhatTheHubHoldsAtOneMoment(t *testing.T) {
 func TestStopLeavesASessionThatBeganATurnOfItsOwnSinceTheRunsMessage(t *testing.T) {
 	r := newRig(t)
 	id := r.begin(r.loop(1, "cc"), "the task")
-	r.h.Apply("claude", "cc_1", func(s *hub.Session) { s.Status, s.TurnAt = hub.Working, time.Now().Add(time.Second) })
+	r.h.Apply("claude", "cc_1", func(s *hub.Session) { s.Status, s.TurnAt, s.TurnUntold = hub.Working, time.Now().Add(time.Second), true })
 	r.e.Settle()
 	if err := r.e.Stop(id); err != nil {
 		t.Fatal(err)
