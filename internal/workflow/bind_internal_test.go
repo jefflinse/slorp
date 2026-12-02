@@ -144,7 +144,7 @@ func TestAStartUnderWayKeepsItsRunFromBeingTrimmedAndIsRefusedWithoutIt(t *testi
 	done := make(chan struct{})
 	go func() { e.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	if err := e.name(res, hub.Session{ID: "s1"}, true); err == nil {
+	if err := e.name(res, hub.Session{ID: "s1"}, beforeDispatch); err == nil {
 		t.Error("a launch whose run is gone was let go on")
 	}
 }

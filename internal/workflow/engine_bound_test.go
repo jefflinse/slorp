@@ -1673,3 +1673,23 @@ func TestARunsReplyKeptBeforeItsSenderWasKeptIsItsOnceSlorpOpens(t *testing.T) {
 		t.Errorf("after opening, the fix kept without its sender is from %q, want the run whose node names it", got.FromRun)
 	}
 }
+
+func TestASessionStartedWhoseRunCannotBeSavedAcceptingItIsKeptAndNotStartedAgain(t *testing.T) {
+	r := newRig(t)
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.Session == "cc_1" })
+	id := r.begin(r.loop(1, "cc"), "the task")
+	if held := r.run(id).Held; len(held) > 0 {
+		t.Errorf("while its run could not be saved accepting the session, the run holds %+v, offering to start another", held)
+	}
+	r.led.failing(nil)
+	r.e.Settle()
+	if n := r.node(id, "impl"); n.Session != "cc_1" || n.State != workflow.Working || len(r.run(id).Held) > 0 {
+		t.Errorf("once its run could be saved, the implementer is %s on %q, the run holding %+v; want it working on the session started", n.State, n.Session, r.run(id).Held)
+	}
+	r.cc.mu.Lock()
+	started := r.cc.n
+	r.cc.mu.Unlock()
+	if started != 1 {
+		t.Errorf("%d Claude Code sessions were started, want one", started)
+	}
+}

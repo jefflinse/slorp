@@ -835,13 +835,13 @@ func (e *Engine) perform(r Run, acts []Act) {
 			e.beside(func(ctx context.Context) func() {
 				outer := ctx
 				ctx = hub.WithLaunchCheckpoint(ctx, func(id string) error {
-					if err := e.name(res, hub.Session{ID: id}, true); err != nil {
+					if err := e.name(res, hub.Session{ID: id}, beforeDispatch); err != nil {
 						return err
 					}
 					return hub.CheckpointLaunch(outer, id)
 				})
-				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.name(res, hub.Session{ID: id, Job: job}, false) })
-				ctx = hub.WithLaunchAccept(ctx, func(id, job string) error { return e.name(res, hub.Session{ID: id, Job: job}, true) })
+				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.name(res, hub.Session{ID: id, Job: job}, reported) })
+				ctx = hub.WithLaunchAccept(ctx, func(id, job string) error { return e.name(res, hub.Session{ID: id, Job: job}, started) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
 					res.taken = res.taken || e.taken(res, hub.Session{ID: id, Job: job})
@@ -1039,27 +1039,43 @@ func (e *Engine) land() bool {
 	return changed
 }
 
+// How a launch names its session to the run starting it.
+const (
+	// beforeDispatch is at its checkpoint, before its first prompt goes,
+	// where it can be refused for anything.
+	beforeDispatch = iota
+	// started is once it has started the session, where it is refused a
+	// session another run has, or a run that is gone.
+	started
+	// reported is by the job it reports, where it cannot be refused.
+	reported
+)
+
 // name has the engine's goroutine record what a launcher has named of the
 // session res is starting, beside what it named before, and keep the run
-// naming it. A launch that can still be refused is refused, with the error,
-// when the run is gone or cannot be kept naming it; one that cannot be is
-// kept naming it once the run can be.
-func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
+// naming it, the launch naming it as how says. A launch that can be refused
+// is refused, with the error, a session another node or launch names; one
+// before its dispatch is refused too when the run is gone or cannot be kept
+// naming the session, and one that has started it, when the run is gone. One
+// that has started it is otherwise taken, the session the run's, kept with
+// the run by what came of the start. One reported is kept naming the session
+// once the run can be.
+func (e *Engine) name(res *result, named hub.Session, how int) error {
 	return e.call(func() error {
 		if e.taken(res, named) {
-			res.taken, res.refused = true, refuse
-			if refuse {
+			res.taken, res.refused = true, how != reported
+			if how != reported {
 				return errTaken
 			}
 			return nil
 		}
 		res.session.ID, res.session.Job = cmp.Or(named.ID, res.session.ID), cmp.Or(named.Job, res.session.Job)
 		launched := func(r Run) (Run, []Act) { return Launched(r, res.node, named.ID, named.Job), nil }
-		if !refuse {
+		if how == reported {
 			e.came(e.await(res.run, "", named), launched)
 			return nil
 		}
-		if _, err := e.apply(res.run, launched); err != nil {
+		if _, err := e.apply(res.run, launched); err != nil && (how == beforeDispatch || errors.Is(err, ErrNoSuchRun)) {
 			res.refused = true
 			return err
 		}
