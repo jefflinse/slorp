@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jefflinse/slorp/internal/claude"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
@@ -666,5 +668,14 @@ func TestARunsSessionIsStoppedByTheJobTheRunKeptWhateverIsListed(t *testing.T) {
 	}
 	if !slices.Equal(l.jobs, []string{"J7"}) {
 		t.Errorf("stopped %q, want the job the run kept", l.jobs)
+	}
+}
+
+func TestAProfilesSessionsStartOnTheAgentItsEngineNames(t *testing.T) {
+	for _, engine := range []string{"", kb.EngineClaude, kb.EngineLocal, kb.EngineOpenCode, kb.EngineCodex} {
+		in := ProfileRequest(kb.Profile{Engine: engine}, "/work", "", "", "go")
+		if got := cmp.Or(in.Agent, claude.Agent); got != kb.AgentOf(engine) {
+			t.Errorf("a %q profile starts on %q, and kb.AgentOf says %q", engine, got, kb.AgentOf(engine))
+		}
 	}
 }

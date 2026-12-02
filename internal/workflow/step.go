@@ -778,7 +778,7 @@ func (r *Run) agent(node string) string {
 	if n := r.Nodes[node]; n != nil && n.Bound {
 		return n.Agent
 	}
-	return cmp.Or(r.profile(node).Engine, kb.EngineClaude)
+	return kb.AgentOf(r.profile(node).Engine)
 }
 
 // first is the id of the nth message that starts a session for a node: the

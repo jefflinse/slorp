@@ -886,3 +886,22 @@ func TestAStopActsOnTheJobTheRunKeptAndHoldsTheSessionUntilItIsSeenToGo(t *testi
 		}
 	})
 }
+
+func TestStoppingARunStopsANodeOnTheLocalModelThroughClaudeCode(t *testing.T) {
+	r := newRig(t)
+	r.h.SetSummarizer(hub.Summarizer{Model: "lab/local"})
+	profile, err := r.k.AddProfile(kb.Profile{Name: "lm", Engine: kb.EngineLocal, PermissionMode: kb.PermissionAcceptEdits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.id["lm"] = profile
+	id := r.begin(r.loop(1, "lm"), "the task")
+	if n := r.node(id, "impl"); n.State != workflow.Working || n.Job != "cc-job-1" {
+		t.Fatalf("the implementer is %s as %q, want it working on Claude Code", n.State, n.Job)
+	}
+	if err := r.e.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	equal(t, "stopped", r.cc.halted(), []string{"cc-job-1"})
+}

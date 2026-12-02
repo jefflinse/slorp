@@ -17,6 +17,17 @@ const (
 	EngineLocal    = "local"
 )
 
+// AgentOf returns the agent a profile on engine starts its sessions on:
+// OpenCode's or Codex's for theirs, and Claude Code's for its own, the local
+// model's and none.
+func AgentOf(engine string) string {
+	switch engine {
+	case EngineOpenCode, EngineCodex:
+		return engine
+	}
+	return EngineClaude
+}
+
 // What a profile may set of how its session asks before acting: Claude Code's
 // permission modes, of which a local profile takes PermissionAcceptEdits
 // alone, and Codex's sandboxes and approvals. Empty, for each, leaves it to
