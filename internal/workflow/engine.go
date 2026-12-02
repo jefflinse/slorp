@@ -723,7 +723,8 @@ func (e *Engine) perform(r Run, acts []Act) {
 						switch {
 						case err == nil:
 							return Started(r, a.Node, id, job, time.Now())
-						case !res.refused && (id != "" || job != "") && errors.Is(err, hub.ErrLifecycleUnknown):
+						case !res.refused && (res.session.ID != "" || res.session.Job != "") && errors.Is(err, hub.ErrLifecycleUnknown):
+							id, job := cmp.Or(id, res.session.ID), cmp.Or(job, res.session.Job)
 							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", err)
 							return StartedUnknown(r, a.Node, id, job, time.Now())
 						}

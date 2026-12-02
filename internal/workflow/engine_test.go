@@ -162,8 +162,10 @@ type managed struct {
 	fail          error
 	published     func(id string)
 	// unknown has each start say, once its session is open, that how its
-	// first message went is not known, as Codex does of a lost answer.
-	unknown bool
+	// first message went is not known, as Codex does of a lost answer, and
+	// unnamed fail so before its checkpoint, as Codex does when the
+	// permissions checkpoint before the engine's fails.
+	unknown, unnamed bool
 	// stopping, while set, keeps each stop waiting, having said on stopEntered
 	// that it began.
 	stopping, stopEntered chan struct{}
@@ -178,7 +180,7 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id := fmt.Sprintf("%s_%d", l.agent, l.n)
 	l.started, l.runtime = append(l.started, s), append(l.runtime, hub.RuntimeStart(ctx))
-	hold, entered, fail, published, unknown := l.hold, l.entered, l.fail, l.published, l.unknown
+	hold, entered, fail, published, unknown, unnamed := l.hold, l.entered, l.fail, l.published, l.unknown, l.unnamed
 	l.mu.Unlock()
 	if hold != nil {
 		entered <- struct{}{}
@@ -189,6 +191,9 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	}
 	job := "job_" + id
 	l.r.given(id, s.Message)
+	if unnamed {
+		return id, fmt.Errorf("%w: the sandbox and approvals could not be kept", hub.ErrLifecycleUnknown)
+	}
 	if err := hub.CheckpointLaunch(ctx, id); err != nil {
 		return id, fmt.Errorf("%w: %w", hub.ErrLifecycleUnknown, err)
 	}
@@ -251,9 +256,12 @@ type claudeCode struct {
 	roster []hub.Session
 	// unlisted has each start return its session's id with the roster not
 	// yet listing it, and stale has a stop leave the roster listing it;
-	// stopped are the jobs stopped.
+	// stopped are the jobs stopped. exited, when set, is what each start
+	// fails with once it has reported its job and the roster lists it, as
+	// Claude Code exiting non-zero after it backgrounded the session.
 	unlisted, stale bool
 	stopped         []string
+	exited          error
 }
 
 func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -262,12 +270,18 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id, job := fmt.Sprintf("cc_%d", l.n), fmt.Sprintf("cc-job-%d", l.n)
 	l.jobs[job] = hub.Session{ID: id, Agent: "claude", Kind: "background", Job: job, Cwd: s.Dir, Name: s.Name, Status: hub.Working, LastPrompt: s.Prompt}
-	later, during, unlisted := l.later, l.during, l.unlisted
+	later, during, unlisted, exited := l.later, l.during, l.unlisted, l.exited
 	l.mu.Unlock()
 	l.r.given(id, s.Message)
 	hub.ReportLaunchJob(ctx, "", job)
 	if during != nil {
 		during()
+	}
+	if exited != nil {
+		if !unlisted {
+			l.list(job)
+		}
+		return "", exited
 	}
 	if later {
 		return "", nil

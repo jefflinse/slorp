@@ -58,18 +58,21 @@ func NewRunSessions(starter *Starter, history map[string]History) *RunSessions {
 // does from the act's profile, named and first told as the act says, with
 // the act's message as the id of what it is first told. startRuntime reaches
 // a Codex session alone. A Claude Code session launched and not filed, which
-// goes on all the same, is started; another, which could not be stopped and
-// is still open, is returned with an error wrapping hub.ErrLifecycleUnknown.
+// goes on all the same, is started. A launch that failed once it named its
+// session's job, of Claude Code's, whose roster may yet list it, or of
+// another agent's still open, is returned with an error wrapping
+// hub.ErrLifecycleUnknown.
 func (n *RunSessions) Start(ctx context.Context, a workflow.Act, dir, effort string, startRuntime bool) (string, string, error) {
 	in := ProfileRequest(a.Profile, dir, effort, a.Name, a.Text)
 	in.Message, in.StartRuntime = a.Message, startRuntime && in.Agent == codex.Agent
 	id, job, err := n.starter.Start(ctx, in)
+	isClaude := cmp.Or(in.Agent, claude.Agent) == claude.Agent
 	switch {
-	case !errors.Is(err, ErrNotFiled) || id == "" && job == "":
-	case cmp.Or(in.Agent, claude.Agent) == claude.Agent:
+	case err == nil || id == "" && job == "" || errors.Is(err, hub.ErrLifecycleUnknown):
+	case isClaude && errors.Is(err, ErrNotFiled):
 		slog.WarnContext(ctx, "a run's session was started and not filed", "session_id", id, "job", job, "error", err)
 		return id, job, nil
-	case slices.ContainsFunc(n.starter.hub.Sessions(), func(s hub.Session) bool { return s.ID == id || job != "" && s.Job == job }):
+	case isClaude && job != "", slices.ContainsFunc(n.starter.hub.Sessions(), func(s hub.Session) bool { return s.ID == id || job != "" && s.Job == job }):
 		return id, job, fmt.Errorf("%w: %w", hub.ErrLifecycleUnknown, err)
 	}
 	return id, job, err

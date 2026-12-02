@@ -2,6 +2,7 @@ package workflow_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -937,4 +938,59 @@ func TestStopLeavesAManualTurnAfterTheRunsTurnEndedAndTheHubForgotIt(t *testing.
 			}
 		})
 	}
+}
+
+func TestALaunchThatFailedAfterNamingItsSessionKeepsItUnsure(t *testing.T) {
+	t.Run("Claude Code exiting after it named the job", func(t *testing.T) {
+		r := newRig(t)
+		r.cc.exited = errors.New("claude exited 1")
+		id := r.begin(r.loop(1, "cc"), "the task")
+		n := r.node(id, "impl")
+		if n.Job != "cc-job-1" || n.State == workflow.Fresh || !n.MayHaveBegun || len(r.run(id).Held) > 0 {
+			t.Fatalf("the implementer is %s by job %q, may have begun %v, the run holding %+v; want it keeping the job, unsure", n.State, n.Job, n.MayHaveBegun, r.run(id).Held)
+		}
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		equal(t, "stopped", r.cc.halted(), nil)
+		if n := r.node(id, "impl"); n.Stuck != workflow.StuckUntold {
+			t.Errorf("the implementer, its start unsure, is stuck %q once stopped", n.Stuck)
+		}
+	})
+	t.Run("Claude Code exiting before its roster lists the job", func(t *testing.T) {
+		r := newRig(t)
+		r.cc.exited, r.cc.unlisted = errors.New("claude exited 1"), true
+		id := r.begin(r.loop(1, "cc"), "the task")
+		if n := r.node(id, "impl"); n.Job != "cc-job-1" || !n.MayHaveBegun || len(r.run(id).Held) > 0 {
+			t.Errorf("the implementer is %s by job %q, may have begun %v; want it keeping the job, unsure", n.State, n.Job, n.MayHaveBegun)
+		}
+	})
+	t.Run("its unsureness not yet kept when its session is listed", func(t *testing.T) {
+		r := newRig(t)
+		r.cc.exited = errors.New("claude exited 1")
+		r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.MayHaveBegun })
+		id := r.begin(r.loop(1, "cc"), "the task")
+		r.led.failing(nil)
+		r.e.Settle()
+		if n := r.node(id, "impl"); !n.MayHaveBegun {
+			t.Errorf("the implementer is %s and taken to have begun", n.State)
+		}
+	})
+	t.Run("Codex failing before the engine's checkpoint", func(t *testing.T) {
+		r := newRig(t)
+		r.cx.unnamed = true
+		codex := r.workflow(kb.Workflow{Name: "Codex", Entry: "a", Nodes: []kb.Node{{ID: "a", Profile: r.id["cx"]}}})
+		id, problems, err := r.e.Begin(codex, r.dir, "", "the task", nil, true)
+		if err != nil || len(problems) > 0 {
+			t.Fatal(problems, err)
+		}
+		r.e.Settle()
+		if n := r.node(id, "a"); n.State != workflow.Fresh || n.Session != "" {
+			t.Errorf("the node is %s on %q, want it fresh", n.State, n.Session)
+		}
+		if h := r.only(id, workflow.HeldFailed); h.Node != "a" {
+			t.Errorf("held %+v", h)
+		}
+	})
 }

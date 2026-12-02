@@ -119,10 +119,14 @@ func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 }
 
 // StartedUnknown returns the run once a node's session has begun at now as
-// Started has it, but with whether its first message reached it not known.
+// Started has it, but with whether its first message reached it not known,
+// which the node keeps whether its session is listed yet or not.
 func StartedUnknown(r Run, node, id, job string, now time.Time) (Run, []Act) {
+	if n := r.Nodes[node]; n == nil || n.State != Starting {
+		return r, nil
+	}
 	r, acts := Started(r, node, id, job, now)
-	if n := r.Nodes[node]; n != nil && n.State == Working {
+	if n := r.Nodes[node]; n.State != Fresh {
 		r = r.clone()
 		r.Nodes[node].MayHaveBegun = true
 	}
