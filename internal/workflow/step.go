@@ -54,6 +54,9 @@ type Seen struct {
 	// has heard every end of its turns since, zero when it cannot say.
 	Ends  []hub.Ended
 	Heard time.Time
+	// Launching is whether a start of the node's session is under way, or
+	// what came of it is not yet kept; nothing else is then seen of it.
+	Launching bool
 }
 
 // Act is something a run needs done outside it. A start's result comes back
@@ -108,7 +111,7 @@ func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 	}
 	r = r.clone()
 	n := r.Nodes[node]
-	n.Session, n.Job = id, cmp.Or(job, n.Job)
+	n.Session, n.Job, n.Returned = id, cmp.Or(job, n.Job), now
 	if id == "" {
 		return r, nil
 	}
@@ -445,7 +448,7 @@ func Pause(r Run) (Run, []Act) {
 // see takes in what is seen of a node's session at now.
 func (r *Run) see(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
-	if n == nil || n.State == Fresh {
+	if n == nil || n.State == Fresh || s.Launching {
 		return nil
 	}
 	if s.Listed && s.Session != "" {
@@ -482,11 +485,16 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 }
 
 // settle settles a stopped run's node on its way into a turn or in one: a
-// reply seen to have reached its session, or to have begun a turn that has
-// ended, has its node in that turn; one dropped, or whose session closed,
-// leaves it resting; and a node in a turn is settled as halt says.
+// start whose session is not listed unlisted after it returned leaves it
+// resting, stuck as StuckUntold; a reply seen to have reached its session, or
+// to have begun a turn that has ended, has its node in that turn; one
+// dropped, or whose session closed, leaves it resting; and a node in a turn
+// is settled as halt says.
 func (r *Run) settle(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
+	if n.State == Starting && !s.Listed && now.Sub(cmp.Or(n.Returned, n.Message.SentAt)) >= unlisted {
+		n.State, n.Stuck = Resting, StuckUntold
+	}
 	if n.State == Sending && n.Message.ID != "" {
 		_, ended := ownEnd(s.Ends, n.Message.ID)
 		switch {

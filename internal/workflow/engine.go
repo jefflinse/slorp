@@ -605,7 +605,11 @@ func (e *Engine) pass() bool {
 func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 	out := map[string]Seen{}
 	for id, n := range r.Nodes {
-		if n.State == Fresh || e.starting(r.ID, id) {
+		if e.starting(r.ID, id) {
+			out[id] = Seen{Launching: true}
+			continue
+		}
+		if n.State == Fresh {
 			continue
 		}
 		i := -1
@@ -833,10 +837,11 @@ func (res *result) names(s hub.Session) bool {
 	return res.session.ID != "" && res.session.ID == s.ID || res.session.Job != "" && res.session.Job == s.Job
 }
 
-// starting reports whether a start of a run's node is under way.
+// starting reports whether a start of a run's node is under way, or what came
+// of it is not yet kept.
 func (e *Engine) starting(run, node string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool {
-		return res.kind == DoStart && res.then == nil && res.run == run && res.node == node
+		return res.kind == DoStart && res.run == run && res.node == node
 	})
 }
 
@@ -888,8 +893,8 @@ func (e *Engine) land() bool {
 // name has the engine's goroutine record what a launcher has named of the
 // session res is starting, beside what it named before, and keep the run
 // naming it. A launch that can still be refused is refused, with the error,
-// when the run cannot be kept naming it; one that cannot be is kept naming it
-// once the run can be.
+// when the run is gone or cannot be kept naming it; one that cannot be is
+// kept naming it once the run can be.
 func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
 	return e.call(func() error {
 		res.session.ID, res.session.Job = cmp.Or(named.ID, res.session.ID), cmp.Or(named.Job, res.session.Job)
@@ -898,7 +903,7 @@ func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
 			e.came(e.await(res.run, "", named), launched)
 			return nil
 		}
-		if _, err := e.apply(res.run, launched); err != nil && !errors.Is(err, ErrNoSuchRun) {
+		if _, err := e.apply(res.run, launched); err != nil {
 			res.refused = true
 			return err
 		}
@@ -935,7 +940,8 @@ func (e *Engine) beside(work func(context.Context) func()) {
 	}()
 }
 
-// trim removes the runs that ended beyond the endedKept that ended last.
+// trim removes the runs that ended beyond the endedKept that ended last,
+// but for one an act of which is under way or not yet kept with it.
 func (e *Engine) trim() {
 	var over []Run
 	for _, r := range e.sorted() {
@@ -945,6 +951,9 @@ func (e *Engine) trim() {
 	}
 	slices.SortStableFunc(over, func(a, b Run) int { return b.EndedAt.Compare(a.EndedAt) })
 	for _, r := range over[min(len(over), endedKept):] {
+		if slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.run == r.ID }) {
+			continue
+		}
 		if err := e.p.Store.Delete(kind, r.ID); err != nil {
 			slog.Error("removing a run", "run", r.ID, "error", err)
 			continue

@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -98,5 +100,40 @@ func TestEveryPausedOrStoppedRunLetsGoOfASessionGivenToAnother(t *testing.T) {
 		if got := *e.runs[state].Nodes["a"]; !reflect.DeepEqual(got, n) {
 			t.Errorf("before it is kept, the run that is %s has its node %+v, want %+v", state, got, n)
 		}
+	}
+}
+
+func TestAStartUnderWayKeepsItsRunFromBeingTrimmedAndIsRefusedWithoutIt(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	e, err := Open(Parts{Hub: hub.New(k, st), Knowledge: k, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	keep := func(id, state string, ended time.Time) {
+		t.Helper()
+		r := Run{ID: id, State: state, StartedAt: ended, EndedAt: ended, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}}, Nodes: map[string]*NodeRun{"a": {State: Starting}}}
+		if _, err := e.keep(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep("held", Stopped, at)
+	res := e.await("held", DoStart, hub.Session{})
+	res.node = "a"
+	for i := range endedKept {
+		keep(fmt.Sprintf("r%d", i), Finished, at.Add(time.Duration(i+1)*time.Second))
+	}
+	e.trim()
+	if _, ok := e.runs["held"]; !ok {
+		t.Fatal("the run whose start is under way was trimmed")
+	}
+	delete(e.runs, "held")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if err := e.name(res, hub.Session{ID: "s1"}, true); err == nil {
+		t.Error("a launch whose run is gone was let go on")
 	}
 }

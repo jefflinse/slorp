@@ -148,6 +148,8 @@ type NodeRun struct {
 	// MayHaveBegun is whether a reply the run could not take back when it was
 	// paused may have begun a turn.
 	MayHaveBegun bool `json:"mayHaveBegun,omitempty"`
+	// Returned is when the start of its session returned, zero until it has.
+	Returned time.Time `json:"returned,omitzero"`
 	// Bound is whether the node's session was open before the run and was
 	// given to it, and not started by it, and Agent is that session's agent,
 	// by which the node is judged in place of its profile's.

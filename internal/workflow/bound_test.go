@@ -328,3 +328,31 @@ func TestStopLeavesANodeWhoseTurnTheRunKeptNoLongerReading(t *testing.T) {
 		t.Errorf("the node is %s, reading %v, stuck %q, and did %+v; want it resting, reading no more", n.State, n.Reading, n.Stuck, acts)
 	}
 }
+
+func TestAStoppedRunGivesUpOnAStartNeverListedAMinuteAfterItReturned(t *testing.T) {
+	returned := heard.Add(time.Hour)
+	stopped := func() workflow.Run {
+		r := workflow.Run{ID: "r1", State: workflow.Stopped, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
+			Nodes: map[string]*workflow.NodeRun{"a": {State: workflow.Starting, Message: workflow.Message{ID: "m1", SentAt: returned.Add(-time.Minute)}}}}
+		r, _ = workflow.Started(r, "a", "", "j1", returned)
+		return r
+	}
+	for _, tt := range []struct {
+		name  string
+		s     workflow.Seen
+		at    time.Duration
+		state string
+	}{
+		{"within the minute", workflow.Seen{}, 30 * time.Second, workflow.Starting},
+		{"past the minute", workflow.Seen{}, 61 * time.Second, workflow.Resting},
+		{"past the minute, its start not yet kept", workflow.Seen{Launching: true}, 61 * time.Second, workflow.Starting},
+	} {
+		r, acts := workflow.Step(stopped(), map[string]workflow.Seen{"a": tt.s}, returned.Add(tt.at))
+		if n := r.Nodes["a"]; n.State != tt.state || len(acts) > 0 {
+			t.Errorf("%s: the node is %s and did %+v, want it %s", tt.name, n.State, acts, tt.state)
+		}
+		if n := r.Nodes["a"]; n.State == workflow.Resting && n.Stuck != workflow.StuckUntold {
+			t.Errorf("%s: the node rests stuck %q, want %q", tt.name, n.Stuck, workflow.StuckUntold)
+		}
+	}
+}
