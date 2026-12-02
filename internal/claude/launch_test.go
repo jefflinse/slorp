@@ -670,11 +670,14 @@ func TestALaunchThatNamesItsJobAndThenFailsSaysItsOutcomeIsUnknown(t *testing.T)
 	}
 }
 
-func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing.T) {
+// transcribed returns an adapter whose roster lists the session aaa, whose
+// transcript is at the path returned, and a hub it has polled once.
+func transcribed(t *testing.T, entries ...map[string]any) (a *Adapter, h *hub.Hub, transcript string) {
+	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
 	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\n" +
-		`echo '[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"idle","sessionId":"aaa"}]'` + "\n"
+		`echo '[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"}]'` + "\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -682,28 +685,25 @@ func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	transcript := filepath.Join(project, "aaa.jsonl")
-	appendTo(t, transcript, line(t, user("go"))+line(t, assistant(text("old answer"))))
+	transcript = filepath.Join(project, "aaa.jsonl")
+	for _, e := range entries {
+		appendTo(t, transcript, line(t, e))
+	}
 	st := testdb.Open(t)
-	h := hub.New(testdb.KB(t, st), st)
+	h = hub.New(testdb.KB(t, st), st)
 	h.Rostered(Agent)
-	a := &Adapter{Hub: h, Bin: bin, Home: dir, tails: map[string]*tail{}}
+	a = &Adapter{Hub: h, Bin: bin, Home: dir, tails: map[string]*tail{}}
 	pollNow(t, a)
-	reply := func() string {
-		for _, s := range h.Sessions() {
-			if s.ID == "aaa" {
-				return s.LastPrompt + " → " + s.LastReply
-			}
-		}
-		return ""
-	}
-	if got := reply(); got != "go → old answer" {
-		t.Fatalf("exchange = %q before the turn ends", got)
-	}
+	return a, h, transcript
+}
 
-	// A subagent's note that is a pipe stops the next poll once it has read
-	// the transcript, until the test writes the note.
-	subs := filepath.Join(project, "aaa", "subagents")
+// pausedPoll starts a poll of a that stops once it has read the transcript
+// of the session at transcript, until the returned func is called, which
+// waits for the poll to hand the roster over.
+func pausedPoll(t *testing.T, a *Adapter, transcript string) (finish func()) {
+	t.Helper()
+	// A subagent's note that is a pipe stops the poll there until written.
+	subs := filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents")
 	if err := os.MkdirAll(subs, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,36 @@ func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing
 	if !closed(opened) || w == nil {
 		t.Fatal("the poll never read the subagent's note")
 	}
+	return func() {
+		t.Helper()
+		w.WriteString("{}")
+		w.Close()
+		if !closed(polled) {
+			t.Fatal("the poll did not return once the note was written")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(note)
+	}
+}
 
+// exchange returns the session aaa's last prompt and reply as the hub has them.
+func exchange(h *hub.Hub) string {
+	for _, s := range h.Sessions() {
+		if s.ID == "aaa" {
+			return s.LastPrompt + " → " + s.LastReply
+		}
+	}
+	return ""
+}
+
+func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing.T) {
+	a, h, transcript := transcribed(t, user("go"), assistant(text("old answer")))
+	if got := exchange(h); got != "go → old answer" {
+		t.Fatalf("exchange = %q before the turn ends", got)
+	}
+	finish := pausedPoll(t, a, transcript)
 	// The turn ends while the poll is stopped: Claude Code writes the answer
 	// to the transcript, and then the plugin tells the hub of it.
 	appendTo(t, transcript, line(t, user("again"))+line(t, assistant(text("new answer"))))
@@ -739,22 +768,63 @@ func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing
 		s.LastPrompt, s.PromptAt, s.LastReply = "again", time.Now(), "new answer"
 		s.End(hub.Ended{Turn: "t2", Answer: "new answer", Outcome: hub.EndAnswered, At: time.Now()})
 	})
-	w.WriteString("{}")
-	w.Close()
-	if !closed(polled) {
-		t.Fatal("the poll did not return once the note was written")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := reply(); got != "again → new answer" {
+	finish()
+	if got := exchange(h); got != "again → new answer" {
 		t.Errorf("exchange = %q after the poll, want the newer one the hub already had", got)
 	}
-	os.Remove(note)
 	appendTo(t, transcript, line(t, user("more"))+line(t, assistant(text("third answer"))))
 	pollNow(t, a)
-	if got := reply(); got != "more → third answer" {
+	if got := exchange(h); got != "more → third answer" {
 		t.Errorf("exchange = %q after a poll begun since the bridge last spoke, want the transcript's", got)
+	}
+}
+
+func TestABridgeContactThatChangesNothingLeavesTheRostersNewerPrompt(t *testing.T) {
+	a, h, transcript := transcribed(t, at("10:00:00", user("go")), at("10:00:05", assistant(text("old answer"))))
+	ended := time.Date(2026, 11, 17, 10, 0, 6, 0, time.UTC)
+	h.Apply(Agent, "aaa", func(s *hub.Session) {
+		s.End(hub.Ended{Turn: "t1", Answer: "old answer", Outcome: hub.EndAnswered, At: ended})
+	})
+	// Someone types a new prompt at the terminal, which a poll reads; then the
+	// bridge is heard from with nothing new to say before the poll is done.
+	appendTo(t, transcript, line(t, at("10:01:00", user("again"))))
+	finish := pausedPoll(t, a, transcript)
+	h.Apply(Agent, "aaa", nil)
+	finish()
+	var s hub.Session
+	for _, x := range h.Sessions() {
+		if x.ID == "aaa" {
+			s = x
+		}
+	}
+	if s.LastPrompt != "again" || !s.PromptAt.After(ended) {
+		t.Errorf("prompt %q at %v, want the one typed after the last turn ended at %v", s.LastPrompt, s.PromptAt, ended)
+	}
+
+	// A bridge that tells only of a reply keeps that, and not the prompt.
+	appendTo(t, transcript, line(t, at("10:02:00", user("third"))))
+	finish = pausedPoll(t, a, transcript)
+	h.Apply(Agent, "aaa", func(s *hub.Session) { s.LastReply = "said by the bridge" })
+	finish()
+	if got := exchange(h); got != "third → said by the bridge" {
+		t.Errorf("exchange = %q, want the roster's newer prompt and the bridge's newer reply", got)
+	}
+
+	// A bridge that tells only of a new prompt keeps that, and not the reply.
+	appendTo(t, transcript, line(t, at("10:03:00", assistant(text("answered at the terminal")))))
+	finish = pausedPoll(t, a, transcript)
+	h.Apply(Agent, "aaa", func(s *hub.Session) { s.LastPrompt, s.PromptAt, s.Said = "fourth", time.Now(), nil })
+	finish()
+	if got := exchange(h); got != "fourth → answered at the terminal" {
+		t.Errorf("exchange = %q, want the bridge's newer prompt and the roster's newer reply", got)
+	}
+
+	// Nor is a prompt's text the bridge gives again, at the same time, lost.
+	finish = pausedPoll(t, a, transcript)
+	h.Apply(Agent, "aaa", func(s *hub.Session) { s.LastPrompt = "fourth, in full" })
+	finish()
+	if got := exchange(h); got != "fourth, in full → answered at the terminal" {
+		t.Errorf("exchange = %q, want the prompt as the bridge last gave it", got)
 	}
 }
 

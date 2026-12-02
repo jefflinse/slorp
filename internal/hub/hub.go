@@ -144,8 +144,11 @@ type Session struct {
 	// work, the first started first. Used counts what they took as well.
 	Subagents []Subagent `json:"subagents,omitempty"`
 
-	bridgeSeen     time.Time
-	providerLimits providerLimitSnapshot
+	bridgeSeen time.Time
+	// promptSet is when its bridge last changed LastPrompt, PromptAt, Said or
+	// SaidEarlier, and replySet when it last changed LastReply.
+	promptSet, replySet time.Time
+	providerLimits      providerLimitSnapshot
 	// live is how the session's bridge last said its subagents stand.
 	live       []Subagent
 	liveSeen   time.Time
@@ -1189,8 +1192,8 @@ func filedIn(k filing, s *Session) (effort, via string) {
 // A session first seen whose kept record cannot be read is left out until it can.
 func (h *Hub) SetRoster(agent string, live []Session) { h.SetRosterRead(agent, live, time.Time{}) }
 
-// SetRosterRead is SetRoster for a live set read from read on: a session its
-// bridge has reported on since then keeps the prompt and reply it has.
+// SetRosterRead is SetRoster for a live set read from read on: a session
+// keeps the prompt, and the reply, its bridge has changed since then.
 func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1204,6 +1207,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 		if old, ok := h.sessions[s.ID]; ok {
 			s.providerLimits = old.providerLimits
 			s.bridgeSeen, s.live = old.bridgeSeen, old.live
+			s.promptSet, s.replySet = old.promptSet, old.replySet
 			s.liveSeen = old.liveSeen
 			s.key, s.keySince, s.insightKey, s.Insight = old.key, old.keySince, old.insightKey, old.Insight
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
@@ -1228,9 +1232,12 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 				s.LastPrompt, s.PromptAt = old.LastPrompt, old.PromptAt
 				s.Said, s.SaidEarlier = old.Said, old.SaidEarlier
 			}
-			if !read.IsZero() && old.bridgeSeen.After(read) {
-				s.LastPrompt, s.PromptAt, s.LastReply = old.LastPrompt, old.PromptAt, old.LastReply
+			if !read.IsZero() && old.promptSet.After(read) {
+				s.LastPrompt, s.PromptAt = old.LastPrompt, old.PromptAt
 				s.Said, s.SaidEarlier = old.Said, old.SaidEarlier
+			}
+			if !read.IsZero() && old.replySet.After(read) {
+				s.LastReply = old.LastReply
 			}
 		} else if !h.restore(agent, &s) {
 			continue
@@ -1355,8 +1362,15 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	}
 	s.bridgeSeen = time.Now()
 	previous := s.Pending
+	prompt, promptAt, said, saidEarlier, reply := s.LastPrompt, s.PromptAt, slices.Clone(s.Said), s.SaidEarlier, s.LastReply
 	if fn != nil {
 		fn(s)
+	}
+	if s.LastPrompt != prompt || !s.PromptAt.Equal(promptAt) || !slices.Equal(s.Said, said) || s.SaidEarlier != saidEarlier {
+		s.promptSet = s.bridgeSeen
+	}
+	if s.LastReply != reply {
+		s.replySet = s.bridgeSeen
 	}
 	if previous != nil && (s.Pending == nil || s.Pending.ID != previous.ID) {
 		h.settle(previous.ID)
