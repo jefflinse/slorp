@@ -5175,18 +5175,22 @@ function wfLayout(w, wide) {
   }));
   lost.forEach((id, i) => { out[id] = { x: right.row[i], y: Math.round(down.below + (lostTall - wfSize(by[id]).h) / 2 + lower[i] * drop) }; });
   const columns = layers.map(l => l.filter(id => by[id]));
-  return [1, -1].reduce((got, first) => got || wfClear(w, wide, out, columns, room, first), null);
+  return wfClear(w, wide, out, columns, room);
 }
-/* Looks at a layout as it would be drawn and moves a card that a label is over: up or down in its column, with the others
-   kept in order and apart and the row below put down to make room, or down in the row below. It is tried with `first` as
-   the way a card is moved before the other. Null where a card cannot be moved clear of its labels, or they go on. */
-function wfClear(w, wide, start, columns, room, first) {
-  const out = Object.fromEntries(Object.entries(start).map(([id, p]) => [id, { ...p }])), by = Object.fromEntries(w.nodes.map(n => [n.id, n]));
-  const tall = id => wfSize(by[id]).h, pad = id => Math.max(24, room(id)), column = Object.fromEntries(columns.flatMap(c => c.map(id => [id, c])));
-  const row = w.nodes.map(n => n.id).filter(id => !column[id]);
+/* The most positions of the cards that wfClear looks at, and the most moves of cards it makes one after another, before it
+   gives up. */
+const WF_CLEAR_LOOKS = 1000, WF_CLEAR_MOVES = 200;
+/* Looks at a layout as it would be drawn and moves the cards that labels are over until none is: a card is moved up or
+   down in its column, with the others kept in order and apart and the row below put down to make room, or down in the
+   row below. Each card in turn is moved down where that is clear to go and else up, and where that comes to nothing, the
+   other way is gone back to from the last choice, so that every way the cards can be moved is looked at. Null where none
+   clears every label within the canvas, or the search is cut short. */
+function wfClear(w, wide, start, columns, room) {
+  const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), tall = id => wfSize(by[id]).h, pad = id => Math.max(24, room(id));
+  const column = Object.fromEntries(columns.flatMap(c => c.map(id => [id, c]))), row = w.nodes.map(n => n.id).filter(id => !column[id]);
   /* Where the cards of a column are with the one at `at` moved to y and the rest as little as keeps them apart, and how far
      the row below has to go down, if all stay on the canvas. */
-  const slid = (ids, at, y, d) => {
+  const slid = (out, ids, at, y, d) => {
     const ys = ids.map(id => out[id].y);
     ys[at] = y;
     if (d > 0) for (let j = at + 1; j < ids.length; j++) ys[j] = Math.max(ys[j], ys[j - 1] + tall(ids[j - 1]) + pad(ids[j]));
@@ -5195,7 +5199,12 @@ function wfClear(w, wide, start, columns, room, first) {
     const fits = ys.every((v, j) => v - room(ids[j]) >= 8 && v + tall(ids[j]) <= WF_H - 8) && row.every(r => out[r].y + tall(r) + push <= WF_H - 8);
     return fits ? { ys, push } : null;
   };
-  for (let pass = 0; pass < 200; pass++) {
+  let looked = 0;
+  const seen = new Set();
+  const clear = (out, moves) => {
+    const key = w.nodes.map(n => out[n.id].y).join();
+    if (seen.has(key) || ++looked > WF_CLEAR_LOOKS || moves > WF_CLEAR_MOVES) return null;
+    seen.add(key);
     const geo = wfGeometry({ ...w, nodes: w.nodes.map(n => ({ ...n, ...out[n.id] })) }, null), over = {};
     for (const e of w.edges) if (geo[e.id]) {
       const l = geo[e.id].x - wide[e.id] / 2, r = geo[e.id].x + wide[e.id] / 2, t = geo[e.id].y - CHIP_H / 2, b = geo[e.id].y + CHIP_H / 2;
@@ -5204,14 +5213,18 @@ function wfClear(w, wide, start, columns, room, first) {
     const id = Object.keys(over)[0];
     if (!id) return out;
     const ids = column[id] || [id], at = ids.indexOf(id);
-    const tries = [[1, Math.ceil(Math.max(...over[id].map(h => h[1])) + 6)], ...(column[id] ? [[-1, Math.floor(Math.min(...over[id].map(h => h[0])) - 6 - tall(id))]] : [])]
-      .sort((a, b) => (b[0] === first) - (a[0] === first));
-    const moved = tries.map(([d, y]) => [d, slid(ids, at, y, d)]).find(([, to]) => to);
-    if (!moved) return null;
-    ids.forEach((i, j) => { out[i].y = moved[1].ys[j]; });
-    for (const r of row) out[r].y += moved[1].push;
-  }
-  return null;
+    for (const [d, y] of [[1, Math.ceil(Math.max(...over[id].map(h => h[1])) + 6)], ...(column[id] ? [[-1, Math.floor(Math.min(...over[id].map(h => h[0])) - 6 - tall(id))]] : [])]) {
+      const moved = slid(out, ids, at, y, d);
+      if (!moved) continue;
+      const next = { ...out };
+      ids.forEach((i, j) => { next[i] = { ...out[i], y: moved.ys[j] }; });
+      for (const r of row) next[r] = { ...next[r], y: next[r].y + moved.push };
+      const got = clear(next, moves + 1);
+      if (got) return got;
+    }
+    return null;
+  };
+  return clear(start, 0);
 }
 /* Puts every node of the workflow shown where wfLayout says, as one change, and shows the whole of them; says so where
    they do not fit, or are already there. The toast puts each node back where it was. */
