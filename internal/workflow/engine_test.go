@@ -117,6 +117,18 @@ func (s spy) EnqueueAs(session, id, text string) (hub.Reply, error) {
 	return s.Hub.EnqueueAs(session, id, text)
 }
 
+// Cancel does what the rig's onCancel says, once, before it takes a reply back.
+func (s spy) Cancel(reply string) (bool, error) {
+	s.r.mu.Lock()
+	f := s.r.onCancel
+	s.r.onCancel = nil
+	s.r.mu.Unlock()
+	if f != nil {
+		f(reply)
+	}
+	return s.Hub.Cancel(reply)
+}
+
 // Ends does what the rig's onEnds says, once, before it reads a session's ends.
 func (s spy) Ends(session string) []hub.Ended {
 	s.r.mu.Lock()
@@ -301,8 +313,10 @@ type rig struct {
 	checks  int
 	queues  []string
 	running []string
-	// onEnds is done once, the next time the engine reads a session's ends.
-	onEnds func(session string)
+	// onEnds is done once, the next time the engine reads a session's ends,
+	// and onCancel the next time it takes a reply back.
+	onEnds   func(session string)
+	onCancel func(reply string)
 	// first is the id of the message each session was started with, as
 	// its launcher was given it.
 	first map[string]string
@@ -773,7 +787,7 @@ func TestAStoppedRunDeliversNothingQueuedBeforeIt(t *testing.T) {
 	}
 }
 
-func TestAStoppedRunStopsASessionItsReplyReached(t *testing.T) {
+func TestAStoppedRunStopsASessionOnceItsReplyIsSeenToReachIt(t *testing.T) {
 	r := newRig(t)
 	id, reply := r.queuedBack("oc")
 	impl := r.node(id, "impl").Session
@@ -787,9 +801,18 @@ func TestAStoppedRunStopsASessionItsReplyReached(t *testing.T) {
 	if got, _ := r.h.Reply(reply); got.Reason == hub.ReasonCancelled {
 		t.Errorf("the reply claimed was %s as taken back", got.State)
 	}
+	equal(t, "stopped while claimed", r.oc.halted(), nil)
+	if n := r.node(id, "impl"); n.State != workflow.Sending {
+		t.Errorf("the implementer is %s, want it sending until its reply is seen to reach the session", n.State)
+	}
+	if err := r.h.Ack(reply, hub.Delivered); err != nil {
+		t.Fatal(err)
+	}
+	r.h.Apply("opencode", impl, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+	r.e.Settle()
 	equal(t, "stopped", r.oc.halted(), []string{"job_" + impl})
-	if n := r.node(id, "impl"); n.State != workflow.Working {
-		t.Errorf("the implementer is %s, want it taken to be working", n.State)
+	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != "" {
+		t.Errorf("the implementer is %s, stuck %q; want it resting", n.State, n.Stuck)
 	}
 }
 

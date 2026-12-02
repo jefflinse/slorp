@@ -138,8 +138,11 @@ type Engine struct {
 	saved map[string][]byte
 	// consent holds the runs whose Codex sessions may start its app server.
 	consent map[string]bool
-	// heldAt is when each thing a running run holds was first held.
+	// heldAt is when each thing a running run holds was first held, and
+	// opened when the engine opened, since when the hub has heard every end
+	// of a turn of the sessions it lists.
 	heldAt map[string]time.Time
+	opened time.Time
 	// results are the acts under way or done whose runs are not yet kept with
 	// what came of them, by when each was begun; seq numbers the next, and
 	// landing is whether they are being taken in.
@@ -167,7 +170,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, results: map[int]*result{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, opened: time.Now(), results: map[int]*result{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -572,7 +575,7 @@ func (e *Engine) pass() bool {
 	landed := e.land()
 	var due []Run
 	for _, r := range e.sorted() {
-		if r.State == Running || r.State == Stopped && slices.ContainsFunc(r.Graph.Nodes, func(n kb.Node) bool { return r.Nodes[n.ID].State == Starting }) {
+		if r.State == Running || r.State == Stopped && slices.ContainsFunc(r.Graph.Nodes, func(n kb.Node) bool { return r.Nodes[n.ID].busy() }) {
 			due = append(due, r)
 		}
 	}
@@ -608,10 +611,13 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		}
 		s := Seen{Closed: n.Session != ""}
 		if i >= 0 {
-			o := open[i]
+			o, ends := open[i], e.p.Hub.Ends(open[i].ID)
 			waiting := o.Status == hub.Waiting || o.Pending != nil
 			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch,
-				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: e.p.Hub.Ends(o.ID)}
+				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: ends, Heard: e.opened}
+			if len(ends) >= hub.EndsKept && ends[0].At.After(s.Heard) {
+				s.Heard = ends[0].At
+			}
 		}
 		if n.State == Sending && n.Message.ID != "" {
 			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok {

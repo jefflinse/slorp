@@ -484,7 +484,11 @@ func TestBeginningARunFromASessionByRoute(t *testing.T) {
 		t.Errorf("the reviewer was sent %q", r.Nodes["rev"].Message.Text)
 	}
 	f.end(out.ID, "rev", hub.EndAnswered, "Wrong.\nCHANGES REQUIRED")
-	f.h.Claim(mine)
+	fix, _ := f.h.Claim(mine)
+	for _, reply := range fix {
+		f.h.Ack(reply.ID, hub.Delivered)
+	}
+	f.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
 	f.e.Settle()
 	if n := f.run(out.ID).Nodes["impl"]; n.State != workflow.Sending && n.State != workflow.Working || n.Message.Text != "Fix: Wrong.\nCHANGES REQUIRED" {
 		t.Fatalf("the implementer is %s with %q, want the fix sent to the session", n.State, n.Message.Text)
@@ -494,6 +498,33 @@ func TestBeginningARunFromASessionByRoute(t *testing.T) {
 	}
 	if slices.ContainsFunc(f.h.Sessions(), func(s hub.Session) bool { return s.ID == mine }) {
 		t.Error("the bound session the fix reached is still open once the run stopped")
+	}
+}
+
+func TestAnEndHeardBeforeItsSessionIsListedIsFiledOnceItIsListed(t *testing.T) {
+	dir := t.TempDir()
+	l := &reporter{job: "j1"}
+	s, h, _ := newStarter(t, map[string]Launcher{"claude": l}, "")
+	h.Rostered("claude")
+	srv := httptest.NewServer(Handler(s, integrations.NewManager(func() map[string]bool { return nil }), &asked{}, nil, nil, nil, nil, nil, nil, Page(nil, "")))
+	t.Cleanup(srv.Close)
+	told := func(body string) {
+		t.Helper()
+		res, err := srv.Client().Post(srv.URL+"/api/bridge/event", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	if _, _, err := s.Start(context.Background(), StartRequest{Dir: dir, Prompt: "do it", Message: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	told(`{"sessionId":"s1","type":"turn.start","text":"do it","turnId":"t1"}`)
+	told(`{"sessionId":"s1","type":"turn.complete","text":"done","turnId":"t1","reason":"answer"}`)
+	h.SetRoster("claude", []hub.Session{{ID: "s1", Agent: "claude", Cwd: dir, Job: "j1", Kind: "background", Status: hub.Working}})
+	ends := h.Ends("s1")
+	if len(ends) != 1 || !slices.Equal(ends[0].Replies, []string{"m1"}) {
+		t.Errorf("once listed, the session's first turn ended as %+v, want its end filed naming the first message", ends)
 	}
 }
 

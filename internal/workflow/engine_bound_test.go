@@ -773,3 +773,78 @@ func TestAStartWhoseFirstMessageMayNotHaveGoneKeepsItsSession(t *testing.T) {
 		t.Errorf("the run holds %+v, offering to start another session", held)
 	}
 }
+
+func TestNoStopReachesASessionNotKnownToBeInTheRunsTurn(t *testing.T) {
+	t.Run("a reply dropped as it was taken back", func(t *testing.T) {
+		r := newRig(t)
+		mine := r.mine("Built it.", nil)
+		id, _ := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+		r.answer(id, "rev", "CHANGES REQUIRED")
+		r.mu.Lock()
+		r.onCancel = func(reply string) {
+			r.h.Claim(mine)
+			r.h.AckDropped(reply, "The session is gone.")
+		}
+		r.mu.Unlock()
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		equal(t, "stopped", r.oc.halted(), nil)
+		if n := r.node(id, "impl"); n.State != workflow.Resting {
+			t.Errorf("the implementer is %s, want it resting", n.State)
+		}
+	})
+	t.Run("a first turn over before its start returned", func(t *testing.T) {
+		r := newRig(t)
+		var id string
+		var once sync.Once
+		r.oc.published = func(session string) {
+			once.Do(func() {
+				if err := r.e.Stop(id); err != nil {
+					t.Error(err)
+				}
+				r.mu.Lock()
+				first := r.first[session]
+				r.mu.Unlock()
+				r.h.Apply("opencode", session, func(s *hub.Session) {
+					s.End(hub.Ended{Turn: "t1", Replies: []string{first}, Answer: "Done.", Outcome: hub.EndAnswered, At: time.Now()})
+					s.Status, s.LastReply = hub.Idle, "Done."
+				})
+			})
+		}
+		flow := r.graph(kb.ThenAsk, []string{"one"})
+		var problems []string
+		var err error
+		id, problems, err = r.e.Begin(flow, r.dir, "", "the task", nil, false)
+		if err != nil || len(problems) > 0 {
+			t.Fatal(problems, err)
+		}
+		r.e.Settle()
+		equal(t, "stopped", r.oc.halted(), nil)
+		if n := r.node(id, "one"); n.State != workflow.Resting {
+			t.Errorf("the node is %s, want it resting", n.State)
+		}
+	})
+	t.Run("a Claude Code session in the background after a restart", func(t *testing.T) {
+		r := newRig(t)
+		id := r.begin(r.loop(1, "cc"), "the task")
+		r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.State != workflow.Working })
+		r.answer(id, "impl", "Built it.")
+		r.restart()
+		r.led.failing(nil)
+		if n := r.node(id, "impl"); n.State != workflow.Working {
+			t.Fatalf("after the restart the implementer is %s, want it as last saved, working", n.State)
+		}
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		if !slices.ContainsFunc(r.h.Sessions(), func(s hub.Session) bool { return s.ID == "cc_1" }) {
+			t.Error("the session was stopped though Slorp could not tell whether it was at work")
+		}
+		if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != workflow.StuckUntold {
+			t.Errorf("the implementer is %s, stuck %q; want it resting and saying Slorp could not tell", n.State, n.Stuck)
+		}
+	})
+}

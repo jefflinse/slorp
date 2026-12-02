@@ -886,6 +886,9 @@ type Hub struct {
 	backfill map[string][]Exchange
 	// rostered holds the agents whose open sessions a roster lists.
 	rostered map[string]bool
+	// listed brings each session of an agent up to date as its roster lists
+	// it, by agent.
+	listed map[string]func(*Session)
 	// plugins is what each agent last said of its Slorp plugin.
 	plugins map[string]Plugin
 	// release is the release of Slorp running, as last reported.
@@ -1218,6 +1221,9 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 		} else if !h.restore(agent, &s) {
 			continue
 		}
+		if fn := h.listed[agent]; fn != nil {
+			fn(&s)
+		}
 		h.sessions[s.ID] = &s
 	}
 	for id, u := range h.unread {
@@ -1270,6 +1276,17 @@ func (h *Hub) SetPlugin(agent string, p Plugin) {
 	h.plugins[agent] = p
 	h.last = ""
 	h.changed()
+}
+
+// OnListed has fn bring each session of agent its roster lists up to date
+// with what was heard of it before, inside SetRoster as Apply's fn is.
+func (h *Hub) OnListed(agent string, fn func(*Session)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.listed == nil {
+		h.listed = map[string]func(*Session){}
+	}
+	h.listed[agent] = fn
 }
 
 // Rostered declares that the open sessions of agent are the ones SetRoster

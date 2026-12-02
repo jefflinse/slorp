@@ -47,8 +47,10 @@ type Seen struct {
 	// was dropped.
 	Reply  hub.ReplyState
 	Reason string
-	// Ends are how its last turns ended, with their text.
-	Ends []hub.Ended
+	// Ends are how its last turns ended, with their text, and Heard when Slorp
+	// has heard every end of its turns since, zero when it cannot say.
+	Ends  []hub.Ended
+	Heard time.Time
 }
 
 // Act is something a run needs done outside it. A start's result comes back
@@ -72,8 +74,8 @@ type Act struct {
 
 // Step returns the run as it stands at now once what is seen of its nodes'
 // sessions, by node, is taken in, and what is to be done. A run that is not
-// running does nothing, except that a stopped run stops a session it was
-// still starting once the session is listed. The run returned holds the
+// running does nothing, except that a stopped run settles each node still in
+// a turn or on its way into one, as halt says. The run returned holds the
 // change each act goes with, so Step given it and the same seen returns no
 // acts.
 func Step(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
@@ -89,8 +91,8 @@ func Step(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 }
 
 // Started returns the run once a node's session has begun at now, under id
-// or, while its agent has not listed it, as job. A run stopped meanwhile stops
-// the session once its id is known.
+// or, while its agent has not listed it, as job. In a run stopped meanwhile
+// the node is then settled through Step.
 func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 	if n := r.Nodes[node]; n == nil || n.State != Starting {
 		return r, nil
@@ -197,9 +199,9 @@ func (r Run) read(node string, now time.Time, got func(*Turn)) (Run, []Act) {
 }
 
 // Cancelled returns a paused or stopped run once the reply queued for a node
-// was taken back, and the node rests, or could not be, and the node is taken
-// to be working: in a paused run it may have begun a turn, and a stopped run
-// stops its session.
+// was taken back, and the node rests, or could not be: in a paused run the
+// node is taken to be working, its turn perhaps begun, and in a stopped run it
+// is left sending for what is seen of the reply to settle, through Step.
 func Cancelled(r Run, node string, cancelled bool) (Run, []Act) {
 	if n := r.Nodes[node]; (r.State != Paused && r.State != Stopped) || n == nil || n.State != Sending {
 		return r, nil
@@ -209,10 +211,7 @@ func Cancelled(r Run, node string, cancelled bool) (Run, []Act) {
 	switch {
 	case cancelled:
 		n.State, n.Stuck = Resting, ""
-	case r.State == Stopped:
-		n.State = Working
-		return r, []Act{{Do: DoStop, Node: node, Session: n.Session}}
-	default:
+	case r.State == Paused:
 		n.State, n.MayHaveBegun = Working, true
 	}
 	return r, nil
@@ -340,14 +339,10 @@ func UseLatest(r Run, node, text string, now time.Time) (Run, []Act, error) {
 }
 
 // Stop returns a running or paused run stopped at now, with what it held
-// dropped, and a stop for the session of each node that is working, as seen
-// by node. Each reply a running run has queued is cancelled (a paused run's
-// were when it paused), and its session is stopped only if Cancelled says it
-// could not be taken back. The session of a node whose reply has no ID and may
-// have begun a turn is stopped, and one the run is still starting is stopped
-// once its id is known, through Started or Step. A working node, or one whose
-// turn may have begun, whose session is seen to be idle or past the end of
-// the node's turn is not stopped, and rests.
+// dropped. Each reply a running run has queued is cancelled (a paused run's
+// were when it paused), and each node in a turn or whose turn may have begun
+// is settled as halt says of what is seen of it, by node. Nodes still on their
+// way into a turn are settled through Step.
 func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 	was := r.State
 	if was != Running && was != Paused {
@@ -357,22 +352,42 @@ func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 	r.State, r.EndedAt, r.Held = Stopped, now, []Held{}
 	var acts []Act
 	for _, node := range r.Graph.Nodes {
-		n, s := r.Nodes[node.ID], seen[node.ID]
-		_, past := ownEnd(s.Ends, n.Message.ID)
-		switch {
-		case (n.State == Working || n.State == Sending && n.Message.ID == "" && n.MayHaveBegun) && s.Listed && (s.Idle || past):
-			n.State, n.Stuck, n.Latest, n.MayHaveBegun = Resting, "", false, false
-		case n.State == Working:
-			acts = append(acts, Act{Do: DoStop, Node: node.ID, Session: n.Session})
-		case n.State != Sending:
-		case n.Message.ID != "" && was == Running:
+		switch n := r.Nodes[node.ID]; {
+		case n.State == Working || n.State == Sending && n.Message.ID == "" && n.MayHaveBegun:
+			acts = append(acts, r.halt(node.ID, seen[node.ID])...)
+		case n.State == Sending && n.Message.ID != "" && was == Running:
 			acts = append(acts, Act{Do: DoCancel, Node: node.ID, Reply: n.Message.ID})
-		case n.Message.ID == "" && n.MayHaveBegun:
-			n.State = Working
-			acts = append(acts, Act{Do: DoStop, Node: node.ID, Session: n.Session})
 		}
 	}
 	return r, acts
+}
+
+// halt settles a stopped run's node in a turn, or whose turn may have begun,
+// as s sees its session, and returns the stop for the session where it is to
+// be stopped. It is stopped only when the node's message is known to have
+// reached it, was sent once Slorp was hearing every end of its turns, and no
+// end naming the message has been heard, and the session is listed and not
+// seen idle; the node then rests. A node whose turn has ended, whose session
+// is idle or closed, rests and is not stopped; one whose session is not yet
+// listed waits; and one Slorp cannot tell is in the run's turn rests, stuck
+// as StuckUntold, its session left as it is.
+func (r *Run) halt(id string, s Seen) []Act {
+	n := r.Nodes[id]
+	_, ended := ownEnd(s.Ends, n.Message.ID)
+	var acts []Act
+	switch {
+	case ended || s.Closed || s.Listed && s.Idle:
+		n.Stuck = ""
+	case !s.Listed:
+		return nil
+	case n.MayHaveBegun || n.State != Working || s.Heard.IsZero() || n.Message.SentAt.Before(s.Heard):
+		n.Stuck = StuckUntold
+	default:
+		n.Stuck = ""
+		acts = []Act{{Do: DoStop, Node: id, Session: n.Session}}
+	}
+	n.State, n.Latest, n.MayHaveBegun = Resting, false, false
+	return acts
 }
 
 // LetGo returns the run once the session by that id, or by that job where a
@@ -430,6 +445,9 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 	if n.State == Starting && s.Listed && n.Session != "" {
 		acts = r.begun(id, now)
 	}
+	if r.State == Stopped {
+		return r.settle(id, s)
+	}
 	if r.State != Running {
 		return acts
 	}
@@ -453,15 +471,32 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 	return acts
 }
 
-// begun has a node's message reach its session at now, and in a stopped run
-// stops the session.
+// settle settles a stopped run's node on its way into a turn or in one: a
+// reply seen to have reached its session, or to have begun a turn that has
+// ended, has its node in that turn; one dropped, or whose session closed,
+// leaves it resting; and a node in a turn is settled as halt says.
+func (r *Run) settle(id string, s Seen) []Act {
+	n := r.Nodes[id]
+	if n.State == Sending && n.Message.ID != "" {
+		_, ended := ownEnd(s.Ends, n.Message.ID)
+		switch {
+		case ended || s.Reply == hub.Delivered:
+			r.begun(id, n.Message.SentAt)
+		case s.Reply == hub.Dropped || s.Closed:
+			n.State = Resting
+		}
+	}
+	if n.State == Working {
+		return r.halt(id, s)
+	}
+	return nil
+}
+
+// begun has a node's message reach its session at now.
 func (r *Run) begun(id string, now time.Time) []Act {
 	n := r.Nodes[id]
 	n.State, n.Message.ReachedAt = Working, now
 	n.Entered++
-	if r.State == Stopped {
-		return []Act{{Do: DoStop, Node: id, Session: n.Session}}
-	}
 	return nil
 }
 

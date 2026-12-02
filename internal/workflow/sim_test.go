@@ -16,6 +16,10 @@ import (
 
 const task = "the task"
 
+// heard is when the sim's sessions have had every end of their turns heard
+// since, before any run of its begins.
+var heard = time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
+
 var know = kb.Knowledge{
 	Profiles: []kb.Profile{
 		{ID: "oc", Name: "OpenCode", Engine: kb.EngineOpenCode},
@@ -155,7 +159,7 @@ func mine(node, agent, response string) workflow.Binding {
 // agent lists it, with input.
 func (s *sim) beginFrom(w kb.Workflow, input string, b workflow.Binding) {
 	s.t.Helper()
-	s.seen[b.Node] = workflow.Seen{Listed: true, Session: b.Session, Name: b.Name, Dir: b.Dir, Branch: b.Branch}
+	s.seen[b.Node] = workflow.Seen{Listed: true, Session: b.Session, Name: b.Name, Dir: b.Dir, Branch: b.Branch, Heard: heard}
 	s.call("BeginFrom", func(workflow.Run) (workflow.Run, []workflow.Act) {
 		return workflow.BeginFrom("run1", w, know, "/work", "e1", input, b, s.now)
 	})
@@ -299,7 +303,7 @@ func (s *sim) label(id string) string {
 }
 
 func (s *sim) session(node string) workflow.Seen {
-	return workflow.Seen{Listed: true, Session: "s-" + node, Name: s.starts[node].Name, Dir: "/work", Branch: "main"}
+	return workflow.Seen{Listed: true, Session: "s-" + node, Name: s.starts[node].Name, Dir: "/work", Branch: "main", Heard: heard}
 }
 
 // list has a node's session listed, as its agent lists one started by job.
@@ -339,6 +343,16 @@ func (s *sim) ends(node string, ends ...hub.Ended) {
 		seen.Ends = append(seen.Ends, e)
 	}
 	s.seen[node] = seen
+	s.settle()
+}
+
+// delivered has a node's reply be seen to have reached its session, and
+// settles the run.
+func (s *sim) delivered(node string) {
+	s.t.Helper()
+	seen := s.seen[node]
+	seen.Reply = hub.Delivered
+	s.seen[node], s.replyOf[node] = seen, s.r.Nodes[node].Message.ID
 	s.settle()
 }
 

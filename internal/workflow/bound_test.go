@@ -254,19 +254,19 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 			"a": {State: workflow.Working, Session: "s1", Job: "j1"},
 			"b": {State: workflow.Starting, Job: "j1"},
 			"c": {State: workflow.Sending, Session: "s1", MayHaveBegun: true},
-			"d": {State: workflow.Working, Session: "other"},
+			"d": {State: workflow.Working, Session: "other", Message: workflow.Message{SentAt: heard.Add(time.Hour)}},
 			"e": {State: workflow.Starting, Session: "s2", Job: "j1"},
 		}}
 	r = workflow.LetGo(r, "s1", "j1")
 	for id, want := range map[string]workflow.NodeRun{
 		"a": {State: workflow.Resting}, "b": {State: workflow.Fresh}, "c": {State: workflow.Resting},
-		"d": {State: workflow.Working, Session: "other"}, "e": {State: workflow.Starting, Session: "s2", Job: "j1"},
+		"d": {State: workflow.Working, Session: "other", Message: workflow.Message{SentAt: heard.Add(time.Hour)}}, "e": {State: workflow.Starting, Session: "s2", Job: "j1"},
 	} {
 		if got := *r.Nodes[id]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s is %+v, want %+v", id, got, want)
 		}
 	}
-	stopped, acts := workflow.Stop(r, nil, time.Now())
+	stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"d": {Listed: true, Session: "other", Heard: heard}}, time.Now())
 	if want := []workflow.Act{{Do: workflow.DoStop, Node: "d", Session: "other"}}; !reflect.DeepEqual(acts, want) {
 		t.Errorf("stopping it did %+v, want %+v", acts, want)
 	}
@@ -279,19 +279,27 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 }
 
 func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
+	sent := heard.Add(time.Hour)
+	working := workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1", SentAt: sent}}
+	inTurn := workflow.Seen{Listed: true, Heard: heard}
 	for _, tt := range []struct {
-		name string
-		n    workflow.NodeRun
-		s    workflow.Seen
-		stop bool
+		name  string
+		n     workflow.NodeRun
+		s     workflow.Seen
+		stop  bool
+		state string
+		stuck string
 	}{
-		{"working, its session in a turn", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{Listed: true}, true},
-		{"working, its session not seen", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{}, true},
-		{"working, its session idle", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}}, workflow.Seen{Listed: true, Idle: true}, false},
-		{"working, its turn ended", workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1"}},
-			workflow.Seen{Listed: true, Ends: []hub.Ended{{Turn: "t1", Replies: []string{"m1"}}}}, false},
-		{"its turn may have begun, its session in one", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true}, true},
-		{"its turn may have begun, its session idle", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true, Idle: true}, false},
+		{"working, its session in its turn", working, inTurn, true, workflow.Resting, ""},
+		{"working, its session not yet listed", workflow.NodeRun{State: workflow.Working, Job: "j1", Message: working.Message}, workflow.Seen{}, false, workflow.Working, ""},
+		{"working, its session closed", working, workflow.Seen{Closed: true}, false, workflow.Resting, ""},
+		{"working, its session idle", working, workflow.Seen{Listed: true, Idle: true, Heard: heard}, false, workflow.Resting, ""},
+		{"working, its turn ended", working, workflow.Seen{Listed: true, Heard: heard, Ends: []hub.Ended{{Turn: "t1", Replies: []string{"m1"}}}}, false, workflow.Resting, ""},
+		{"working, its message sent before every end was heard", working, workflow.Seen{Listed: true, Heard: sent.Add(time.Second)}, false, workflow.Resting, workflow.StuckUntold},
+		{"working, its ends not heard", working, workflow.Seen{Listed: true}, false, workflow.Resting, workflow.StuckUntold},
+		{"working, its first message perhaps not gone", workflow.NodeRun{State: workflow.Working, Session: "s1", MayHaveBegun: true, Message: working.Message}, inTurn, false, workflow.Resting, workflow.StuckUntold},
+		{"its turn may have begun, its session in one", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true, Message: workflow.Message{SentAt: sent}}, inTurn, false, workflow.Resting, workflow.StuckUntold},
+		{"its turn may have begun, its session idle", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true, Idle: true}, false, workflow.Resting, ""},
 	} {
 		r := workflow.Run{ID: "r1", State: workflow.Paused, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}}, Nodes: map[string]*workflow.NodeRun{"a": &tt.n}}
 		stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"a": tt.s}, time.Now())
@@ -302,8 +310,8 @@ func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
 		if !reflect.DeepEqual(acts, want) {
 			t.Errorf("%s: did %+v, want %+v", tt.name, acts, want)
 		}
-		if n := stopped.Nodes["a"]; !tt.stop && (n.State != workflow.Resting || n.MayHaveBegun) {
-			t.Errorf("%s: the node is %s, may have begun %v; want it resting", tt.name, n.State, n.MayHaveBegun)
+		if n := stopped.Nodes["a"]; n.State != tt.state || n.Stuck != tt.stuck || n.State == workflow.Resting && n.MayHaveBegun {
+			t.Errorf("%s: the node is %s, stuck %q, may have begun %v; want it %s, stuck %q", tt.name, n.State, n.Stuck, n.MayHaveBegun, tt.state, tt.stuck)
 		}
 	}
 }

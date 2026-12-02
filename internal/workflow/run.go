@@ -59,6 +59,9 @@ const (
 	StuckWaiting       = "waiting on the user"
 	StuckSessionFailed = "session failed"
 	StuckClosed        = "session closed"
+	// StuckUntold is a stopped run's node whose session Slorp could not tell
+	// was still in the run's turn, and so left as it was.
+	StuckUntold = "not known to be at work"
 )
 
 // Run is one execution of a workflow.

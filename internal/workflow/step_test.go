@@ -851,9 +851,12 @@ func TestStopTakesBackWhatIsQueuedAndStopsWhatIsWorking(t *testing.T) {
 			s.stop()
 			s.took("cancel impl q1")
 			s.cancelled("impl", taken)
-			if taken {
-				s.took()
-			} else {
+			s.took()
+			if !taken {
+				if n := s.node("impl"); n.State != workflow.Sending {
+					t.Errorf("impl, its reply not taken back, is %s before the reply is seen to reach its session", n.State)
+				}
+				s.delivered("impl")
 				s.took("stop impl s-impl")
 			}
 			s.cancelled("impl", taken)
@@ -886,9 +889,45 @@ func TestStopTakesBackWhatIsQueuedAndStopsWhatIsWorking(t *testing.T) {
 		s.stop()
 		s.took()
 		s.started("rev", "s-rev", "")
+		s.took()
+		s.seen["rev"] = s.session("rev")
+		s.settle()
 		s.took("stop rev s-rev")
 		s.started("rev", "s-rev", "")
 		s.took()
+	})
+	t.Run("a session started after the run stopped, its first turn over", func(t *testing.T) {
+		s := newSim(t)
+		s.later["rev"] = true
+		s.begin(loop(2, kb.ThenAsk), task)
+		s.answer("impl", "v1")
+		s.stop()
+		s.started("rev", "s-rev", "")
+		s.seen["rev"] = s.session("rev")
+		s.log = nil
+		s.answer("rev", "Done.")
+		s.took()
+		if n := s.node("rev"); n.State != workflow.Resting || n.Stuck != "" {
+			t.Errorf("rev is %s, stuck %q; want it resting", n.State, n.Stuck)
+		}
+	})
+	t.Run("a reply dropped though it could not be taken back", func(t *testing.T) {
+		s := newSim(t)
+		s.keep["impl"] = true
+		s.begin(loop(2, kb.ThenAsk), task)
+		s.answer("impl", "v1")
+		s.answer("rev", "CHANGES REQUIRED")
+		s.stop()
+		s.cancelled("impl", false)
+		s.log = nil
+		seen := s.seen["impl"]
+		seen.Reply = hub.Dropped
+		s.seen["impl"] = seen
+		s.settle()
+		s.took()
+		if n := s.node("impl"); n.State != workflow.Resting {
+			t.Errorf("impl is %s, want it resting", n.State)
+		}
 	})
 	t.Run("held", func(t *testing.T) {
 		s := newSim(t)
@@ -945,9 +984,9 @@ func TestAPausedRunTakesBackItsRepliesAndDoesNothingMore(t *testing.T) {
 			s.stop()
 			s.took("cancel impl q1")
 			s.cancelled("impl", taken)
-			if taken {
-				s.took()
-			} else {
+			s.took()
+			if !taken {
+				s.delivered("impl")
 				s.took("stop impl s-impl")
 			}
 		})
@@ -964,7 +1003,10 @@ func TestAPausedRunTakesBackItsRepliesAndDoesNothingMore(t *testing.T) {
 		s.log = nil
 		s.pause()
 		s.stop()
-		s.took("stop impl s-impl")
+		s.took()
+		if n := s.node("impl"); n.State != workflow.Resting || n.Stuck != workflow.StuckUntold {
+			t.Errorf("impl, whose turn may have begun, is %s, stuck %q", n.State, n.Stuck)
+		}
 	})
 	t.Run("a reply with no id yet", func(t *testing.T) {
 		s := newSim(t)

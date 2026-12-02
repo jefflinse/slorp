@@ -295,6 +295,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 	}
 	epoch := strconv.FormatInt(time.Now().UnixNano(), 36)
 	turns := starter.turns
+	h.OnListed(claude.Agent, turns.settle)
 	capabilities := map[string]agentCapabilities{}
 	for agent, read := range history {
 		capabilities[agent] = agentCapabilities{History: read.Exchanges != nil}
