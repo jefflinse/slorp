@@ -676,11 +676,11 @@ func transcribed(t *testing.T, entries ...map[string]any) (a *Adapter, h *hub.Hu
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
-	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\n" +
-		`echo '[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"}]'` + "\n"
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\ncat \"$(dirname \"$0\")/roster\"\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	rosterSays(t, bin, "busy")
 	project := filepath.Join(dir, ".claude", "projects", "-w-a")
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
@@ -695,6 +695,20 @@ func transcribed(t *testing.T, entries ...map[string]any) (a *Adapter, h *hub.Hu
 	a = &Adapter{Hub: h, Bin: bin, Home: dir, tails: map[string]*tail{}}
 	pollNow(t, a)
 	return a, h, transcript
+}
+
+// rosterSays has the roster beside bin list the session aaa with status,
+// and waiting for what, when given.
+func rosterSays(t *testing.T, bin, status string, waitingFor ...string) {
+	t.Helper()
+	row := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"` + status + `","waitingFor":"` + strings.Join(waitingFor, "") + `","sessionId":"aaa"}]`
+	dir := filepath.Dir(bin)
+	if err := os.WriteFile(filepath.Join(dir, "roster.next"), []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "roster.next"), filepath.Join(dir, "roster")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // pausedPoll starts a poll of a that stops once it has read the transcript
@@ -893,5 +907,95 @@ func TestAJobNamedOnALastLineWithNoNewlineIsRead(t *testing.T) {
 	}
 	if len(reports) != 2 || reports[0] != "|1234abcd" || reports[1] != "|1234abcd" {
 		t.Errorf("reported %q, want the job once for each launch", reports)
+	}
+}
+
+// turnStarts and turnEnds do to a session what the bridge's turn.start and
+// told turn.complete events do to it.
+func turnStarts(h *hub.Hub, text string) time.Time {
+	now := time.Now()
+	h.Apply(Agent, "aaa", func(s *hub.Session) {
+		s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
+		s.Saying = nil
+		s.LastPrompt, s.PromptAt = text, now
+		s.Said, s.SaidEarlier = nil, 0
+	})
+	return now
+}
+
+func turnEnds(h *hub.Hub, turn, text string) {
+	h.Apply(Agent, "aaa", func(s *hub.Session) {
+		now := time.Now()
+		s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
+		s.Saying = nil
+		s.LastReply = hub.Tail(text, hub.ReplyLimit)
+		if len(s.Said) == 0 || s.Said[len(s.Said)-1] != s.LastReply {
+			var dropped int
+			s.Said, dropped = hub.Kept(append(slices.Clone(s.Said), s.LastReply))
+			s.SaidEarlier += dropped
+		}
+		s.End(hub.Ended{Turn: turn, Answer: text, Outcome: hub.EndAnswered, At: now})
+	})
+}
+
+// session returns the session aaa as the hub has it.
+func session(h *hub.Hub) hub.Session {
+	for _, s := range h.Sessions() {
+		if s.ID == "aaa" {
+			return s
+		}
+	}
+	return hub.Session{}
+}
+
+func TestATurnEndingWithTheReplyTheLastEndedWithIsNotOverwrittenByARead(t *testing.T) {
+	a, h, transcript := transcribed(t, user("review one"), assistant(text("WORK APPROVED")))
+	turnStarts(h, "review one")
+	turnEnds(h, "t1", "WORK APPROVED")
+	turnStarts(h, "review two")
+	// A poll reads the transcript partway through the second turn.
+	appendTo(t, transcript, line(t, user("review two"))+line(t, assistant(text("CHANGES REQUIRED"))))
+	finish := pausedPoll(t, a, transcript)
+	turnEnds(h, "t2", "WORK APPROVED")
+	finish()
+	if s := session(h); s.LastReply != "WORK APPROVED" || s.Status != hub.Idle {
+		t.Errorf("reply %q, %s; want the second turn's end, idle", s.LastReply, s.Status)
+	}
+
+	// Nor is an end the bridge tells again for the same turn.
+	appendTo(t, transcript, line(t, assistant(text("an aside"))))
+	finish = pausedPoll(t, a, transcript)
+	turnEnds(h, "t2", "WORK APPROVED")
+	finish()
+	if s := session(h); s.LastReply != "WORK APPROVED" {
+		t.Errorf("reply %q, want the end told again", s.LastReply)
+	}
+}
+
+func TestATurnStartedWhileAPollReadsAnIdleRowReadsAsWorking(t *testing.T) {
+	a, h, transcript := transcribed(t, user("go"), assistant(text("done it")))
+	turnEnds(h, "t1", "done it")
+	rosterSays(t, a.Bin, "idle")
+	pollNow(t, a)
+	finish := pausedPoll(t, a, transcript)
+	started := turnStarts(h, "next")
+	finish()
+	s := session(h)
+	ends := h.Ends("aaa")
+	if s.Status != hub.Working || s.LastPrompt != "next" || len(ends) == 0 || !s.PromptAt.After(ends[len(ends)-1].At) {
+		t.Errorf("%s with %q at %v, last end %v; want working on the new prompt, after the last end", s.Status, s.LastPrompt, s.PromptAt, ends)
+	}
+	if !s.ActiveAt.Equal(started) {
+		t.Errorf("active at %v, want when the turn started, %v", s.ActiveAt, started)
+	}
+
+	// Nor does a row read as waiting outlast a turn begun after it was read.
+	turnEnds(h, "t2", "done that")
+	rosterSays(t, a.Bin, "waiting", "permission prompt")
+	finish = pausedPoll(t, a, transcript)
+	turnStarts(h, "and then")
+	finish()
+	if s := session(h); s.Status != hub.Working || s.WaitingFor != "" {
+		t.Errorf("%s waiting for %q, want working on nothing asked", s.Status, s.WaitingFor)
 	}
 }

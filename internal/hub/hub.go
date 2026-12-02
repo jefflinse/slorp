@@ -146,9 +146,10 @@ type Session struct {
 
 	bridgeSeen time.Time
 	// promptSet is when its bridge last changed LastPrompt, PromptAt, Said or
-	// SaidEarlier, and replySet when it last changed LastReply.
-	promptSet, replySet time.Time
-	providerLimits      providerLimitSnapshot
+	// SaidEarlier, replySet when it last changed LastReply or filed an end,
+	// and statusSet when it last changed Status or WaitingFor or filed an end.
+	promptSet, replySet, statusSet time.Time
+	providerLimits                 providerLimitSnapshot
 	// live is how the session's bridge last said its subagents stand.
 	live       []Subagent
 	liveSeen   time.Time
@@ -1195,7 +1196,8 @@ func filedIn(k filing, s *Session) (effort, via string) {
 func (h *Hub) SetRoster(agent string, live []Session) { h.SetRosterRead(agent, live, time.Time{}) }
 
 // SetRosterRead is SetRoster for a live set read from read on: a session
-// keeps the prompt, and the reply, its bridge has changed since then.
+// keeps the prompt, the reply, and what it is doing, as its bridge has told
+// of each since then.
 func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1209,7 +1211,10 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 		if old, ok := h.sessions[s.ID]; ok {
 			s.providerLimits = old.providerLimits
 			s.bridgeSeen, s.live = old.bridgeSeen, old.live
-			s.promptSet, s.replySet = old.promptSet, old.replySet
+			s.promptSet, s.replySet, s.statusSet = old.promptSet, old.replySet, old.statusSet
+			if !read.IsZero() && old.statusSet.After(read) {
+				s.Status, s.WaitingFor, s.ActiveAt = old.Status, old.WaitingFor, old.ActiveAt
+			}
 			s.liveSeen = old.liveSeen
 			s.key, s.keySince, s.insightKey, s.Insight = old.key, old.keySince, old.insightKey, old.Insight
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
@@ -1365,8 +1370,15 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	s.bridgeSeen = time.Now()
 	previous := s.Pending
 	prompt, promptAt, said, saidEarlier, reply := s.LastPrompt, s.PromptAt, slices.Clone(s.Said), s.SaidEarlier, s.LastReply
+	status, waitingFor, ended := s.Status, s.WaitingFor, lastEnd(s.Ends)
 	if fn != nil {
 		fn(s)
+	}
+	if e := lastEnd(s.Ends); e.Turn != ended.Turn || !e.At.Equal(ended.At) || e.Outcome != ended.Outcome {
+		s.replySet, s.statusSet = s.bridgeSeen, s.bridgeSeen
+	}
+	if s.Status != status || s.WaitingFor != waitingFor {
+		s.statusSet = s.bridgeSeen
 	}
 	if s.LastPrompt != prompt || !s.PromptAt.Equal(promptAt) || !slices.Equal(s.Said, said) || s.SaidEarlier != saidEarlier {
 		s.promptSet = s.bridgeSeen
@@ -1379,6 +1391,14 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	}
 	h.changed()
 	return !ok
+}
+
+// lastEnd returns the latest of ends, or the zero Ended when there is none.
+func lastEnd(ends []Ended) Ended {
+	if len(ends) == 0 {
+		return Ended{}
+	}
+	return ends[len(ends)-1]
 }
 
 // Left drops a session of agent that Slorp does not run, as Retire drops a
