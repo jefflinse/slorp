@@ -359,6 +359,7 @@ func TestAStoppedRunGivesUpOnAStartNeverListedAMinuteAfterItReturned(t *testing.
 
 func TestStopTakesAPromptForTheRunsOnlyWhenItIsTheRunsMessageWholeOrCut(t *testing.T) {
 	long := strings.Repeat("x", hub.PromptLimit+10)
+	wide := strings.Repeat("😀", hub.PromptLimit)
 	for _, tt := range []struct {
 		name, message, prompt string
 		stop                  bool
@@ -366,8 +367,10 @@ func TestStopTakesAPromptForTheRunsOnlyWhenItIsTheRunsMessageWholeOrCut(t *testi
 		{"the run's message", "Fix: CHANGES REQUIRED", "Fix: CHANGES REQUIRED", true},
 		{"a prompt the run's message begins with, typed by hand", "Fix: CHANGES REQUIRED", "Fix", false},
 		{"the run's message cut where a bridge cuts it", long, long[:hub.PromptLimit], true},
-		{"the run's message cut and marked", long, long[:100] + "…", true},
-		{"another prompt cut and marked", long, "y…", false},
+		{"the run's message cut and marked", long, long[:hub.PromptLimit] + "…", true},
+		{"the run's message cut by its UTF-16 units", wide, wide[:len(wide)/2], true},
+		{"another prompt cut and marked", long, strings.Repeat("y", hub.PromptLimit) + "…", false},
+		{"a prompt typed by hand ending in a mark", "Fix: CHANGES REQUIRED", "Fix…", false},
 	} {
 		sent := heard.Add(time.Hour)
 		r := workflow.Run{ID: "r1", State: workflow.Running, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a", Profile: "oc"}}}, Profiles: know.Profiles,

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/hub"
@@ -450,16 +451,17 @@ func (r Run) Due() time.Time {
 // that is not m, or began a turn since m was sent telling nothing of what
 // began it, so that the turn it is in is not the one m began. What it was
 // told is m when the two are the same or, where an agent cut what it was
-// told, marked or at hub.PromptLimit runes, when m begins with what is left
-// of it.
+// told, when m begins with what is left of it, any mark taken off. A prompt
+// was cut only where what is left is at least hub.PromptLimit UTF-16 units,
+// the least any agent or bridge keeps of one it cuts.
 func toldOther(s Seen, m Message) bool {
 	if s.Turned.After(m.SentAt) && s.Turned.After(s.Prompted) {
 		return true
 	}
 	told, text := strings.TrimSpace(s.Prompt), strings.TrimSpace(m.Text)
-	cut := strings.HasSuffix(told, "…") || utf8.RuneCountInString(told) >= hub.PromptLimit
-	told = strings.TrimSpace(strings.TrimSuffix(told, "…"))
-	same := told != "" && (told == text || cut && strings.HasPrefix(text, told))
+	left := strings.TrimSpace(strings.TrimSuffix(told, "…"))
+	cut := len(utf16.Encode([]rune(left))) >= hub.PromptLimit
+	same := told != "" && (told == text || cut && strings.HasPrefix(text, left))
 	return s.Prompted.After(m.SentAt) && !same
 }
 
