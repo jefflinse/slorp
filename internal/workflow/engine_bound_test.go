@@ -1109,3 +1109,23 @@ func TestALaunchNamingASessionAnotherRunHoldsDoesNotTakeIt(t *testing.T) {
 		t.Errorf("the older run's implementer names %q, want its own session", n.Session)
 	}
 }
+
+func TestALaunchReturningASessionAnotherRunHoldsDoesNotTakeIt(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	older, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.oc.returns = mine
+	newer := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	if n := r.node(newer, "one"); n.Session == mine || n.Job != "" {
+		t.Errorf("the newer run's node names %q by job %q, the older run's session", n.Session, n.Job)
+	}
+	if h := r.only(newer, workflow.HeldFailed); h.Why != "The session its launcher named is another run's." {
+		t.Errorf("the newer run's start failed for %q", h.Why)
+	}
+	if n := r.node(older, "impl"); n.Session != mine {
+		t.Errorf("the older run's implementer names %q, want its own session", n.Session)
+	}
+}

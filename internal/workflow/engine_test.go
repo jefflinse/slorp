@@ -170,6 +170,9 @@ type managed struct {
 	// unnamed fail so before its checkpoint, as Codex does when the
 	// permissions checkpoint before the engine's fails.
 	unknown, unnamed bool
+	// returns, when set, is the id each start returns having named nothing
+	// before, as a launcher that finds its session only once it is listed.
+	returns string
 	// stopping, while set, keeps each stop waiting, having said on stopEntered
 	// that it began.
 	stopping, stopEntered chan struct{}
@@ -184,7 +187,7 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id := fmt.Sprintf("%s_%d", l.agent, l.n)
 	l.started, l.runtime = append(l.started, s), append(l.runtime, hub.RuntimeStart(ctx))
-	hold, entered, fail, published, unknown, unnamed := l.hold, l.entered, l.fail, l.published, l.unknown, l.unnamed
+	hold, entered, fail, published, unknown, unnamed, returns := l.hold, l.entered, l.fail, l.published, l.unknown, l.unnamed, l.returns
 	l.mu.Unlock()
 	if hold != nil {
 		entered <- struct{}{}
@@ -192,6 +195,9 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	}
 	if fail != nil {
 		return "", fail
+	}
+	if returns != "" {
+		return returns, nil
 	}
 	job := "job_" + id
 	l.r.given(id, s.Message)
