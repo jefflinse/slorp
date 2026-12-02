@@ -484,7 +484,8 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		}
 		key := in.RequestID
 		in.RequestID = ""
-		fingerprint := operationFingerprint("resume", r.PathValue("id"), in)
+		all := fingerprints("resume", r.PathValue("id"), in, resumeShapes...)
+		fingerprint, earlier := all[0], all[1:]
 		a, ok := h.Archive(r.PathValue("id"))
 		agent := a.Agent
 		if !ok {
@@ -496,7 +497,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			}
 		}
 		if key != "" && agent != claude.Agent {
-			result, exists, err := h.ReplayLifecycle(key, fingerprint)
+			result, exists, err := h.ReplayLifecycle(key, fingerprint, earlier...)
 			if err != nil {
 				lifecycleError(w, err, r.PathValue("id"))
 				return
@@ -524,7 +525,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		}
 		if a.Agent != claude.Agent && key != "" {
 			var finish func()
-			w, r, finish, ok = journalLifecycle(h, w, r, key, fingerprint, a.ID)
+			w, r, finish, ok = journalLifecycle(h, w, r, key, fingerprint, a.ID, earlier...)
 			if !ok {
 				return
 			}

@@ -154,15 +154,32 @@ func operationFingerprint(kind, id string, input any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// startLocalShape is LocalStart as every earlier shape of StartRequest had it.
+// startLocalShape is LocalStart as every earlier shape of a start had it.
 type startLocalShape struct {
 	Thinking    bool     `json:"thinking"`
 	Temperature *float64 `json:"temperature"`
 }
 
-// startShapeC09a926 is a start request as POST /api/sessions journaled it
-// before StartRequest named permissions.
-type startShapeC09a926 struct {
+// startShapeF46b2b7 is a start as POST /api/sessions journaled it from
+// f46b2b7, before it took startRuntime.
+type startShapeF46b2b7 struct {
+	RequestID   string           `json:"requestId"`
+	Agent       string           `json:"agent"`
+	Dir         string           `json:"dir"`
+	Name        string           `json:"name"`
+	Prompt      string           `json:"prompt"`
+	Effort      string           `json:"effort"`
+	Role        string           `json:"role"`
+	Model       string           `json:"model"`
+	AgentName   string           `json:"agentName"`
+	Variant     string           `json:"variant"`
+	EffortLevel string           `json:"effortLevel"`
+	Local       *startLocalShape `json:"local"`
+}
+
+// startShape9623dc6 is a start as POST /api/sessions journaled it from
+// 9623dc6, before StartRequest named permissions.
+type startShape9623dc6 struct {
 	RequestID    string           `json:"requestId"`
 	Agent        string           `json:"agent"`
 	Dir          string           `json:"dir"`
@@ -178,9 +195,10 @@ type startShapeC09a926 struct {
 	StartRuntime bool             `json:"startRuntime"`
 }
 
-// startShape327bc4c is a start request as POST /api/sessions journaled it
-// while StartRequest serialized its permission fields when they were empty.
-type startShape327bc4c struct {
+// startShape980e0a3 is a start as POST /api/sessions journaled it from
+// 980e0a3, while StartRequest serialized its permission fields when they were
+// empty.
+type startShape980e0a3 struct {
 	RequestID      string           `json:"requestId"`
 	Agent          string           `json:"agent"`
 	Dir            string           `json:"dir"`
@@ -199,34 +217,84 @@ type startShape327bc4c struct {
 	StartRuntime   bool             `json:"startRuntime"`
 }
 
-// startFingerprints returns the fingerprint POST /api/sessions journals in
-// under, then the fingerprints the same request had under each earlier shape
-// of StartRequest that can hold it: today's encoding of in, read into that
-// shape with no field left over, and encoded as that shape would. A request
-// that sets a field a shape lacks has no fingerprint in it, so it never
-// matches what that shape journaled. This holds for a field added later only
-// if it is left out of the encoding when empty.
-func startFingerprints(in StartRequest) []string {
-	wrapped := struct {
-		RequestID string `json:"requestId"`
-		StartRequest
-	}{"", in}
-	fingerprints := []string{operationFingerprint("start", "", wrapped)}
-	today, err := json.Marshal(wrapped)
-	if err != nil {
-		return fingerprints
+// resumeShapeF46b2b7 is a reopen as POST /api/archive/{id}/resume journaled
+// it from f46b2b7, before it took startRuntime.
+type resumeShapeF46b2b7 struct {
+	RequestID string `json:"requestId"`
+	Prompt    string `json:"prompt"`
+}
+
+// startShapes and resumeShapes make the earlier shapes a start and a reopen
+// were journaled in.
+var (
+	startShapes = []func() any{
+		func() any { return new(startShapeF46b2b7) },
+		func() any { return new(startShape9623dc6) },
+		func() any { return new(startShape980e0a3) },
 	}
-	for _, shape := range []any{&startShapeC09a926{}, &startShape327bc4c{}} {
-		read := json.NewDecoder(bytes.NewReader(today))
-		read.DisallowUnknownFields()
-		if read.Decode(shape) != nil {
+	resumeShapes = []func() any{func() any { return new(resumeShapeF46b2b7) }}
+)
+
+// fingerprints returns the fingerprint of the operation kind on id with
+// input, then the fingerprints it had in each earlier shape that holds it,
+// each once. A shape holds input when, of today's encoding of input and that
+// shape's of the same request, a field both have is the same and a field only
+// one has is empty: a request that sets what a shape lacks has no fingerprint
+// in it.
+func fingerprints(kind, id string, input any, earlier ...func() any) []string {
+	out := []string{operationFingerprint(kind, id, input)}
+	today, err := json.Marshal(input)
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(today, &fields) != nil {
+		return out
+	}
+	for _, shape := range earlier {
+		v := shape()
+		if json.Unmarshal(today, v) != nil || !holds(fields, v) {
 			continue
 		}
-		if f := operationFingerprint("start", "", shape); !slices.Contains(fingerprints, f) {
-			fingerprints = append(fingerprints, f)
+		if f := operationFingerprint(kind, id, v); !slices.Contains(out, f) {
+			out = append(out, f)
 		}
 	}
-	return fingerprints
+	return out
+}
+
+// holds reports whether shape's encoding carries fields as they are.
+func holds(fields map[string]json.RawMessage, shape any) bool {
+	b, err := json.Marshal(shape)
+	var held map[string]json.RawMessage
+	if err != nil || json.Unmarshal(b, &held) != nil {
+		return false
+	}
+	for k, v := range fields {
+		if h, ok := held[k]; ok && !bytes.Equal(h, v) || !ok && !empty(v) {
+			return false
+		}
+	}
+	for k, h := range held {
+		if _, ok := fields[k]; !ok && !empty(h) {
+			return false
+		}
+	}
+	return true
+}
+
+func empty(v json.RawMessage) bool {
+	switch string(v) {
+	case `""`, "false", "null", "0":
+		return true
+	}
+	return false
+}
+
+// startFingerprints returns the fingerprints of a start, as POST
+// /api/sessions journals it, that fingerprints returns.
+func startFingerprints(in StartRequest) []string {
+	return fingerprints("start", "", struct {
+		RequestID string `json:"requestId"`
+		StartRequest
+	}{"", in}, startShapes...)
 }
 
 func replayLifecycle(h *hub.Hub, w http.ResponseWriter, key, fingerprint string, earlier ...string) bool {
