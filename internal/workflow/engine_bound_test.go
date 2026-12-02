@@ -1374,3 +1374,29 @@ func TestAReplyARunSentIsHandedToNoOneElseUntilItIsSettled(t *testing.T) {
 		}
 	})
 }
+
+func TestASessionAnUnsureLaunchReturnedIsTheRunsWhileItsStartIsNotSaved(t *testing.T) {
+	r := newRig(t)
+	r.cc.exited, r.cc.exitedNamed = fmt.Errorf("%w: claude exited 1", hub.ErrLifecycleUnknown), true
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.MayHaveBegun })
+	first := r.begin(r.loop(1, "cc"), "the task")
+	r.cc.mu.Lock()
+	for i := range r.cc.roster {
+		if r.cc.roster[i].ID == "cc_1" {
+			r.cc.roster[i].Job = "cc-job-resumed"
+		}
+	}
+	roster := slices.Clone(r.cc.roster)
+	r.cc.mu.Unlock()
+	r.h.SetRoster("claude", roster)
+	r.h.Apply("claude", "cc_1", func(s *hub.Session) {
+		s.LastPrompt, s.PromptAt, s.LastReply = "Do the task.", time.Now().Add(-time.Minute), "Done."
+		s.End(hub.Ended{Turn: "t1", Answer: "Done.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	second, problems := r.beginFrom(r.ends(), "impl", "cc_1", "")
+	r.led.failing(nil)
+	r.e.Settle()
+	if len(problems) == 0 {
+		t.Errorf("a second run, %s, was begun from the session the first run's unsure launch returned, which the first names as %q", second, r.node(first, "impl").Session)
+	}
+}

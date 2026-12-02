@@ -272,6 +272,10 @@ type claudeCode struct {
 	unlisted, stale bool
 	stopped         []string
 	exited          error
+	// exitedNamed has a start that fails as exited does return its
+	// session's id beside the error, as Claude Code's adapter does once the
+	// roster names it.
+	exitedNamed bool
 	// jobAs, when set, is the job each start reports in place of its own.
 	jobAs string
 }
@@ -282,7 +286,7 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id, job := fmt.Sprintf("cc_%d", l.n), fmt.Sprintf("cc-job-%d", l.n)
 	l.jobs[job] = hub.Session{ID: id, Agent: "claude", Kind: "background", Job: job, Cwd: s.Dir, Name: s.Name, Status: hub.Working, LastPrompt: s.Prompt}
-	later, during, unlisted, exited, jobAs := l.later, l.during, l.unlisted, l.exited, l.jobAs
+	later, during, unlisted, exited, jobAs, exitedNamed := l.later, l.during, l.unlisted, l.exited, l.jobAs, l.exitedNamed
 	l.mu.Unlock()
 	l.r.given(id, s.Message)
 	hub.ReportLaunchJob(ctx, "", cmp.Or(jobAs, job))
@@ -292,6 +296,9 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	if exited != nil {
 		if !unlisted {
 			l.list(job)
+		}
+		if exitedNamed {
+			return id, exited
 		}
 		return "", exited
 	}
