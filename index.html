@@ -5032,15 +5032,14 @@ function wfSpot(w, n) {
 }
 /* The canvas's edge, left clear when nodes are arranged. */
 const WF_MARGIN = 60;
-/* Where each node of a workflow goes when it is arranged, by id, or null where they do not fit the canvas, given how
-   wide each edge's chip is. A node's column is the longest way to it from the entry that takes no edge closing a
+/* Where each node of a workflow goes when it is arranged, by id, or 'space' where they do not fit the canvas, or 'labels'
+   where no way is found to move the cards that keeps every label clear of them, given how wide each edge's chip is. A node's column is the longest way to it from the entry that takes no edge closing a
    loop; the nodes of a column are ordered to cross fewer edges, and keep the order they had, top to bottom, where that
    does not; a column is as far from the last as the widest chip between them needs, and a row as far from the last as
    a node's loops on itself need. A column an edge passes over holds a place for it, which is level with it, and the
    column moves for that. What the entry does not lead to goes in a row below, each beside what it is joined to where it
    can be, and set lower where it cannot. The gaps are as wide as there is room for, and no narrower than
-   the labels and loops need. Where a label would be drawn over a card, the card is moved clear of it, and where one cannot
-   be, it is null. Nothing but the order the nodes had top to bottom is taken from where they are, so that what has been
+   the labels and loops need. Where a label would be drawn over a card, the card is moved clear of it. Nothing but the order the nodes had top to bottom is taken from where they are, so that what has been
    arranged is arranged again to where it is. */
 function wfLayout(w, wide) {
   const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), next = {}, loops = {};
@@ -5168,14 +5167,14 @@ function wfLayout(w, wide) {
     return { left, row, end: Math.max(x, r) };
   };
   const ty = fits(t => rows(t).end, WF_H - WF_MARGIN), tx = fits(t => across(t).end, WF_W - WF_MARGIN);
-  if (ty < 0 || tx < 0) return null;
+  if (ty < 0 || tx < 0) return 'space';
   const down = rows(ty), right = across(tx), out = {};
   layers.forEach((l, c) => l.forEach((id, i) => {
     if (by[id]) out[id] = { x: right.left[c] + Math.floor((colWide[c] - wfSize(by[id]).w) / 2), y: Math.round(down.line + down.shift[c] - down.stacks[c].span / 2 + down.stacks[c].tops[i]) };
   }));
   lost.forEach((id, i) => { out[id] = { x: right.row[i], y: Math.round(down.below + (lostTall - wfSize(by[id]).h) / 2 + lower[i] * drop) }; });
   const columns = layers.map(l => l.filter(id => by[id]));
-  return wfClear(w, wide, out, columns, room);
+  return wfClear(w, wide, out, columns, room) || 'labels';
 }
 /* The most positions of the cards that wfClear looks at, and the most moves of cards it makes one after another, before it
    gives up. */
@@ -5227,13 +5226,15 @@ function wfClear(w, wide, start, columns, room) {
   return clear(start, 0);
 }
 /* Puts every node of the workflow shown where wfLayout says, as one change, and shows the whole of them; says so where
-   they do not fit, or are already there. The toast puts each node back where it was. */
+   they do not fit, where no arrangement is found that keeps the labels clear of the cards, or where they are already
+   there. The toast puts each node back where it was. */
 function arrangeNodes() {
   const w = workflowOf(state.wfSel);
   if (!w || w.nodes.length < 2) return;
   wfFont();
   const probs = wfProblems(w), at = wfLayout(w, Object.fromEntries(w.edges.map(e => [e.id, wfChipWide(e, w, null, probs)]))), was = Object.fromEntries(w.nodes.map(n => [n.id, { x: n.x, y: n.y }]));
-  if (!at) { toast('The nodes do not fit the canvas, so none was moved'); return; }
+  if (at === 'space') { toast('The nodes do not fit the canvas, so none was moved'); return; }
+  if (at === 'labels') { toast('Slorp could not find an arrangement that keeps every label clear of the cards, and left the nodes where they were'); return; }
   if (w.nodes.every(n => n.x === at[n.id].x && n.y === at[n.id].y)) { toast('The nodes are arranged already'); return; }
   wfChange(w.id, x => { for (const n of x.nodes) Object.assign(n, at[n.id]); });
   render();

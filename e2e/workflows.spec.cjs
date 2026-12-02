@@ -2128,7 +2128,7 @@ test('Arrange, pressed twice, moves nothing the second time and sends nothing, a
     await o.page.waitForFunction(id => state.wfSel === id, w.id)
     await arrangeButton(o).click()
     await o.settled()
-    if (await o.toast.getByText('do not fit').count()) { unstable.push(`${w.name} (not arranged)`); continue }
+    if (await o.toast.getByText(/do not fit|could not find/).count()) { unstable.push(`${w.name} (not arranged)`); continue }
     clearOfLabels(await placed(o), w.name)
     const arranged = await at(w.id), sent = o.asked.length
     await arrangeButton(o).click()
@@ -2305,6 +2305,22 @@ test('a tangle that moving each card down where it can does not clear, and that 
     [[0, 1, 2], [1, 2, 4], [1, 3, 1], [3, 4, 4], [2, 5, 4], [1, 6, 1], [1, 7, 1], [0, 8, 3], [1, 11, 1], [8, 10, 1], [6, 9, 1], [16, 15, 4], [14, 16, 4], [13, 16, 1], [13, 16, 1], [16, 13, 1], [16, 15, 4], [12, 14, 1], [12, 16, 2], [15, 12, 1], [15, 16, 4], [12, 13, 1], [13, 9, 2], [13, 4, 3]])] })
   await arrange(o)
   clearOfLabels(await placed(o))
+})
+
+const NOT_FOUND = 'Slorp could not find an arrangement that keeps every label clear of the cards, and left the nodes where they were'
+
+test('where no arrangement is found that keeps every label clear of the cards, Arrange says so and moves nothing, and does not say the nodes do not fit', async t => {
+  /* A tangle of twenty-two nodes that fits the canvas, which none of the ways Arrange tries to move cards clears. */
+  const o = await world(t, { workflows: [tangle([650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[17,12,4],[17,0,2],[20,2,4]])] })
+  const before = await positions(o)
+  await arrangeButton(o).click()
+  await o.toast.getByText(NOT_FOUND, { exact: true }).waitFor()
+  assert.equal(await o.toast.getByText('do not fit').count(), 0)
+  assert.equal(await o.toast.getByRole('button', { name: 'Undo' }).count(), 0)
+  await o.settled()
+  assert.deepEqual(await positions(o), before)
+  assert.equal(o.asked.length, 0)
 })
 
 /* Workflows of an entry, a few cards it leads to and an end, and three to six nodes it does not lead to, with random edges
