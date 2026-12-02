@@ -994,3 +994,101 @@ func TestALaunchThatFailedAfterNamingItsSessionKeepsItUnsure(t *testing.T) {
 		}
 	})
 }
+
+// fixQueued has the session term, as OpenCode's bridge would show one the user
+// started, the implementer of a loop whose reviewer asked for changes, the fix
+// queued to it and not yet claimed; it returns the run and the reply.
+func (r *rig) fixQueued() (string, string) {
+	r.t.Helper()
+	r.term()
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", "term", "")
+	if len(problems) > 0 {
+		r.t.Fatal(problems)
+	}
+	r.answer(id, "rev", "CHANGES REQUIRED")
+	reply := r.node(id, "impl").Message.ID
+	if got, ok := r.h.Reply(reply); !ok || got.State != hub.Queued || got.Text != "Fix: CHANGES REQUIRED" {
+		r.t.Fatalf("the fix %s is %+v in the hub, want it queued", reply, got)
+	}
+	return id, reply
+}
+
+// term has the session term open and done with a turn, as OpenCode's bridge
+// tells of a session the user started.
+func (r *rig) term() {
+	r.h.Apply("opencode", "term", func(s *hub.Session) {
+		s.Cwd, s.Status, s.PluginVersion, s.LastPrompt, s.LastReply = r.dir, hub.Idle, "0.9.0", "What I asked", "Built it."
+		s.PromptAt = time.Now().Add(-time.Minute)
+		s.End(hub.Ended{Turn: "t0", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+}
+
+// heldOut reports whether the session term would hand its bridge the reply.
+func (r *rig) heldOut(reply string) bool {
+	got, _ := r.h.Reply(reply)
+	return got.State == hub.Queued || got.State == hub.Claimed
+}
+
+func TestAStoppedRunsReplyIsTakenBackOrHoldsItsSessionUntilItIsSettled(t *testing.T) {
+	t.Run("a reply whose taking back could not be saved", func(t *testing.T) {
+		r := newRig(t)
+		id, reply := r.fixQueued()
+		r.mu.Lock()
+		r.cancelFails = true
+		r.mu.Unlock()
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		_, problems := r.beginFrom(r.ends(), "impl", "term", "")
+		equal(t, "problems", problems, []string{"A run has not yet kept what came of what it last did with the session.",
+			"A message a run sent the session is not yet known to have reached it or been taken back."})
+		r.mu.Lock()
+		r.cancelFails = false
+		r.mu.Unlock()
+		r.h.Touch()
+		r.e.Settle()
+		if r.heldOut(reply) {
+			t.Error("the stopped run's reply can still be handed out")
+		}
+	})
+	t.Run("a reply claimed before the run stopped", func(t *testing.T) {
+		r := newRig(t)
+		id, reply := r.fixQueued()
+		if _, err := r.h.Claim("term"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		_, problems := r.beginFrom(r.ends(), "impl", "term", "")
+		equal(t, "problems", problems, []string{"A message a run sent the session is not yet known to have reached it or been taken back."})
+		if err := r.h.AckDropped(reply, "The bridge could not submit it."); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		if _, problems := r.beginFrom(r.ends(), "impl", "term", ""); len(problems) > 0 {
+			t.Errorf("once the reply was dropped, the session = %v", problems)
+		}
+	})
+	t.Run("a reply not taken back before a restart", func(t *testing.T) {
+		r := newRig(t)
+		_, reply := r.fixQueued()
+		r.mu.Lock()
+		r.cancelFails = true
+		r.mu.Unlock()
+		r.restart()
+		r.halt()
+		r.mu.Lock()
+		r.cancelFails = false
+		r.mu.Unlock()
+		if !r.heldOut(reply) {
+			t.Fatal("the reply was taken back though taking it back failed")
+		}
+		r.open()
+		if r.heldOut(reply) {
+			t.Error("after a second restart the paused run's reply can still be handed out")
+		}
+	})
+}

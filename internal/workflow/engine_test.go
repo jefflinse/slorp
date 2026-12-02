@@ -120,11 +120,14 @@ func (s spy) EnqueueAs(session, id, text string) (hub.Reply, error) {
 // Cancel does what the rig's onCancel says, once, before it takes a reply back.
 func (s spy) Cancel(reply string) (bool, error) {
 	s.r.mu.Lock()
-	f := s.r.onCancel
+	f, fails := s.r.onCancel, s.r.cancelFails
 	s.r.onCancel = nil
 	s.r.mu.Unlock()
 	if f != nil {
 		f(reply)
+	}
+	if fails {
+		return false, errFailed
 	}
 	return s.Hub.Cancel(reply)
 }
@@ -356,6 +359,8 @@ type rig struct {
 	// and onCancel the next time it takes a reply back.
 	onEnds   func(session string)
 	onCancel func(reply string)
+	// cancelFails has every reply the engine takes back fail to be saved so.
+	cancelFails bool
 	// first is the id of the message each session was started with, as
 	// its launcher was given it.
 	first map[string]string

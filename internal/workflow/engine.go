@@ -169,6 +169,7 @@ type Engine struct {
 
 // Open returns an engine over the runs p.Store keeps, each that was running
 // paused, with every reply it had queued taken back and the run kept again,
+// and every reply a paused or stopped run sent still queued taken back,
 // before anything else can claim them. It fails when a run could not be
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
@@ -191,6 +192,11 @@ func Open(p Parts) (*Engine, error) {
 		}
 		if _, err := e.apply(r.ID, func(r Run) (Run, []Act) { return Pause(r) }); err != nil {
 			return nil, err
+		}
+	}
+	for _, r := range e.sorted() {
+		if r.State == Paused || r.State == Stopped {
+			e.perform(r, e.queued(r))
 		}
 	}
 	e.trim()
@@ -351,6 +357,9 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if e.unsettled(s) {
 		problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
 	}
+	if e.outstanding(s) {
+		problems = append(problems, "A message a run sent the session is not yet known to have reached it or been taken back.")
+	}
 	if slices.ContainsFunc(slices.Collect(maps.Keys(e.stops)), func(st *stop) bool { return st.names(s) }) {
 		problems = append(problems, "A run that was stopped is still stopping the session.")
 	}
@@ -411,6 +420,23 @@ func (e *Engine) noded(s hub.Session, of func(Run, *NodeRun) bool) bool {
 // than a start, is not yet kept with its run.
 func (e *Engine) unsettled(s hub.Session) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.kind != DoStart && res.names(s) })
+}
+
+// outstanding reports whether a reply a run that is not running sent an open
+// session is still queued for it or claimed and not yet known to have reached
+// it.
+func (e *Engine) outstanding(s hub.Session) bool {
+	for _, r := range e.runs {
+		for _, n := range r.Nodes {
+			if r.State == Running || n.Session != s.ID || n.Message.ID == "" {
+				continue
+			}
+			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && (reply.State == hub.Queued || reply.State == hub.Claimed) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Get returns the run by that ID, whole, and whether it is kept.
@@ -561,6 +587,19 @@ func (e *Engine) answer(run, held string, change func(Run) (Run, []Act, error)) 
 	})
 }
 
+// queued returns a cancel for each reply a run's nodes sent that is still
+// queued.
+func (e *Engine) queued(r Run) []Act {
+	var acts []Act
+	for _, node := range r.Graph.Nodes {
+		n := r.Nodes[node.ID]
+		if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && n.Message.ID != "" && reply.State == hub.Queued {
+			acts = append(acts, Act{Do: DoCancel, Node: node.ID, Reply: n.Message.ID})
+		}
+	}
+	return acts
+}
+
 // call has f done by the engine's goroutine and returns what it returned.
 func (e *Engine) call(f func() error) error {
 	errc := make(chan error, 1)
@@ -575,6 +614,11 @@ func (e *Engine) call(f func() error) error {
 // pass steps each run that may have something to do, and reports whether
 // any changed.
 func (e *Engine) pass() bool {
+	for _, res := range e.results {
+		if res.again != nil {
+			res.again()
+		}
+	}
 	landed := e.land()
 	if len(e.stops) > 0 {
 		e.stopped(e.p.Hub.Sessions())
@@ -761,17 +805,10 @@ func (e *Engine) perform(r Run, acts []Act) {
 				}
 			})
 		case DoCancel:
-			cancelled, err := e.p.Hub.Cancel(a.Reply)
-			if reply, ok := e.p.Hub.Reply(a.Reply); !cancelled && ok && reply.State == hub.Dropped && reply.Reason == hub.ReasonCancelled {
-				cancelled = true
-			}
-			if errors.Is(err, hub.ErrNoSuchReply) {
-				cancelled = true
-			} else if err != nil {
-				slog.Error("taking back a run's reply", "run", r.ID, "reply", a.Reply, "error", err)
-			}
 			n := r.Nodes[a.Node]
-			e.came(e.await(r.ID, DoCancel, hub.Session{ID: n.Session, Job: n.Job}), func(r Run) (Run, []Act) { return Cancelled(r, a.Node, cancelled) })
+			res := e.await(r.ID, DoCancel, hub.Session{ID: n.Session, Job: n.Job})
+			res.again = func() { e.cancel(res, a) }
+			res.again()
 		case DoStop:
 			if a.Session == "" && a.Job == "" {
 				continue
@@ -818,6 +855,25 @@ func (e *Engine) stopped(open []hub.Session) {
 	}
 }
 
+// cancel takes back the reply a cancel act names, for res. One that could not
+// be taken back for want of a save is tried again on the next pass, res
+// still under way.
+func (e *Engine) cancel(res *result, a Act) {
+	cancelled, err := e.p.Hub.Cancel(a.Reply)
+	if reply, ok := e.p.Hub.Reply(a.Reply); !cancelled && ok && reply.State == hub.Dropped && reply.Reason == hub.ReasonCancelled {
+		cancelled = true
+	}
+	switch {
+	case errors.Is(err, hub.ErrNoSuchReply):
+		cancelled = true
+	case err != nil:
+		slog.Error("taking back a run's reply", "run", res.run, "reply", a.Reply, "error", err)
+		return
+	}
+	res.again = nil
+	e.came(res, func(r Run) (Run, []Act) { return Cancelled(r, a.Node, cancelled) })
+}
+
 // result is an act of a run's on a session, begun and, once what came of it
 // is known, to be taken into the run.
 type result struct {
@@ -829,8 +885,10 @@ type result struct {
 	// named.
 	kind    string
 	session hub.Session
-	// then takes what came of the act into the run, nil while it is under way.
-	then func(Run) (Run, []Act)
+	// then takes what came of the act into the run, nil while it is under way,
+	// and again tries the act again, nil unless it is to be.
+	then  func(Run) (Run, []Act)
+	again func()
 }
 
 // names reports whether an open session is the one res is on.
