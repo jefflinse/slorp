@@ -697,6 +697,10 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 			i = slices.IndexFunc(open, func(s hub.Session) bool { return s.Job == n.Job })
 		}
 		s := Seen{Closed: n.Session != ""}
+		if i >= 0 && n.Session == "" && e.taken(&result{run: r.ID, node: id}, hub.Session{ID: open[i].ID}) {
+			out[id] = Seen{Taken: true}
+			continue
+		}
 		if i >= 0 {
 			o, ends := open[i], open[i].Ends
 			waiting := o.Status == hub.Waiting || o.Pending != nil
@@ -794,6 +798,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 					return hub.CheckpointLaunch(outer, id)
 				})
 				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.name(res, hub.Session{ID: id, Job: job}, false) })
+				ctx = hub.WithLaunchAccept(ctx, func(id, job string) error { return e.name(res, hub.Session{ID: id, Job: job}, true) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
 					res.taken = res.taken || e.taken(res, hub.Session{ID: id, Job: job})

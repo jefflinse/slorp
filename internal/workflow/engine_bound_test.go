@@ -1198,3 +1198,107 @@ func TestStopLeavesAManualTurnTheRunCannotTellFromItsOwn(t *testing.T) {
 		}
 	})
 }
+
+func TestASessionALaunchReturnsIsTheRunsBeforeItsStartIsSaved(t *testing.T) {
+	r := newRig(t)
+	r.h.Apply("opencode", "loose", func(s *hub.Session) {
+		s.Cwd, s.Status, s.PluginVersion, s.LastPrompt, s.LastReply = r.dir, hub.Idle, "0.9.0", "Do the task.", "Done."
+		s.PromptAt = time.Now().Add(-time.Minute)
+		s.End(hub.Ended{Turn: "t0", Answer: "Done.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	r.oc.returns = "loose"
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["one"]; return n != nil && n.State == workflow.Working })
+	first := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	_, problems := r.beginFrom(r.ends(), "impl", "loose", "")
+	r.led.failing(nil)
+	r.e.Settle()
+	if len(problems) == 0 {
+		t.Errorf("a second run was begun from the session the first run's launch returned, which the first now names as %q", r.node(first, "one").Session)
+	}
+}
+
+func TestALaunchKnownByItsJobDoesNotTakeASessionAnotherRunHoldsWhenItIsListed(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	older, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.cc.later = true
+	newer := r.begin(r.loop(1, "cc"), "the task")
+	if n := r.node(newer, "impl"); n.Job != "cc-job-1" || n.Session != "" {
+		t.Fatalf("the newer run's implementer is %q by job %q, want it known by its job alone", n.Session, n.Job)
+	}
+	r.cc.mu.Lock()
+	for i := range r.cc.roster {
+		if r.cc.roster[i].ID == mine {
+			r.cc.roster[i].Job = "cc-job-1"
+		}
+	}
+	roster := slices.Clone(r.cc.roster)
+	r.cc.mu.Unlock()
+	r.h.SetRoster("claude", roster)
+	r.e.Settle()
+	if n := r.node(newer, "impl"); n.Session == mine {
+		t.Errorf("the newer run's implementer took the older run's session %q once its job was listed as it", mine)
+	}
+	if n := r.node(older, "impl"); n.Session != mine {
+		t.Errorf("the older run's implementer names %q, want its own session", n.Session)
+	}
+}
+
+func TestALaunchRefusedTheSessionItReturnedFilesNothingOfIt(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	kept, err := r.k.Create("Kept", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.k.Create("Other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.k.File(mine, kept.ID, "", kb.CodexPermissions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, ""); len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.oc.returns = mine
+	newer, problems, err := r.e.Begin(r.graph(kb.ThenAsk, []string{"one"}), r.dir, other.ID, "the task", nil, false)
+	if err != nil || len(problems) > 0 {
+		t.Fatal(problems, err)
+	}
+	r.e.Settle()
+	if h := r.only(newer, workflow.HeldFailed); h.Why != "The session its launcher named is another run's." {
+		t.Errorf("the newer run's start failed for %q", h.Why)
+	}
+	i := slices.IndexFunc(r.h.Sessions(), func(s hub.Session) bool { return s.ID == mine })
+	if i < 0 || r.h.Sessions()[i].Effort != kept.ID {
+		t.Errorf("the older run's session is filed under %q, want %q as it was", r.h.Sessions()[i].Effort, kept.ID)
+	}
+}
+
+func TestALaunchRefusedAtItsCheckpointKeepsNoPermissionsForTheSession(t *testing.T) {
+	r := newRig(t)
+	r.h.Apply("codex", "codex_1", func(s *hub.Session) {
+		s.Cwd, s.Status, s.LastPrompt, s.LastReply = r.dir, hub.Idle, "What I asked", "Built it."
+		s.PromptAt = time.Now().Add(-time.Minute)
+		s.End(hub.Ended{Turn: "t0", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	if _, problems := r.beginFrom(r.loop(1, "oc"), "impl", "codex_1", ""); len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	profile, err := r.k.AddProfile(kb.Profile{Name: "cxp", Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow := r.workflow(kb.Workflow{Name: "Codex", Entry: "a", Nodes: []kb.Node{{ID: "a", Profile: profile}}})
+	if _, problems, err := r.e.Begin(flow, r.dir, "", "the task", nil, true); err != nil || len(problems) > 0 {
+		t.Fatal(problems, err)
+	}
+	r.e.Settle()
+	if got := r.k.CodexPermissionsOf("codex_1"); got != (kb.CodexPermissions{}) {
+		t.Errorf("the other run's session was given %+v by a launch that was refused it", got)
+	}
+}

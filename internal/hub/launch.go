@@ -72,6 +72,24 @@ func ReportLaunchJob(ctx context.Context, id, job string) {
 	}
 }
 
+type acceptKey struct{}
+
+// WithLaunchAccept has accept say, once a launch has returned the session it
+// started and before anything of that session is filed, whether the session
+// is the launching operation's own; an error refuses it.
+func WithLaunchAccept(ctx context.Context, accept func(id, job string) error) context.Context {
+	return context.WithValue(ctx, acceptKey{}, accept)
+}
+
+// AcceptLaunch asks the operation under ctx whether the session by id, run as
+// job, is its own, and is nil where nothing is asked.
+func AcceptLaunch(ctx context.Context, id, job string) error {
+	if accept, ok := ctx.Value(acceptKey{}).(func(string, string) error); ok && accept != nil {
+		return accept(id, job)
+	}
+	return nil
+}
+
 // WithLaunchCheckpoint records a native ID before any prompt can be dispatched.
 func WithLaunchCheckpoint(ctx context.Context, checkpoint func(string) error) context.Context {
 	return context.WithValue(ctx, checkpointKey{}, checkpoint)

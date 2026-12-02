@@ -58,8 +58,10 @@ type Seen struct {
 	Ends  []hub.Ended
 	Heard time.Time
 	// Launching is whether a start of the node's session is under way, or
-	// what came of it is not yet kept; nothing else is then seen of it.
-	Launching bool
+	// what came of it is not yet kept; nothing else is then seen of it. Taken
+	// is whether the session a node knows only by its job is listed as one
+	// another node has.
+	Launching, Taken bool
 }
 
 // Act is something a run needs done outside it. A start's result comes back
@@ -157,12 +159,18 @@ func StartFailed(r Run, node, why string) Run {
 		return r
 	}
 	r = r.clone()
+	r.unstart(node, why)
+	return r
+}
+
+// unstart has a node whose session could not be started for why fresh
+// again, naming no session, and in a running run its message held as failed.
+func (r *Run) unstart(node, why string) {
 	n := r.Nodes[node]
 	n.State, n.Session, n.Job = Fresh, "", ""
 	if r.State == Running {
 		r.fail(node, n.Message, why)
 	}
-	return r
 }
 
 // Queued returns the run once a node's reply is queued under id, the id the
@@ -489,6 +497,12 @@ func Pause(r Run) (Run, []Act) {
 func (r *Run) see(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
 	if n == nil || n.State == Fresh || s.Launching {
+		return nil
+	}
+	if s.Taken {
+		if n.State == Starting {
+			r.unstart(id, "The session its launcher named is another run's.")
+		}
 		return nil
 	}
 	if s.Listed && s.Session != "" {

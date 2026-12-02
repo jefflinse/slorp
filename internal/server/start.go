@@ -183,15 +183,20 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 	if permissions != (kb.CodexPermissions{}) {
 		journal := launchCtx
 		launchCtx = hub.WithLaunchCheckpoint(launchCtx, func(id string) error {
-			if err := k.File(id, "", "", permissions); err != nil {
+			if err := hub.CheckpointLaunch(journal, id); err != nil {
 				return err
 			}
-			return hub.CheckpointLaunch(journal, id)
+			return k.File(id, "", "", permissions)
 		})
 	}
 	id, err := launcher.Start(launchCtx, start)
 	if err != nil {
 		return id, createdJob, err
+	}
+	if id != "" || createdJob != "" {
+		if err := hub.AcceptLaunch(launchCtx, id, createdJob); err != nil {
+			return id, createdJob, fmt.Errorf("the session started was not taken as this launch's: %w", err)
+		}
 	}
 	// Without an id there is nothing to file yet; the session still
 	// shows up, sorted the way any other would be.
