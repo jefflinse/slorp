@@ -1510,3 +1510,18 @@ func TestBindingAndStopReadWhatTheHubHoldsAtOneMoment(t *testing.T) {
 		}
 	})
 }
+
+func TestStopLeavesASessionThatBeganATurnOfItsOwnSinceTheRunsMessage(t *testing.T) {
+	r := newRig(t)
+	id := r.begin(r.loop(1, "cc"), "the task")
+	r.h.Apply("claude", "cc_1", func(s *hub.Session) { s.Status, s.TurnAt = hub.Working, time.Now().Add(time.Second) })
+	r.e.Settle()
+	if err := r.e.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	equal(t, "stopped", r.cc.halted(), nil)
+	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != workflow.StuckUntold {
+		t.Errorf("the implementer is %s, stuck %q; want it resting, not known to be at work", n.State, n.Stuck)
+	}
+}

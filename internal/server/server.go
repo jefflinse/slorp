@@ -1363,13 +1363,14 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
 				s.Saying = nil
 				s.Tell(hub.TellsStatus)
+				s.TurnAt = now
+				if in.At > 0 {
+					s.TurnAt = time.UnixMilli(in.At)
+				}
 				if in.Text != "" {
 					s.Tell(hub.TellsPrompt)
-					s.LastPrompt, s.PromptAt = in.Text, now
+					s.LastPrompt, s.PromptAt = in.Text, s.TurnAt
 					s.Said, s.SaidEarlier = nil, 0
-					if in.At > 0 {
-						s.PromptAt = time.UnixMilli(in.At)
-					}
 				}
 				if told {
 					turns.settle(s)

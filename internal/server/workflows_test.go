@@ -708,3 +708,28 @@ func TestAServerWithoutRunsFromASessionAnswersTheirRouteAsNotAllowed(t *testing.
 		t.Errorf("this server answers POST /api/runs/from with %d %s, want its own handler", code, body)
 	}
 }
+
+func TestASessionThatBeganATurnTellingNoPromptIsAtWork(t *testing.T) {
+	f := newRunFixture(t)
+	told := func(body string) {
+		t.Helper()
+		if code, out := f.do("POST", "/api/bridge/event", body); code != http.StatusNoContent {
+			t.Fatalf("event %s = %d %s", body, code, out)
+		}
+	}
+	told(`{"agent":"claude","sessionId":"cc1","type":"turn.start","text":"What I asked","turnId":"t1"}`)
+	if i := slices.IndexFunc(f.h.Sessions(), func(s hub.Session) bool { return s.ID == "cc1" }); i < 0 || f.h.Sessions()[i].TurnAt.IsZero() || !f.h.Sessions()[i].TurnAt.Equal(f.h.Sessions()[i].PromptAt) {
+		t.Errorf("a turn begun with a prompt is not told to have begun when it was prompted")
+	}
+	told(`{"agent":"claude","sessionId":"cc1","type":"turn.complete","text":"Built it.","turnId":"t1","reason":"answer"}`)
+	f.h.Apply("claude", "cc1", func(s *hub.Session) { s.Cwd = f.dir })
+	told(`{"agent":"claude","sessionId":"cc1","type":"turn.start","turnId":"t2"}`)
+	begin := `{"workflow":"` + f.id["loop"] + `","dir":"` + f.dir + `","from":{"node":"impl","session":"cc1","label":"Implementer"}}`
+	if code, body := f.do("POST", "/api/runs/from", begin); code != http.StatusBadRequest || body != `["The session is at work."]` {
+		t.Errorf("a run begun from a session a turn of which began telling no prompt = %d %s, want it refused as at work", code, body)
+	}
+	f.h.SetRoster("claude", []hub.Session{{ID: "cc1", Agent: "claude", Kind: "background", Status: hub.Working, Cwd: f.dir}})
+	if code, body := f.do("POST", "/api/runs/from", begin); code != http.StatusBadRequest || body != `["The session is at work."]` {
+		t.Errorf("once its roster listed it again, a run begun from the session = %d %s, want it refused as at work", code, body)
+	}
+}

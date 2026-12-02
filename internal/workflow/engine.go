@@ -413,12 +413,17 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 // atWork reports whether an open session is in a turn, told by its ends and
 // not by its status alone, which for a Claude Code session in the background
 // reads working between turns: one that reads working is at work unless it
-// has an end no earlier than when it was last told something.
+// has an end no earlier than when it last began a turn, as the later of when
+// it was last told something and when its bridge last told a turn began.
 func atWork(s hub.Session, ends []hub.Ended) bool {
 	if s.Status != hub.Working {
 		return false
 	}
-	return len(ends) == 0 || s.PromptAt.IsZero() || ends[len(ends)-1].At.Before(s.PromptAt)
+	began := s.PromptAt
+	if s.TurnAt.After(began) {
+		began = s.TurnAt
+	}
+	return len(ends) == 0 || began.IsZero() || ends[len(ends)-1].At.Before(began)
 }
 
 // letGo returns every run that is paused or stopped as it is once it has let
@@ -723,7 +728,7 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		if i >= 0 {
 			o, ends := open[i], open[i].Ends
 			waiting := o.Status == hub.Waiting || o.Pending != nil
-			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch, Prompt: o.LastPrompt, Prompted: o.PromptAt,
+			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch, Prompt: o.LastPrompt, Prompted: o.PromptAt, Turned: o.TurnAt,
 				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: ends, Heard: e.opened}
 			if o.Heard.After(s.Heard) {
 				s.Heard = o.Heard

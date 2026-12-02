@@ -43,9 +43,10 @@ type Seen struct {
 	// Name, Dir and Branch are what the session is called, the directory it
 	// works in and the branch it is on.
 	Name, Dir, Branch string
-	// Prompt is what it was last told, at Prompted, zero when not known.
-	Prompt   string
-	Prompted time.Time
+	// Prompt is what it was last told, at Prompted, zero when not known, and
+	// Turned when it last began a turn, told or not, zero when not known.
+	Prompt           string
+	Prompted, Turned time.Time
 	// Waiting, Failed and Closed are whether it waits on the user, has
 	// failed, or has closed, and Idle whether it is known to be in no turn.
 	Waiting, Failed, Closed, Idle bool
@@ -446,11 +447,15 @@ func (r Run) Due() time.Time {
 }
 
 // toldOther reports whether a session was told something since m was sent
-// that is not m, so that the turn it is in is not the one m began. What it
-// was told is m when the two are the same or, where an agent cut what it
-// was told, marked or at hub.PromptLimit runes, when m begins with what is
-// left of it.
+// that is not m, or began a turn since m was sent telling nothing of what
+// began it, so that the turn it is in is not the one m began. What it was
+// told is m when the two are the same or, where an agent cut what it was
+// told, marked or at hub.PromptLimit runes, when m begins with what is left
+// of it.
 func toldOther(s Seen, m Message) bool {
+	if s.Turned.After(m.SentAt) && s.Turned.After(s.Prompted) {
+		return true
+	}
 	told, text := strings.TrimSpace(s.Prompt), strings.TrimSpace(m.Text)
 	cut := strings.HasSuffix(told, "…") || utf8.RuneCountInString(told) >= hub.PromptLimit
 	told = strings.TrimSpace(strings.TrimSuffix(told, "…"))

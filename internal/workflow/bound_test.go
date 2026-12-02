@@ -399,3 +399,25 @@ func TestAStartTriedAgainIsNotTakenAsUnsureAsTheOneBeforeIt(t *testing.T) {
 		t.Errorf("tried again, one is %s, may have begun %v; want it working and its first message known to have gone", n.State, n.MayHaveBegun)
 	}
 }
+
+func TestStopLeavesASessionThatBeganATurnSinceTheRunsMessageTellingNoPrompt(t *testing.T) {
+	sent := heard.Add(time.Hour)
+	prompted := sent.Add(time.Second)
+	for _, tt := range []struct {
+		name   string
+		turned time.Time
+		stop   bool
+	}{
+		{"the turn the run's message began", prompted, true},
+		{"no turn start told", time.Time{}, true},
+		{"a turn begun since, telling no prompt", prompted.Add(time.Minute), false},
+	} {
+		r := workflow.Run{ID: "r1", State: workflow.Running, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a", Profile: "oc"}}}, Profiles: know.Profiles,
+			Nodes: map[string]*workflow.NodeRun{"a": {State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1", Text: "Fix: CHANGES REQUIRED", SentAt: sent}}}}
+		seen := workflow.Seen{Listed: true, Heard: heard, Prompt: "Fix: CHANGES REQUIRED", Prompted: prompted, Turned: tt.turned}
+		_, acts := workflow.Stop(r, map[string]workflow.Seen{"a": seen}, sent.Add(time.Hour))
+		if stopped := len(acts) > 0; stopped != tt.stop {
+			t.Errorf("%s: stopped %v, want %v", tt.name, stopped, tt.stop)
+		}
+	}
+}

@@ -102,6 +102,9 @@ type Session struct {
 	Heard time.Time `json:"-"`
 	// PromptAt is when the user said LastPrompt, zero when its agent did not say.
 	PromptAt time.Time `json:"-"`
+	// TurnAt is when its bridge last told that a turn began, whether or not
+	// it told what began it; zero when it has not.
+	TurnAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
 	// nil when none is.
 	Compacted *Compaction `json:"-"`
@@ -1226,7 +1229,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
 			s.roleGuess, s.roleKey = old.roleGuess, old.roleKey
 			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
-			s.persisted, s.indexed, s.Heard = old.persisted, old.indexed, old.Heard
+			s.persisted, s.indexed, s.Heard, s.TurnAt = old.persisted, old.indexed, old.Heard, old.TurnAt
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
 			if s.Ends == nil {
 				s.Ends = old.Ends
