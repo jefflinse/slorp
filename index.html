@@ -1914,6 +1914,14 @@ const untaken = fields => Object.keys(fields).filter(key => PERMISSION_TAKEN[key
 const asked = fields => Object.fromEntries(Object.entries(fields).filter(([, v]) => v));
 const OLDER_PERMISSIONS = 'This Slorp is older than its page and needs restarting to set permissions.';
 const OLDER_RUNS_FROM = 'This Slorp is older than its page and needs restarting to begin a run from a session.';
+const FLOW_GONE = 'That workflow is no longer there.';
+/* Why a session cannot be the node chosen in a workflow, by the node's id and the label it had then: the workflow is
+   gone, the node is gone or has become an end, the id now names a node of another label, or the service no longer
+   takes a run from a session. */
+function fromLost(w, node, label) {
+  const n = w?.nodes.find(x => x.id === node);
+  return !w ? FLOW_GONE : !n || n.end ? 'That node is no longer one a session can be in this workflow.' : wfLabel(n) !== label ? 'That node has changed since it was chosen.' : runsFrom ? '' : OLDER_RUNS_FROM;
+}
 const PERMISSION_HELP = {
   permissionMode: { '': "Leaves it to Claude Code's own settings.",
     acceptEdits: 'Edits, and file commands such as mkdir, mv and rm, go through in its directory. Any other command still asks.',
@@ -4862,15 +4870,15 @@ let runDraft = null;
 const wfOnCodex = (w, bound) => w.nodes.some(n => n.id !== bound && profileById(n.profile)?.engine === 'codex');
 function openRun(w) {
   if (!w) return;
-  if (runDraft?.workflow !== w.id || runDraft.from) runDraft = { workflow: w.id, dir: '', typing: false, effort: '', input: '', startRuntime: false, problems: [], sending: false };
+  if (runDraft?.workflow !== w.id || runDraft.from) runDraft = { workflow: w.id, name: w.name, dir: '', typing: false, effort: '', input: '', startRuntime: false, problems: [], sending: false };
   else runDraft.problems = [];
   modal = 'run'; modalFocus = true;
 }
 /* Opens the run dialog for a workflow from a session, in its directory and effort: with the message as the run's
    input, or with the session as one of the workflow's nodes, where the input is optional. */
 function openRunFrom(w, s, node, text) {
-  runDraft = { workflow: w.id, dir: tilde(s.cwd || ''), typing: false, effort: openEfforts().some(e => e.id === s.effort) ? s.effort : '', input: node ? '' : text,
-    startRuntime: false, problems: [], sending: false, ...(node ? { from: { node: node.id, session: s.id } } : {}) };
+  runDraft = { workflow: w.id, name: w.name, dir: tilde(s.cwd || ''), typing: false, effort: openEfforts().some(e => e.id === s.effort) ? s.effort : '', input: node ? '' : text,
+    startRuntime: false, problems: [], sending: false, ...(node ? { from: { node: node.id, session: s.id }, nodeLabel: wfLabel(node) } : {}) };
   handoff = null; modal = 'run'; modalFocus = true;
 }
 function captureRun() {
@@ -4883,12 +4891,16 @@ function captureRun() {
 }
 function runModal() {
   const d = runDraft, w = d && workflowOf(d.workflow);
-  if (!w || !live) { modal = null; return ''; }
+  if (!d || !live) { modal = null; return ''; }
+  if (!w) return `<div class="veil"><div class="modal start" data-act="noop" role="dialog" aria-label="Run ${esc(d.name)}">
+    <h2>Run ${esc(d.name)}</h2>
+    <div class="none wide" role="alert">${FLOW_GONE}</div>
+    <div class="mfoot wide"><span></span><span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button></span></div>
+  </div></div>`;
   const spaces = knowledge.workspaces.length, choice = spaces ? dirChoice(d.dir, d.typing) : OTHER_DIR, typed = choice === OTHER_DIR, opening = handoffById(w.opening);
   const efforts = [['', 'No Effort'], ...openEfforts().map(e => [e.id, e.name])];
-  const bound = d.from && w.nodes.find(n => n.id === d.from.node), mine = d.from && (live.find(x => x.id === d.from.session) || archive.find(x => x.id === d.from.session));
-  const input = bound ? `${runsFrom ? `<div class="none wide" id="run-from">${esc(mine?.label || 'The session')} will be the node <b>${esc(wfLabel(bound))}</b>. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.</div>`
-      : `<div class="none wide" role="alert">${OLDER_RUNS_FROM}</div>`}
+  const lost = d.from && fromLost(w, d.from.node, d.nodeLabel), mine = d.from && (live.find(x => x.id === d.from.session) || archive.find(x => x.id === d.from.session));
+  const input = d.from ? `${lost ? `<div class="none wide" role="alert">${esc(lost)}</div>` : `<div class="none wide" id="run-from">${esc(mine?.label || 'The session')} will be the node <b>${esc(wfLabel(w.nodes.find(n => n.id === d.from.node)))}</b>. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.</div>`}
       <label class="wide"><span>Input <i>optional; what {{input}} will be</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="Nothing, unless a handoff names {{input}}" data-first>${esc(d.input)}</textarea></label>`
     : `<label class="wide"><span>Input <i>${opening ? `optional; wrapped in ${esc(opening.name)}` : 'what the entry node is told first'}</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="What should it do?" ${opening ? '' : 'required'} data-first>${esc(d.input)}</textarea></label>`;
   return `<div class="veil"><div class="modal start" data-act="noop" role="dialog" aria-label="Run ${esc(w.name)}">
@@ -4901,7 +4913,7 @@ function runModal() {
       <label><span>File Under <i>its sessions</i></span><select class="btn" name="effort">${efforts.map(([id, name]) => `<option value="${esc(id)}" ${id === d.effort ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
       ${wfOnCodex(w, d.from?.node) && !codexRunning() ? `<label class="wide tick"><input type="checkbox" name="startRuntime" ${d.startRuntime ? 'checked' : ''}><span>Start Codex's app server. A node of this workflow runs on Codex, which is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>` : ''}
       ${d.problems.length ? `<div class="none wide" role="alert"><b>It did not start:</b><ul class="wwhy">${d.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
-      <div class="mfoot wide"><span>${bound ? 'Each other node' : 'Each node'} starts a session in this directory when a message first reaches it.</span>
+      <div class="mfoot wide"><span>${d.from ? 'Each other node' : 'Each node'} starts a session in this directory when a message first reaches it.</span>
         <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${d.sending ? 'disabled' : ''}>${d.sending ? 'Starting…' : 'Start Run'}</button></span></div>
     </form>
   </div></div>`;
@@ -4910,8 +4922,8 @@ function runModal() {
    once it has begun the dialog closes, and the run is shown as soon as the service lists it. */
 function startRun() {
   const d = runDraft, w = d && workflowOf(d.workflow);
-  if (!w || d.sending) return;
-  if (d.from && !runsFrom) { render(); return; }
+  if (!d || d.sending) return;
+  if (!w || (d.from && fromLost(w, d.from.node, d.nodeLabel))) { render(); return; }
   captureRun();
   d.sending = true; render();
   const body = { workflow: d.workflow, dir: d.dir.trim(), effort: d.effort, input: d.input, startRuntime: !!(d.startRuntime && wfOnCodex(w, d.from?.node) && !codexRunning()), ...(d.from ? { from: d.from } : {}) };
@@ -5376,10 +5388,18 @@ const HANDOFF_NEW = '__new';
 const HANDOFF_FLOW = 'workflow:', HANDOFF_INPUT = 'input';
 const handoffFlow = () => handoff?.to?.startsWith(HANDOFF_FLOW) ? workflowOf(handoff.to.slice(HANDOFF_FLOW.length)) : null;
 const flowNodes = w => w.nodes.filter(n => !n.end);
-const handoffChosen = () => handoffFlow()?.nodes.find(n => !n.end && `node:${n.id}` === handoff.as) || null;
-/* The node the session is to be, and the node it was chosen to be when the service has since stopped taking a run from a session. */
-const handoffNode = () => runsFrom ? handoffChosen() : null;
-const handoffHeld = () => runsFrom ? null : handoffChosen();
+/* What was chosen in Send To is held as it was chosen: the workflow and the node by their ids, the session and the
+   handoff likewise, with the name each had then. What the service offers is never chosen from again for the user;
+   a choice it no longer offers is shown as unavailable, with why in handoffLost, until the user chooses again. */
+const handoffAsNode = () => handoff?.as?.startsWith('node:') ? handoff.as.slice(5) : '';
+function handoffLost() {
+  const s = live?.find(x => x.id === handoff?.from);
+  if (!s || handoff.run || !handoff.to || handoff.to === HANDOFF_NEW) return '';
+  if (handoff.to.startsWith(HANDOFF_FLOW)) return handoffAsNode() ? fromLost(handoffFlow(), handoffAsNode(), handoff.asLabel) : handoffFlow() ? '' : FLOW_GONE;
+  return handoffTargets(s).flat().some(x => x.id === handoff.to) ? '' : 'That session is no longer open.';
+}
+const handoffTargetName = x => `${clip(x.label, 70)} · ${KINDS[x.agent] || x.agent} · ${statusOf(x)[1]}`;
+const handoffNode = () => handoffAsNode() && !handoffLost() ? handoffFlow().nodes.find(n => n.id === handoffAsNode()) : null;
 /* As much of a session's last message as the service keeps. One this long may be only the end of what was said,
    and all of it is then read from the session's own record. */
 const REPLY_KEPT = 30000;
@@ -5420,13 +5440,15 @@ function handoffTargets(from) {
   return [can.filter(near), can.filter(x => !near(x))];
 }
 const handoffDraft = () => handoffText(handoffById(handoff.with)?.text || '{{response}}', { ...live.find(x => x.id === handoff.from), lastReply: handoff.said });
-/* Opens the dialog for a session, with the handoff last used from it and the session it last sent to, where both
-   are still there. With nowhere to send it, it is offered to a new session. */
+/* Opens the dialog for a session, with the handoff last used from it, shown as unavailable where it is gone, and the
+   session it last sent to, where that is still there. With nowhere to send it, it is offered to a new session. */
 function openHandoff(id) {
   const s = live.find(x => x.id === id);
   if (!s?.lastReply) return false;
   const targets = handoffTargets(s).flat(), was = state.handoffTo[id];
-  handoff = { from: id, said: s.lastReply, with: (handoffById(state.handoffWith[id]) || knowledge.handoffs[0])?.id || '', as: HANDOFF_INPUT, to: targets.some(x => x.id === was) ? was : targets.length ? '' : HANDOFF_NEW };
+  const last = state.handoffWith[id], to = targets.find(x => x.id === was);
+  handoff = { from: id, said: s.lastReply, with: last ?? knowledge.handoffs[0]?.id ?? '', as: HANDOFF_INPUT, to: to ? was : targets.length ? '' : HANDOFF_NEW,
+    named: { with: handoffById(last)?.name || 'The handoff last used', to: to && handoffTargetName(to) } };
   if (s.lastReply.length >= REPLY_KEPT) readWhole(handoff);
   else handoff.text = handoffDraft();
   modal = 'handoff'; modalFocus = true;
@@ -5452,29 +5474,30 @@ function handoffModal() {
       h.kind === 'failed' ? `Sends it to ${esc(to)} again.` : `Goes to ${esc(to)} as the run's next message there.`,
       `<button type="button" class="btn" data-act="heldDrop" ${at} ${handoff.sending ? 'disabled' : ''}>Drop</button><button class="btn go" ${busy}>${handoff.sending ? 'Sending…' : h.kind === 'failed' ? 'Try Again' : 'Send'}</button>`);
   }
-  const [near, far] = handoffTargets(s), flow = handoffFlow(), to = handoff.to = handoff.to === HANDOFF_NEW || flow || near.concat(far).some(x => x.id === handoff.to) ? handoff.to : '';
-  const node = handoffNode(), held = handoffHeld();
-  if (!node && !held) handoff.as = HANDOFF_INPUT;
-  const option = x => `<option value="${esc(x.id)}" ${x.id === to ? 'selected' : ''}>${esc(clip(x.label, 70))} · ${esc(KINDS[x.agent] || x.agent)} · ${statusOf(x)[1]}</option>`;
+  const [near, far] = handoffTargets(s), flow = handoffFlow(), to = handoff.to, lost = handoffLost(), asNode = handoffAsNode(), node = handoffNode();
+  const named = handoff.named || {};
+  const unavailable = (value, name, fallback) => `<option value="${esc(value)}" selected disabled>${esc(name || fallback)} (unavailable)</option>`;
+  const option = x => `<option value="${esc(x.id)}" ${x.id === to ? 'selected' : ''}>${esc(handoffTargetName(x))}</option>`;
   const group = (name, list) => list.length ? `<optgroup label="${esc(name)}">${list.map(option).join('')}</optgroup>` : '';
   const flows = workflows().length ? `<optgroup label="Workflows">${workflows().map(w => `<option value="${esc(HANDOFF_FLOW + w.id)}" ${HANDOFF_FLOW + w.id === to ? 'selected' : ''}>${esc(clip(w.name, 70))}</option>`).join('')}</optgroup>` : '';
-  const notes = node ? [] : [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
+  const gone = to && to !== HANDOFF_NEW && !flow && !near.concat(far).some(x => x.id === to) ? unavailable(to, named.to, 'What was chosen') : '';
+  const notes = asNode ? [] : [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
     s.status === 'working' && 'This session is working again, so this is what it said before.'].filter(Boolean);
-  const way = flow && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${node || held ? '' : 'selected'}>As Its Input</option>${runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('')
-    : held ? `<option value="node:${esc(held.id)}" selected disabled>As the Node ${esc(clip(wfLabel(held), 50))}</option>` : ''}</select></label>`;
-  const message = held ? `<div class="none wide" role="alert">${OLDER_RUNS_FROM}</div>` : node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>`
+  const way = to.startsWith(HANDOFF_FLOW) && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${asNode ? '' : 'selected'}>As Its Input</option>${flow && runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('') : ''}${asNode && lost ? unavailable(handoff.as, named.as, 'As the node chosen') : ''}</select></label>`;
+  const message = asNode ? (node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>` : '')
     : handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>' : box(`from ${esc(clip(s.label, 60))}; change anything before it goes`, 'handoff-text', to);
   const foot = to === HANDOFF_NEW ? 'Opens the New Session dialog with this as its prompt, in the same directory.'
-    : held ? '' : node ? `Opens the dialog to run ${esc(flow.name)}, with this session as ${esc(wfLabel(node))}.` : flow ? `Opens the dialog to run ${esc(flow.name)}, with this message as its input, in the same directory.` : 'Arrives as your next message once that session is idle.';
+    : lost ? '' : node ? `Opens the dialog to run ${esc(flow.name)}, with this session as ${esc(wfLabel(node))}.` : flow ? `Opens the dialog to run ${esc(flow.name)}, with this message as its input, in the same directory.` : 'Arrives as your next message once that session is idle.';
   return shell('Send To Another Session', `
-      ${node || held ? '' : `<label><span>Handoff</span><select class="btn" data-change="handoffWith" aria-label="Handoff">${knowledge.handoffs.map(h => `<option value="${esc(h.id)}" ${h.id === handoff.with ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}<option value="" ${handoffById(handoff.with) ? '' : 'selected'}>None, Just the Response</option></select></label>`}
-      <label><span>Send To</span><select class="btn" data-change="handoffTo" aria-label="Send to" ${to ? '' : 'data-first'}>${to ? '' : '<option value="" selected disabled>Choose a Session…</option>'}${group(`In ${effortById(s.effort || 'unsorted').name}`, near)}${group(near.length ? 'Elsewhere' : 'Open Sessions', far)}${flows}<option value="${HANDOFF_NEW}" ${to === HANDOFF_NEW ? 'selected' : ''}>A New Session…</option></select></label>
+      ${asNode ? '' : `<label><span>Handoff</span><select class="btn" data-change="handoffWith" aria-label="Handoff">${knowledge.handoffs.map(h => `<option value="${esc(h.id)}" ${h.id === handoff.with ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}${handoff.with && !handoffById(handoff.with) ? unavailable(handoff.with, named.with, 'The handoff chosen') : ''}<option value="" ${handoff.with ? '' : 'selected'}>None, Just the Response</option></select></label>`}
+      <label><span>Send To</span><select class="btn" data-change="handoffTo" aria-label="Send to" ${to ? '' : 'data-first'}>${to ? '' : '<option value="" selected disabled>Choose a Session…</option>'}${group(`In ${effortById(s.effort || 'unsorted').name}`, near)}${group(near.length ? 'Elsewhere' : 'Open Sessions', far)}${flows}<option value="${HANDOFF_NEW}" ${to === HANDOFF_NEW ? 'selected' : ''}>A New Session…</option>${gone}</select></label>
       ${way || ''}
+      ${lost ? `<div class="none wide" role="alert">${esc(lost)}</div>` : ''}
       ${message}
       ${notes.length ? `<div class="none wide" role="status">${notes.join(' ')}</div>` : ''}
       ${knowledge.handoffs.length ? '' : '<div class="none wide">You have no handoffs yet. One wraps the response in words of yours. <button type="button" class="btn" data-act="handoffEdit">Write One</button></div>'}`,
     foot,
-    `<button class="btn go" ${handoff.sending || held || handoff.reading && !node ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW || flow ? 'Continue…' : 'Send'}</button>`);
+    `<button class="btn go" ${handoff.sending || lost || handoff.reading && !node ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW || to.startsWith(HANDOFF_FLOW) ? 'Continue…' : 'Send'}</button>`);
 }
 /* Sends the message in the dialog on: to an open session as the user's next message there, into the New
    Session dialog as its prompt, or into the dialog a run of a workflow is begun from, as its input or with the
@@ -5483,7 +5506,6 @@ function handoffModal() {
 function sendHandoff(text) {
   const s = live.find(x => x.id === handoff?.from), to = handoff?.to, sent = handoff, flow = handoffFlow(), node = handoffNode();
   if (!s || !to || sent.sending) return;
-  if (to.startsWith(HANDOFF_FLOW) && !flow) { toast('That workflow is no longer there'); render(); return; }
   if (!node) state.handoffWith[s.id] = handoff.with;
   if (flow) { openRunFrom(flow, s, node, text); save(); render(); return; }
   if (to === HANDOFF_NEW) {
@@ -5494,7 +5516,6 @@ function sendHandoff(text) {
     return;
   }
   const target = live.find(x => x.id === to);
-  if (!target) { toast('That session is no longer open'); render(); return; }
   sent.sending = true; render();
   fetch(`/api/sessions/${encodeURIComponent(to)}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })
     .then(async res => {
@@ -6355,9 +6376,9 @@ const changes = {
   wfNodeSet: (d, el) => { wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === d.id); if (n) n[d.key] = el.value.trim(); }); },
   wfEdgeSet: (d, el) => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e[d.key] = d.key === 'limit' ? wfInt(el.value, 20) : el.value; }); },
   wfLink: (d, el) => { if (!el.value) return false; wfLinkNodes(d.id, el.value); wfFocus = ['.wpanel select[data-key="handoff"]']; },
-  handoffWith: (d, el) => { handoff.with = el.value; if (!handoff.reading) el.form.elements.text.value = handoff.text = handoffDraft(); },
-  handoffTo: (d, el) => { handoff.to = el.value; handoff.as = HANDOFF_INPUT; },
-  handoffAs: (d, el) => { const box = el.form.elements.text; if (box) handoff.text = box.value; handoff.as = el.value; },
+  handoffWith: (d, el) => { handoff.with = el.value; handoff.named = { ...handoff.named, with: el.selectedOptions[0].textContent }; if (!handoff.reading) el.form.elements.text.value = handoff.text = handoffDraft(); },
+  handoffTo: (d, el) => { handoff.to = el.value; handoff.as = HANDOFF_INPUT; handoff.named = { ...handoff.named, to: el.selectedOptions[0].textContent, as: '' }; },
+  handoffAs: (d, el) => { const box = el.form.elements.text; if (box) handoff.text = box.value; handoff.as = el.value; handoff.asLabel = wfLabel(handoffFlow()?.nodes.find(n => `node:${n.id}` === el.value)); handoff.named = { ...handoff.named, as: el.selectedOptions[0].textContent }; },
   move: (d, el) => {
     if (!el.value) return false;
     const prev = state.moved[d.id];
@@ -6553,7 +6574,7 @@ document.addEventListener('submit', e => {
     else { saved(); render(); }
     return;
   }
-  if (sec === 'handoffSend') { if (handoffHeld()) { render(); return; } if (f.text?.trim() || (!handoff?.run && handoffNode())) (handoff?.run ? sendHeld : sendHandoff)(f.text?.trim() || ''); return; }
+  if (sec === 'handoffSend') { if (handoff && handoffLost()) { render(); return; } if (f.text?.trim() || (!handoff?.run && handoffNode())) (handoff?.run ? sendHeld : sendHandoff)(f.text?.trim() || ''); return; }
   if (sec === 'run') { startRun(); return; }
   if (live) { api('POST', `/api/kb/${sec}`, { ...f, origin: 'you wrote this down' }); clear(); return; }
   if (sec === 'questions') state.kb.questions.unshift({ id, text: f.text, effort: f.effort, age: 0, origin: 'you wrote this down' });

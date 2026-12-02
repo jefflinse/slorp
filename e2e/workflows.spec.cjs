@@ -2716,7 +2716,7 @@ test('a Send To dialog with the session as a node keeps that choice when the ser
   delete o.data.runsFrom
   await o.publish()
   assert.match(await d.dialog.getByRole('alert').textContent(), OLDER_RUN)
-  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.go.isDisabled(), await d.message.count(), await d.handoff.count()], [['As Its Input', 'As the Node Reviewer'], 'node:n2', true, 0, 0])
+  assert.deepEqual([await texts(d.how), await d.how.inputValue(), await d.go.isDisabled(), await d.message.count(), await d.handoff.count()], [['As Its Input', 'As the Node Reviewer (unavailable)'], 'node:n2', true, 0, 0])
   assert.deepEqual([o.runAsked.length, await d.dialog.locator('.mfoot span').first().textContent()], [0, ''])
   await d.how.selectOption('input')
   assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.go.isDisabled(), await d.message.inputValue(), await d.handoff.count(), await texts(d.how)], [0, false, DRAFT, 1, ['As Its Input']])
@@ -2760,4 +2760,191 @@ test('with no Claude Code or Codex permissions in the service, a node carries no
     await openRun(o)
     assert.deepEqual(await cardsMarked(o), [['Implementer', ''], ['Reviewer', run], ['Approved', ''], ['Rejected', '']], `run, off ${off}`)
   }
+})
+
+/* What Send To and the run dialog it opens are held to when the service takes away what was chosen: the node, the workflow, or runs from a session, singly or together. */
+const OLDER_RUN_TEXT = 'This Slorp is older than its page and needs restarting to begin a run from a session.'
+const NODE_GONE = 'That node is no longer one a session can be in this workflow.'
+const NODE_CHANGED = 'That node has changed since it was chosen.'
+const FLOW_GONE = 'That workflow is no longer there.'
+const flowOf = o => o.data.knowledge.workflows.find(w => w.id === 'w1')
+const withoutNode = o => { const w = flowOf(o); w.nodes = w.nodes.filter(n => n.id !== 'n2'); w.edges = w.edges.filter(e => e.from !== 'n2' && e.to !== 'n2') }
+const endNode = o => { const w = flowOf(o); w.nodes = w.nodes.map(n => n.id === 'n2' ? { ...n, end: 'success', profile: '', gather: false } : n); w.edges = w.edges.filter(e => e.from !== 'n2') }
+const withoutFlow = o => { o.data.knowledge.workflows = o.data.knowledge.workflows.filter(w => w.id !== 'w1') }
+const withoutRunsFrom = o => { delete o.data.runsFrom }
+const replaceNode = o => { const w = flowOf(o); w.nodes = w.nodes.map(n => n.id === 'n2' ? { ...n, label: 'Tester' } : n) }
+const TAKEN_AWAY = [['the node and runs from a session are taken away', o => { withoutNode(o); withoutRunsFrom(o) }, NODE_GONE], ['the node is removed', withoutNode, NODE_GONE],
+  ['the node becomes an end', endNode, NODE_GONE], ['the node is replaced by another with its id', replaceNode, NODE_CHANGED], ['the node is replaced and runs from a session are taken away', o => { replaceNode(o); withoutRunsFrom(o) }, NODE_CHANGED],
+  ['the workflow is removed', withoutFlow, FLOW_GONE],
+  ['runs from a session are taken away', withoutRunsFrom, OLDER_RUN_TEXT], ['the workflow and runs from a session are taken away', o => { withoutFlow(o); withoutRunsFrom(o) }, FLOW_GONE]]
+/* Presses Continue where it can be pressed, and Start Run in the dialog it opens, and waits for a run to be asked for or for the dialog to say it was not. */
+async function carryOn(o, d) {
+  if (await d.go.isDisabled()) return
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  await startAndSettle(dialog)
+}
+
+test('Send To holds the node chosen when the service takes away the node, the workflow or runs from a session, in any combination, says why, sends nothing, and goes ahead only on a new choice', async t => {
+  for (const [what, change, why] of TAKEN_AWAY) {
+    const o = await fromWorld(t)
+    const d = await sendTo(o)
+    await d.to.selectOption('workflow:w1')
+    await d.how.selectOption('node:n2')
+    change(o)
+    await o.publish()
+    await carryOn(o, d)
+    assert.equal(o.runAsked.length, 0, what)
+    assert.equal(await d.dialog.getByRole('alert').textContent(), why, what)
+    assert.deepEqual([await d.to.inputValue(), await d.how.inputValue(), await d.go.isDisabled(), await d.message.count()], ['workflow:w1', 'node:n2', true, 0], what)
+    assert.deepEqual(await d.how.locator('option:checked').allInnerTexts(), ['As the Node Reviewer (unavailable)'], what)
+    if (why === FLOW_GONE) {
+      await d.to.selectOption('ses_other')
+      assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.go.isDisabled(), await d.go.innerText()], [0, false, 'Send'], what)
+    } else {
+      await d.how.selectOption('input')
+      assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.go.isDisabled()], [0, false], what)
+      await carryOn(o, d)
+      assert.deepEqual([o.runAsked.length, 'from' in posted(o).body], [1, false], what)
+    }
+  }
+})
+
+test('Send To holds the workflow chosen as its input when the service takes it away, says so, keeps what was written, and sends nothing', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.message.fill('My own words')
+  withoutFlow(o)
+  await o.publish()
+  await carryOn(o, d)
+  assert.equal(o.runAsked.length, 0)
+  assert.equal(await d.dialog.getByRole('alert').textContent(), FLOW_GONE)
+  assert.deepEqual([await d.to.inputValue(), await d.to.locator('option:checked').allInnerTexts(), await d.message.inputValue(), await d.go.isDisabled(), await d.go.innerText()],
+    ['workflow:w1', ['Implement and Review (unavailable)'], 'My own words', true, 'Continue…'])
+  await d.to.selectOption('ses_other')
+  assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.message.inputValue(), await d.go.isDisabled()], [0, 'My own words', false])
+})
+
+test('what Send To holds comes back when the service gives back what was taken away, and a stale Continue says so and sends nothing', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  const whole = structuredClone(flowOf(o))
+  withoutNode(o); withoutRunsFrom(o)
+  await o.publish()
+  assert.equal(await d.go.isDisabled(), true)
+  o.data.knowledge.workflows = [whole, ...o.data.knowledge.workflows.filter(w => w.id !== 'w1')]
+  o.data.runsFrom = true
+  await o.publish()
+  assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.how.inputValue(), await d.go.isDisabled()], [0, 'node:n2', false])
+  assert.match(await d.dialog.getByRole('status').first().textContent(), /becomes the node Reviewer/)
+  await o.page.evaluate(() => { knowledge.workflows = knowledge.workflows.filter(w => w.id !== 'w1') })
+  await d.go.click()
+  await d.dialog.getByRole('alert').waitFor()
+  assert.deepEqual([await d.dialog.getByRole('alert').textContent(), await runDialog(o, 'Implement and Review').count(), o.runAsked.length], [FLOW_GONE, 0, 0])
+})
+
+test('Send To holds a session chosen to send to when it is no longer open, says so, and sends nothing to another', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('ses_other')
+  o.data.sessions = o.data.sessions.filter(s => s.id !== 'ses_other')
+  await o.publish()
+  assert.equal(await d.dialog.getByRole('alert').textContent(), 'That session is no longer open.')
+  assert.deepEqual([await d.to.inputValue(), await d.to.locator('option:checked').allInnerTexts(), await d.go.isDisabled(), o.replied], ['ses_other', ['Reviewer elsewhere · Claude Code · idle (unavailable)'], true, []])
+  await d.to.selectOption('workflow:w1')
+  assert.deepEqual([await d.dialog.getByRole('alert').count(), await d.go.isDisabled()], [0, false])
+})
+
+test('Send To holds a handoff chosen when it is removed, shows it as unavailable, and sends the message as written and not one wrapped in another', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.handoff.selectOption('h2')
+  const written = await d.message.inputValue()
+  o.data.knowledge.handoffs = o.data.knowledge.handoffs.filter(h => h.id !== 'h2')
+  await o.publish()
+  assert.deepEqual([await d.handoff.inputValue(), await d.handoff.locator('option:checked').allInnerTexts(), await d.message.inputValue()], ['h2', ['Return findings (unavailable)'], written])
+  await d.to.selectOption('ses_other')
+  await d.go.click()
+  await d.dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(o.replied, [{ to: 'ses_other', text: written }])
+})
+
+test('a target remembered for a session that is no longer open is not sent to in its place, and Send To opens with nothing sent', async t => {
+  const o = await fromWorld(t, { sessions: [YOURS(), session('ses_other', 'Reviewer elsewhere', { effort: '' }), session('ses_third', 'Third', { effort: '' })] })
+  const first = await sendTo(o)
+  await first.to.selectOption('ses_other')
+  await first.go.click()
+  await first.dialog.waitFor({ state: 'detached' })
+  o.data.sessions = o.data.sessions.filter(s => s.id !== 'ses_other')
+  await o.publish()
+  const again = await sendTo(o)
+  assert.deepEqual([await again.to.inputValue(), await again.go.isDisabled(), o.replied.length], ['', true, 1])
+})
+
+test('a run dialog begun from a session and node holds them when the service takes away the node, the workflow or runs from a session, says why, and begins nothing', async t => {
+  for (const [what, change, why] of TAKEN_AWAY) {
+    const o = await fromWorld(t)
+    const dialog = await openAsNode(o)
+    change(o)
+    await o.publish()
+    if (why !== FLOW_GONE) await startAndSettle(dialog)
+    assert.equal(o.runAsked.length, 0, what)
+    assert.equal(await dialog.getByRole('alert').textContent(), why, what)
+    assert.deepEqual([await dialog.count(), await dialog.getByRole('heading').textContent(), await dialog.locator('#run-from').count(), await dialog.getByRole('button', { name: 'Start Run' }).count()],
+      [1, 'Run Implement and Review', 0, why === FLOW_GONE ? 0 : 1], what)
+  }
+})
+
+test('a run dialog begun from a session and node begins nothing when the node or the workflow is taken away after the dialog was drawn, and says why', async t => {
+  for (const [what, change, why] of [['the node is removed', () => { knowledge.workflows = knowledge.workflows.map(w => w.id === 'w1' ? { ...w, nodes: w.nodes.filter(n => n.id !== 'n2') } : w) }, NODE_GONE],
+    ['the node becomes an end', () => { knowledge.workflows = knowledge.workflows.map(w => w.id === 'w1' ? { ...w, nodes: w.nodes.map(n => n.id === 'n2' ? { ...n, end: 'success' } : n) } : w) }, NODE_GONE],
+    ['the node is replaced by another with its id', () => { knowledge.workflows = knowledge.workflows.map(w => w.id === 'w1' ? { ...w, nodes: w.nodes.map(n => n.id === 'n2' ? { ...n, label: 'Tester' } : n) } : w) }, NODE_CHANGED],
+    ['the workflow is removed', () => { knowledge.workflows = knowledge.workflows.filter(w => w.id !== 'w1') }, FLOW_GONE]]) {
+    const o = await fromWorld(t)
+    const dialog = await openAsNode(o)
+    await o.page.evaluate(change)
+    await startAndSettle(dialog)
+    assert.equal(o.runAsked.length, 0, what)
+    assert.equal(await dialog.getByRole('alert').textContent(), why, what)
+  }
+})
+
+test('an ordinary run dialog whose workflow is taken away says so and begins nothing, and one opened from Send To is not a run from the node a session was after Escape', async t => {
+  const o = await fromWorld(t)
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.go.click()
+  const dialog = runDialog(o, 'Implement and Review')
+  await dialog.waitFor()
+  withoutFlow(o)
+  await o.publish()
+  assert.deepEqual([await dialog.getByRole('alert').textContent(), await dialog.getByRole('button', { name: 'Start Run' }).count(), o.runAsked.length], [FLOW_GONE, 0, 0])
+  await o.page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  const next = await sendTo(o)
+  assert.deepEqual([await next.to.inputValue(), await next.go.isDisabled(), o.runAsked.length], ['', true, 0])
+})
+
+test('a handoff remembered for a session that has since been removed is shown as unavailable, with the response alone as the message, and what was last used as None is kept', async t => {
+  const o = await fromWorld(t)
+  const first = await sendTo(o)
+  await first.handoff.selectOption('h2')
+  await first.to.selectOption('ses_other')
+  await first.go.click()
+  await first.dialog.waitFor({ state: 'detached' })
+  o.data.knowledge.handoffs = o.data.knowledge.handoffs.filter(h => h.id !== 'h2')
+  await o.publish()
+  const again = await sendTo(o)
+  assert.deepEqual([await again.handoff.inputValue(), await again.handoff.locator('option:checked').allInnerTexts(), await again.message.inputValue()],
+    ['h2', ['The handoff last used (unavailable)'], 'I added the cache.\n\nDone.'])
+  await again.handoff.selectOption('')
+  await again.to.selectOption('ses_other')
+  await again.go.click()
+  await again.dialog.waitFor({ state: 'detached' })
+  const none = await sendTo(o)
+  assert.deepEqual([await none.handoff.inputValue(), await none.message.inputValue()], ['', 'I added the cache.\n\nDone.'])
 })
