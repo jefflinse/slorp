@@ -4675,7 +4675,8 @@ const wfWhen = (iso, full) => new Date(iso).toLocaleString([], full ? { dateStyl
 /* Why a node of a run is stuck, by the reason the service gives: as a card says it, and as the panel does. */
 const STUCK = { interrupted: ['interrupted', 'Its turn was interrupted.'], refused: ['refused', 'Its model refused the turn.'], failed: ['turn failed', 'Its turn failed.'],
   joined: ['joined', 'Another message joined its turn, so its answer may be to that.'], 'no answer': ['no answer', 'Its turn ended without an answer.'],
-  'waiting on the user': ['waiting on you', 'Its session is waiting on you, with a permission prompt or a question.'], 'session failed': ['session failed', 'Its session failed.'], 'session closed': ['session closed', 'Its session closed.'] };
+  'waiting on the user': ['waiting on you', 'Its session is waiting on you, with a permission prompt or a question.'], 'session failed': ['session failed', 'Its session failed.'], 'session closed': ['session closed', 'Its session closed.'],
+  'not known to be at work': ['left alone', 'Slorp could not tell whether its session was still at work, so it did not stop it.'] };
 /* What each kind of thing a run holds is called, and what the user may do with it. */
 const HELD = { limit: ['Held at Its Limit', 'Send…'], ceiling: ['Held at the Ceiling', 'Send…'], cut: ['Only the End of the Response', 'Send…'], failed: ['Not Sent', 'Try Again…'], phrase: ['Which Phrase?', ''], nowhere: ['Nowhere to Go', ''] };
 /* Whether something a run holds is answered on the run, in place, rather than in the Send To dialog. */

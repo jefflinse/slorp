@@ -1002,8 +1002,9 @@ test('a held phrase is answered in place with a phrase, or with none', async t =
 
 test('a stuck node says why in words, and Use Latest Response is offered only where the run offers it', async t => {
   const reasons = { interrupted: 'Its turn was interrupted.', refused: 'Its model refused the turn.', failed: 'Its turn failed.', joined: 'Another message joined its turn, so its answer may be to that.',
-    'no answer': 'Its turn ended without an answer.', 'waiting on the user': 'Its session is waiting on you, with a permission prompt or a question.', 'session failed': 'Its session failed.', 'session closed': 'Its session closed.' }
-  const short = { interrupted: 'interrupted', refused: 'refused', failed: 'turn failed', joined: 'joined', 'no answer': 'no answer', 'waiting on the user': 'waiting on you', 'session failed': 'session failed', 'session closed': 'session closed' }
+    'no answer': 'Its turn ended without an answer.', 'waiting on the user': 'Its session is waiting on you, with a permission prompt or a question.', 'session failed': 'Its session failed.', 'session closed': 'Its session closed.',
+    'not known to be at work': 'Slorp could not tell whether its session was still at work, so it did not stop it.' }
+  const short = { interrupted: 'interrupted', refused: 'refused', failed: 'turn failed', joined: 'joined', 'no answer': 'no answer', 'waiting on the user': 'waiting on you', 'session failed': 'session failed', 'session closed': 'session closed', 'not known to be at work': 'left alone' }
   const keys = Object.keys(reasons)
   const graph = { ...LOOP, nodes: keys.map((k, i) => node(`s${i}`, `Node ${i}`, 'p1', 40 + (i % 4) * 260, 80 + Math.floor(i / 4) * 200)), edges: [{ ...LOOP.edges[0], from: 's0', to: 's1' }] }
   const nodes = Object.fromEntries(keys.map((k, i) => [`s${i}`, { state: 'working', session: 'ses_a', entered: 1, stuck: k, message: { id: `m${i}`, text: '', via: [LOOP.edges[0].id] }, ...(i < 2 ? { latest: true } : {}) }]))
