@@ -650,3 +650,21 @@ touch "$d/started-$3"
 		t.Error("the second launch's session is not listed once it is named")
 	}
 }
+
+func TestALaunchThatNamesItsJobAndThenFailsSaysItsOutcomeIsUnknown(t *testing.T) {
+	var reports []string
+	ctx := hub.WithLaunchJob(context.Background(), func(id, job string) { reports = append(reports, id+"|"+job) })
+	bin, _ := fakeClaude(t, `[{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]`,
+		"echo 'backgrounded · 3e14f875'\necho 'could not attach' >&2; exit 1")
+	a := &Adapter{Bin: bin}
+	id, err := a.Start(ctx, hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	if !errors.Is(err, hub.ErrLifecycleUnknown) || !strings.Contains(err.Error(), "could not attach") || id != "3e14f875-full" {
+		t.Errorf("Start = %q, %v; want the session it named, its outcome unknown, and what Claude Code said", id, err)
+	}
+	if len(reports) != 1 || reports[0] != "|3e14f875" {
+		t.Errorf("reported %q, want the job once", reports)
+	}
+	if err := a.Resume(context.Background(), "3e14f875-full", t.TempDir(), "carry on"); !errors.Is(err, hub.ErrLifecycleUnknown) || !strings.Contains(err.Error(), "could not attach") {
+		t.Errorf("Resume = %v, want its outcome unknown and what Claude Code said", err)
+	}
+}

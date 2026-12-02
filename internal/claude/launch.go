@@ -38,9 +38,10 @@ var PermissionModes = []string{"acceptEdits", "auto"}
 // mode when it names one of PermissionModes. It reports the job the session
 // runs as through hub.ReportLaunchJob, with no id, as soon as Claude Code
 // names it, and returns the id the session goes by in the roster, empty when
-// Claude Code started it without the roster listing it in time. A launch
-// naming any other mode, auto on a local model, or a Codex sandbox or
-// approvals, is refused.
+// Claude Code started it without the roster listing it in time. When Claude
+// Code names the job and then fails, the error wraps hub.ErrLifecycleUnknown
+// and the id is returned all the same. A launch naming any other mode, auto
+// on a local model, or a Codex sandbox or approvals, is refused.
 func (a *Adapter) Start(ctx context.Context, l hub.Launch) (sessionID string, err error) {
 	switch {
 	case l.PermissionMode != "" && !slices.Contains(PermissionModes, l.PermissionMode):
@@ -89,7 +90,8 @@ func localSettings(model string, m hub.LocalModel) string {
 
 // Resume reopens a closed session in the background, in the directory it
 // worked in, and says prompt in it when that is not empty. Claude Code starts
-// an empty session under sessionID when dir holds no session by that id.
+// an empty session under sessionID when dir holds no session by that id. An
+// error after Claude Code has named the job wraps hub.ErrLifecycleUnknown.
 func (a *Adapter) Resume(ctx context.Context, sessionID, dir, prompt string) error {
 	args := []string{"--bg", "--resume", sessionID}
 	// A session that has run in the background keeps the options it was
@@ -157,26 +159,36 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	}
 	release()
 	<-ran
-	if err != nil {
+	if err != nil && job == "" {
 		return "", err
 	}
 	defer a.poke()
 	if job == "" {
 		return "", nil
 	}
+	id := a.listed(ctx, job)
+	if err != nil {
+		return id, fmt.Errorf("%w: %w", hub.ErrLifecycleUnknown, err)
+	}
+	return id, nil
+}
+
+// listed returns the id the roster gives the session running as job, waiting
+// up to listedWait for it, or "" when it gives none.
+func (a *Adapter) listed(ctx context.Context, job string) string {
 	for deadline := time.Now().Add(listedWait); ; {
 		rows, _ := a.roster(ctx, false)
 		for _, r := range rows {
 			if r.ID == job && r.SessionID != "" {
-				return r.SessionID, nil
+				return r.SessionID
 			}
 		}
 		if time.Now().After(deadline) {
-			return "", nil
+			return ""
 		}
 		select {
 		case <-ctx.Done():
-			return "", nil
+			return ""
 		case <-time.After(listedEvery):
 		}
 	}
