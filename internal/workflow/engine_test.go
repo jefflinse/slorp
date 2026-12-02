@@ -99,22 +99,22 @@ type spy struct {
 	r *rig
 }
 
-func (s spy) Enqueue(session, text string) (hub.Reply, error) {
+func (s spy) EnqueueAs(session, id, text string) (hub.Reply, error) {
 	s.r.mu.Lock()
 	defer s.r.mu.Unlock()
 	s.r.checks++
 	ok := false
-	for id := range s.r.led.runs {
-		run, _ := s.r.led.saved(id)
+	for run := range s.r.led.runs {
+		run, _ := s.r.led.saved(run)
 		for _, n := range run.Nodes {
-			ok = ok || n.Session == session && n.State == workflow.Sending && n.Message.ID == "" && n.Message.Text == text
+			ok = ok || n.Session == session && n.State == workflow.Sending && n.Message.ID == id && n.Message.Text == text
 		}
 	}
 	if !ok {
 		s.r.t.Errorf("a reply to %s was queued before the run was saved sending it", session)
 	}
 	s.r.queues = append(s.r.queues, session+": "+text)
-	return s.Hub.Enqueue(session, text)
+	return s.Hub.EnqueueAs(session, id, text)
 }
 
 // Ends does what the rig's onEnds says, once, before it reads a session's ends.

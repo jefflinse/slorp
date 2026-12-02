@@ -85,8 +85,10 @@ type Run struct {
 	Ceiling   int       `json:"ceiling"`
 	StartedAt time.Time `json:"startedAt"`
 	EndedAt   time.Time `json:"endedAt,omitzero"`
-	// Holds counts what the run has held, and names each Held.
-	Holds int `json:"holds"`
+	// Holds counts what the run has held, and names each Held; Queues counts
+	// the replies it has queued, and names each.
+	Holds  int `json:"holds"`
+	Queues int `json:"queues,omitempty"`
 	// Reached are the ends the run has come to, in order, and Lost the
 	// responses and messages that went nowhere.
 	Reached []Reached `json:"reached,omitempty"`

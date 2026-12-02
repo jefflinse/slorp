@@ -123,25 +123,20 @@ func StartFailed(r Run, node, why string) Run {
 	return r
 }
 
-// Queued returns the run once a node's reply is queued under id. A run that
-// is no longer running takes it back.
+// Queued returns the run once a node's reply is queued under id, the id the
+// run gave it. A run that is no longer running takes it back.
 func Queued(r Run, node, id string) (Run, []Act) {
-	if n := r.Nodes[node]; n == nil || n.State != Sending || n.Message.ID != "" {
+	if n := r.Nodes[node]; n == nil || n.State != Sending || n.Message.ID != id || r.State == Running {
 		return r, nil
 	}
-	r = r.clone()
-	r.Nodes[node].Message.ID = id
-	if r.State != Running {
-		return r, []Act{{Do: DoCancel, Node: node, Reply: id}}
-	}
-	return r, nil
+	return r, []Act{{Do: DoCancel, Node: node, Reply: id}}
 }
 
 // QueueFailed returns the run once a node's reply could not be queued for
 // why: the node rests again, and in a running run its message is held as
 // failed.
 func QueueFailed(r Run, node, why string) Run {
-	if n := r.Nodes[node]; n == nil || n.State != Sending || n.Message.ID != "" {
+	if n := r.Nodes[node]; n == nil || n.State != Sending {
 		return r
 	}
 	r = r.clone()
@@ -701,8 +696,9 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	}
 	n.Message = m
 	if n.State == Resting {
-		n.State = Sending
-		return []Act{{Do: DoQueue, Node: id, Session: n.Session, Text: text}}
+		r.Queues++
+		n.State, n.Message.ID = Sending, r.reply(r.Queues)
+		return []Act{{Do: DoQueue, Node: id, Session: n.Session, Text: text, Reply: n.Message.ID}}
 	}
 	n.State, n.Message.ID = Starting, r.first(id, n.Entered+1)
 	return []Act{{Do: DoStart, Node: id, Profile: r.profile(id), Name: r.name(id), Text: text, Message: n.Message.ID}}
@@ -714,6 +710,13 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 func (r *Run) first(node string, n int) string {
 	sum := sha256.Sum256([]byte(r.ID + "\x00" + node + "\x00" + strconv.Itoa(n)))
 	return "m" + hex.EncodeToString(sum[:8])
+}
+
+// reply is the id of the nth reply the run queues, of letters and digits
+// alone and the run's own.
+func (r *Run) reply(n int) string {
+	sum := sha256.Sum256([]byte("reply\x00" + r.ID + "\x00" + strconv.Itoa(n)))
+	return "q" + hex.EncodeToString(sum[:8])
 }
 
 // failed reports whether a message for a node is held as failed.

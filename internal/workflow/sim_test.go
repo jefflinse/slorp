@@ -1,6 +1,7 @@
 package workflow_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -105,13 +106,17 @@ type sim struct {
 	jobs, keep, later map[string]bool
 	starts            map[string]workflow.Act
 	replies, turns    int
+	// labels names each reply the run queued q1, q2 and on, in the order it
+	// asked for them to be queued, and replyOf is the reply whose state a
+	// node's seen tells.
+	labels, replyOf map[string]string
 }
 
 func newSim(t *testing.T) *sim {
 	return &sim{
 		t: t, now: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), seen: map[string]workflow.Seen{},
 		fail: map[string]string{}, jobs: map[string]bool{}, keep: map[string]bool{}, later: map[string]bool{},
-		starts: map[string]workflow.Act{},
+		starts: map[string]workflow.Act{}, labels: map[string]string{}, replyOf: map[string]string{},
 	}
 }
 
@@ -175,13 +180,26 @@ func (s *sim) call(name string, f func(workflow.Run) (workflow.Run, []workflow.A
 func (s *sim) step() {
 	s.t.Helper()
 	s.call("Step", func(r workflow.Run) (workflow.Run, []workflow.Act) {
-		out, acts := workflow.Step(r, s.seen, s.now)
-		again, more := workflow.Step(out, s.seen, s.now)
+		out, acts := workflow.Step(r, s.seeing(r), s.now)
+		again, more := workflow.Step(out, s.seeing(out), s.now)
 		if len(more) > 0 || encode(s.t, again) != encode(s.t, out) {
 			s.t.Fatalf("Step given its own run did more: %+v", more)
 		}
 		return out, acts
 	})
+}
+
+// seeing returns what is seen of r's nodes, each reply's state told only of
+// the reply it is the state of.
+func (s *sim) seeing(r workflow.Run) map[string]workflow.Seen {
+	out := map[string]workflow.Seen{}
+	for node, seen := range s.seen {
+		if n := r.Nodes[node]; n != nil && n.Message.ID != s.replyOf[node] {
+			seen.Reply, seen.Reason = "", ""
+		}
+		out[node] = seen
+	}
+	return out
 }
 
 // settle steps the run until nothing changes.
@@ -205,6 +223,7 @@ func (s *sim) perform(acts []workflow.Act) {
 		case workflow.DoStart:
 			line += ": " + a.Text
 		case workflow.DoQueue:
+			s.labels[a.Reply] = fmt.Sprintf("q%d", len(s.labels)+1)
 			if a.Session == "s-mine" {
 				line += " to mine"
 			}
@@ -214,7 +233,7 @@ func (s *sim) perform(acts []workflow.Act) {
 				line += " mine"
 			}
 		case workflow.DoCancel:
-			line += " " + a.Reply
+			line += " " + s.label(a.Reply)
 		case workflow.DoStop:
 			line += " " + a.Session
 		}
@@ -257,14 +276,26 @@ func (s *sim) queue(a workflow.Act) {
 		})
 		return
 	}
-	s.replies++
 	seen := s.seen[a.Node]
+	s.replyOf[a.Node] = a.Reply
 	seen.Reply, seen.Reason = hub.Delivered, ""
 	if s.keep[a.Node] {
 		seen.Reply = hub.Queued
 	}
 	s.seen[a.Node] = seen
-	s.queued(a.Node, fmt.Sprintf("q%d", s.replies))
+	s.queued(a.Node, a.Reply)
+}
+
+// unnamed has a node's reply be as a run saved before replies were named
+// before they were queued keeps one that is not yet queued: with no id.
+func (s *sim) unnamed(node string) {
+	s.r = decode(s.t, encode(s.t, s.r))
+	s.r.Nodes[node].Message.ID = ""
+}
+
+// label returns what the sim calls the reply by that id.
+func (s *sim) label(id string) string {
+	return cmp.Or(s.labels[id], id)
 }
 
 func (s *sim) session(node string) workflow.Seen {

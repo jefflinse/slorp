@@ -61,12 +61,12 @@ func TestASessionIsInARunByItsIDOrWhileItIsStartingByItsJob(t *testing.T) {
 		t.Error("a session with no job is in a run by a node with none")
 	}
 	for _, l := range []hub.Session{{ID: "s1"}, {Job: "j1"}} {
-		e := &Engine{runs: map[string]Run{"r1": run(Stopped, NodeRun{State: Starting})}, launched: map[[2]string]launch{{"r1", "b"}: {named: l}}}
+		e := &Engine{runs: map[string]Run{"r1": run(Stopped, NodeRun{State: Starting})}, results: map[int]*result{1: {run: "r1", kind: DoStart, session: l}}}
 		if !e.inRun(s) {
 			t.Errorf("a session its launcher named as %+v is not in a run", l)
 		}
 	}
-	if (&Engine{launched: map[[2]string]launch{{"r1", "b"}: {}}}).inRun(hub.Session{ID: "s9"}) {
+	if (&Engine{results: map[int]*result{1: {run: "r1", kind: DoStart}}}).inRun(hub.Session{ID: "s9"}) {
 		t.Error("a session with no job is in a run by a launch that named nothing")
 	}
 }

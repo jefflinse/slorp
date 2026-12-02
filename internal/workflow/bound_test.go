@@ -76,7 +76,7 @@ func boundLoop(s *sim) {
 	}
 	s.answer("rev", "Nits.\nCHANGES REQUIRED")
 	s.took("queue impl to mine: Fix: Nits.\nCHANGES REQUIRED")
-	if n := s.node("impl"); n.State != workflow.Working || n.Message.ID != "q1" || n.Entered != 1 {
+	if n := s.node("impl"); n.State != workflow.Working || s.label(n.Message.ID) != "q1" || n.Entered != 1 {
 		s.t.Errorf("the bound node is %+v, want the fix reached its session", n)
 	}
 	s.ends("impl", hub.Ended{Answer: "Typed by hand.", Outcome: hub.EndAnswered})

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -52,7 +53,8 @@ type Hub interface {
 	Sessions() []hub.Session
 	Ends(sessionID string) []hub.Ended
 	Reply(replyID string) (hub.Reply, bool)
-	Enqueue(sessionID, text string) (hub.Reply, error)
+	// EnqueueAs queues text for a session as the reply by that id.
+	EnqueueAs(sessionID, id, text string) (hub.Reply, error)
 	Cancel(replyID string) (bool, error)
 	// SetRuns says which sessions belong to runs under way, and the items
 	// the runs raise, and has the change heard.
@@ -138,9 +140,12 @@ type Engine struct {
 	consent map[string]bool
 	// heldAt is when each thing a running run holds was first held.
 	heldAt map[string]time.Time
-	// launched are the starts whose launchers have named their sessions, by
-	// run and node, until the run is kept with what came of each.
-	launched map[[2]string]launch
+	// results are the acts under way or done whose runs are not yet kept with
+	// what came of them, by when each was begun; seq numbers the next, and
+	// landing is whether they are being taken in.
+	results map[int]*result
+	seq     int
+	landing bool
 	// stopping counts the stops under way of each session.
 	stopping map[string]int
 	reqs     chan func()
@@ -162,7 +167,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, launched: map[[2]string]launch{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, results: map[int]*result{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -334,6 +339,9 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if e.inRun(s) {
 		problems = append(problems, "The session is a node of a run that is running.")
 	}
+	if e.unsettled(s) {
+		problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
+	}
 	if e.stopping[s.ID] > 0 {
 		problems = append(problems, "A run that was stopped is still stopping the session.")
 	}
@@ -369,8 +377,8 @@ func (e *Engine) letGo(b Binding) []Run {
 // run's launcher has named while starting it, until the run is kept with what
 // came of that start.
 func (e *Engine) inRun(s hub.Session) bool {
-	for _, l := range e.launched {
-		if l.named.ID != "" && l.named.ID == s.ID || l.named.Job != "" && l.named.Job == s.Job {
+	for _, res := range e.results {
+		if res.kind == DoStart && res.names(s) {
 			return true
 		}
 	}
@@ -385,6 +393,12 @@ func (e *Engine) inRun(s hub.Session) bool {
 		}
 	}
 	return false
+}
+
+// unsettled reports whether what came of an act on an open session, other
+// than a start, is not yet kept with its run.
+func (e *Engine) unsettled(s hub.Session) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.kind != DoStart && res.names(s) })
 }
 
 // Get returns the run by that ID, whole, and whether it is kept.
@@ -630,6 +644,7 @@ func (e *Engine) commit(was, r Run, acts []Act, with ...Run) (bool, error) {
 		e.publish()
 	}
 	e.perform(r, acts)
+	e.land()
 	return changed, nil
 }
 
@@ -666,35 +681,32 @@ func (e *Engine) perform(r Run, acts []Act) {
 	for _, a := range acts {
 		switch a.Do {
 		case DoStart:
-			dir, effort, consent, key := r.Dir, r.Effort, e.consent[r.ID], [2]string{r.ID, a.Node}
+			dir, effort, consent, res := r.Dir, r.Effort, e.consent[r.ID], e.await(r.ID, DoStart, hub.Session{})
 			e.beside(func(ctx context.Context) func() {
 				outer := ctx
 				ctx = hub.WithLaunchCheckpoint(ctx, func(id string) error {
-					if !e.hold(key, hub.Session{ID: id}) {
+					if !e.hold(res, hub.Session{ID: id}) {
 						return ErrClosed
 					}
 					return hub.CheckpointLaunch(outer, id)
 				})
-				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.hold(key, hub.Session{ID: id, Job: job}) })
+				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.hold(res, hub.Session{ID: id, Job: job}) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
-					l := e.launched[key]
-					l.then = func(r Run) (Run, []Act) {
+					e.came(res, func(r Run) (Run, []Act) {
 						if err != nil {
 							return StartFailed(r, a.Node, err.Error()), nil
 						}
 						return Started(r, a.Node, id, job, time.Now())
-					}
-					e.launched[key] = l
-					e.land()
+					})
 				}
 			})
 		case DoQueue:
-			reply, err := e.p.Hub.Enqueue(a.Session, a.Text)
+			reply, err := e.p.Hub.EnqueueAs(a.Session, a.Reply, a.Text)
 			if errors.Is(err, hub.ErrNoSuchSession) {
 				err = errors.New("The node's session is not open.")
 			}
-			e.apply(r.ID, func(r Run) (Run, []Act) {
+			e.came(e.await(r.ID, DoQueue, hub.Session{ID: a.Session}), func(r Run) (Run, []Act) {
 				if err != nil {
 					return QueueFailed(r, a.Node, err.Error()), nil
 				}
@@ -705,10 +717,11 @@ func (e *Engine) perform(r Run, acts []Act) {
 			if t := r.Nodes[a.Node].Turn; t != nil {
 				tail = t.Response
 			}
+			res := e.await(r.ID, DoRead, hub.Session{ID: a.Session})
 			e.beside(func(ctx context.Context) func() {
 				whole, err := e.p.Reader.Response(ctx, a.Session, tail)
 				return func() {
-					e.apply(r.ID, func(r Run) (Run, []Act) {
+					e.came(res, func(r Run) (Run, []Act) {
 						if err != nil {
 							return ReadFailed(r, a.Node, err.Error(), time.Now())
 						}
@@ -726,7 +739,8 @@ func (e *Engine) perform(r Run, acts []Act) {
 			} else if err != nil {
 				slog.Error("taking back a run's reply", "run", r.ID, "reply", a.Reply, "error", err)
 			}
-			e.apply(r.ID, func(r Run) (Run, []Act) { return Cancelled(r, a.Node, cancelled) })
+			n := r.Nodes[a.Node]
+			e.came(e.await(r.ID, DoCancel, hub.Session{ID: n.Session, Job: n.Job}), func(r Run) (Run, []Act) { return Cancelled(r, a.Node, cancelled) })
 		case DoStop:
 			if a.Session == "" {
 				continue
@@ -746,40 +760,75 @@ func (e *Engine) perform(r Run, acts []Act) {
 	}
 }
 
-// launch is what a start's launcher has named of the session it is starting
-// and, once the start has returned, what came of it, to be taken into its run.
-type launch struct {
-	named hub.Session
-	then  func(Run) (Run, []Act)
+// result is an act of a run's on a session, begun and, once what came of it
+// is known, to be taken into the run.
+type result struct {
+	run string
+	// kind is the act's Do, and session the session it is on, as far as it is
+	// named.
+	kind    string
+	session hub.Session
+	// then takes what came of the act into the run, nil while it is under way.
+	then func(Run) (Run, []Act)
 }
 
-// land takes into its run what came of each start that has returned, and
-// forgets the start once its run is kept with it or is not kept at all. It
-// reports whether any run changed.
+// names reports whether an open session is the one res is on.
+func (res *result) names(s hub.Session) bool {
+	return res.session.ID != "" && res.session.ID == s.ID || res.session.Job != "" && res.session.Job == s.Job
+}
+
+// await records an act of a run's on session as begun, and returns it.
+func (e *Engine) await(run, kind string, session hub.Session) *result {
+	e.seq++
+	res := &result{run: run, kind: kind, session: session}
+	e.results[e.seq] = res
+	return res
+}
+
+// came records what came of an act, and takes it in with every other.
+func (e *Engine) came(res *result, then func(Run) (Run, []Act)) {
+	res.then = then
+	e.land()
+}
+
+// land takes into its run what came of each act done, in the order the acts
+// were begun, and forgets each once its run is kept with it or is not kept at
+// all. Once one cannot be kept, none after it of the same run is taken in
+// until the next time. It reports whether any run changed.
 func (e *Engine) land() bool {
+	if e.landing {
+		return false
+	}
+	e.landing = true
+	defer func() { e.landing = false }()
 	changed := false
-	for key, l := range e.launched {
-		if l.then == nil {
-			continue
+	for progress := true; progress; {
+		progress = false
+		stuck := map[string]bool{}
+		for _, seq := range slices.Sorted(maps.Keys(e.results)) {
+			res := e.results[seq]
+			if res.then == nil || stuck[res.run] {
+				continue
+			}
+			c, err := e.apply(res.run, res.then)
+			if err != nil && !errors.Is(err, ErrNoSuchRun) {
+				stuck[res.run] = true
+				continue
+			}
+			delete(e.results, seq)
+			changed, progress = changed || c, true
 		}
-		c, err := e.apply(key[0], l.then)
-		if err == nil || errors.Is(err, ErrNoSuchRun) {
-			delete(e.launched, key)
-		}
-		changed = changed || c
 	}
 	return changed
 }
 
 // hold has the engine's goroutine record what a launcher has named of the
-// session a start by that key is starting, beside what it named before, and
-// reports whether it did.
-func (e *Engine) hold(key [2]string, named hub.Session) bool {
+// session res is starting, beside what it named before, and reports whether
+// it did.
+func (e *Engine) hold(res *result, named hub.Session) bool {
 	select {
 	case e.reqs <- func() {
-		l := e.launched[key]
-		l.named.ID, l.named.Job = cmp.Or(named.ID, l.named.ID), cmp.Or(named.Job, l.named.Job)
-		e.launched[key] = l
+		res.session.ID, res.session.Job = cmp.Or(named.ID, res.session.ID), cmp.Or(named.Job, res.session.Job)
 	}:
 		return true
 	case <-e.quit:

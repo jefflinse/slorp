@@ -861,7 +861,7 @@ func TestStopTakesBackWhatIsQueuedAndStopsWhatIsWorking(t *testing.T) {
 			s.took()
 		})
 	}
-	t.Run("a reply queued after the run stopped", func(t *testing.T) {
+	t.Run("a reply the queue has not answered for when the run stops", func(t *testing.T) {
 		s := newSim(t)
 		s.later["impl"] = true
 		s.begin(loop(2, kb.ThenAsk), task)
@@ -871,11 +871,11 @@ func TestStopTakesBackWhatIsQueuedAndStopsWhatIsWorking(t *testing.T) {
 		s.answer("rev", "CHANGES REQUIRED")
 		s.took("start impl: Do the task in /work.", "start rev: "+review("v1"), "queue impl: Fix: CHANGES REQUIRED")
 		s.stop()
+		s.took("cancel impl q1")
+		s.queued("impl", s.node("impl").Message.ID)
+		s.took("cancel impl q1")
+		s.cancelled("impl", true)
 		s.took()
-		s.queued("impl", "q9")
-		s.took("cancel impl q9")
-		s.cancelled("impl", false)
-		s.took("stop impl s-impl")
 	})
 	t.Run("a session started after the run stopped", func(t *testing.T) {
 		s := newSim(t)
@@ -960,6 +960,7 @@ func TestAPausedRunTakesBackItsRepliesAndDoesNothingMore(t *testing.T) {
 		s.seen["impl"] = s.session("impl")
 		s.answer("impl", "v1")
 		s.answer("rev", "CHANGES REQUIRED")
+		s.unnamed("impl")
 		s.log = nil
 		s.pause()
 		s.stop()
@@ -973,14 +974,13 @@ func TestAPausedRunTakesBackItsRepliesAndDoesNothingMore(t *testing.T) {
 		s.seen["impl"] = s.session("impl")
 		s.answer("impl", "v1")
 		s.answer("rev", "CHANGES REQUIRED")
+		s.unnamed("impl")
 		s.log = nil
 		s.pause()
 		s.took()
 		if !s.node("impl").MayHaveBegun {
 			t.Error("a reply whose id is not known is taken not to have begun")
 		}
-		s.queued("impl", "q9")
-		s.took("cancel impl q9")
 	})
 	t.Run("a run that is not running", func(t *testing.T) {
 		s := newSim(t)

@@ -2674,17 +2674,29 @@ func (h *Hub) Listen() (ticks <-chan struct{}, rev uint64, cancel func()) {
 // ErrNoSuchSession is Enqueue's error for a session the hub does not know.
 var ErrNoSuchSession = errors.New("no such session")
 
+// ErrReplyExists is EnqueueAs's error for an id a reply already has.
+var ErrReplyExists = errors.New("a reply by that id already exists")
+
 // Enqueue queues text for a session. The reply is saved before it is queued:
 // a reply that could not be saved is not queued, and the error wraps
 // ErrNotSaved.
 func (h *Hub) Enqueue(sessionID, text string) (Reply, error) {
+	return h.EnqueueAs(sessionID, newID(), text)
+}
+
+// EnqueueAs is Enqueue with the reply's id chosen by the caller, which no
+// other reply may have.
+func (h *Hub) EnqueueAs(sessionID, id, text string) (Reply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s, ok := h.sessions[sessionID]
 	if !ok {
 		return Reply{}, ErrNoSuchSession
 	}
-	r := &Reply{ID: newID(), SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now(), Owner: OwnerBridge}
+	if slices.ContainsFunc(h.replies, func(r *Reply) bool { return r.ID == id }) {
+		return Reply{}, fmt.Errorf("%w: %s", ErrReplyExists, id)
+	}
+	r := &Reply{ID: id, SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now(), Owner: OwnerBridge}
 	if s.run != "" {
 		r.Owner = OwnerRun
 	}

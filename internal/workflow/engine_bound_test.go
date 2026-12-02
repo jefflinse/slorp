@@ -573,3 +573,149 @@ func TestStoppingARunStopsItsSessionWaitingOnTheUserInTheRunsTurn(t *testing.T) 
 	r.e.Settle()
 	equal(t, "stopped", r.oc.halted(), []string{"job_mine"})
 }
+
+func TestAReplyQueuedForAStoppedRunNeverReachesTheSessionsNextRun(t *testing.T) {
+	r := newRig(t)
+	mine := r.mine("Built it.", nil)
+	older, problems := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.led.failing(func(run workflow.Run) bool {
+		n := run.Nodes["impl"]
+		return n != nil && n.State == workflow.Sending && n.Message.ID != ""
+	})
+	r.answer(older, "rev", "CHANGES REQUIRED")
+	r.led.failing(nil)
+	if err := r.e.Stop(older); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	if _, problems := r.beginFrom(r.ends(), "impl", mine, ""); len(problems) > 0 {
+		t.Logf("the session is refused for now: %v", problems)
+		r.e.Settle()
+	}
+	replies, err := r.h.Claim(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reply := range replies {
+		if reply.Text == "Fix: CHANGES REQUIRED" {
+			t.Errorf("the session was handed the stopped run's reply %q", reply.Text)
+		}
+	}
+}
+
+func TestAPausedRunTakesBackAReplyByTheIDItSavedBeforeQueueingIt(t *testing.T) {
+	r := newRig(t)
+	r.h.Apply("opencode", "term", func(s *hub.Session) {
+		s.Cwd, s.Status, s.PluginVersion, s.LastPrompt, s.LastReply = r.dir, hub.Idle, "0.9.0", "What I asked", "Built it."
+		s.PromptAt = time.Now().Add(-time.Minute)
+		s.End(hub.Ended{Turn: "t0", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	id, problems := r.beginFrom(r.loop(1, "oc"), "impl", "term", "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.answer(id, "rev", "CHANGES REQUIRED")
+	reply := r.node(id, "impl").Message.ID
+	if got, ok := r.h.Reply(reply); !ok || got.State != hub.Queued {
+		t.Fatalf("the reply the run saved, %s, is %+v in the hub", reply, got)
+	}
+	r.restart()
+	if got, _ := r.h.Reply(reply); got.State != hub.Dropped || got.Reason != hub.ReasonCancelled {
+		t.Errorf("after the restart the reply is %s, %q; want it taken back", got.State, got.Reason)
+	}
+}
+
+func TestAReplyQueuedJustBeforeARestartIsTakenBack(t *testing.T) {
+	r := newRig(t)
+	term := func() {
+		r.h.Apply("opencode", "term", func(s *hub.Session) {
+			s.Cwd, s.Status, s.PluginVersion, s.LastPrompt, s.LastReply = r.dir, hub.Idle, "0.9.0", "What I asked", "Built it."
+			s.PromptAt = time.Now().Add(-time.Minute)
+			s.End(hub.Ended{Turn: "t0", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+		})
+	}
+	term()
+	older, problems := r.beginFrom(r.loop(1, "oc"), "impl", "term", "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.led.failing(func(run workflow.Run) bool {
+		n := run.Nodes["impl"]
+		return n != nil && n.State == workflow.Sending && n.Message.ID != ""
+	})
+	r.answer(older, "rev", "CHANGES REQUIRED")
+	r.restart()
+	r.led.failing(nil)
+	term()
+	if err := r.e.Stop(older); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	replies, err := r.h.Claim("term")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reply := range replies {
+		if reply.Text == "Fix: CHANGES REQUIRED" {
+			t.Errorf("after the restart the stopped run's reply %q was still handed out", reply.Text)
+		}
+	}
+}
+
+func TestWhatCameOfEachActIsKeptUntilItsRunCanBeSaved(t *testing.T) {
+	t.Run("a reply that could not be queued", func(t *testing.T) {
+		r := newRig(t)
+		mine := r.mine("Built it.", nil)
+		id, _ := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+		r.h.CloseManaged("token_" + mine)
+		r.led.failing(func(run workflow.Run) bool { return len(run.Held) > 0 })
+		r.answer(id, "rev", "CHANGES REQUIRED")
+		r.led.failing(nil)
+		r.e.Settle()
+		if h := r.only(id, workflow.HeldFailed); h.Node != "impl" {
+			t.Errorf("held %+v", h)
+		}
+	})
+	t.Run("a reply taken back", func(t *testing.T) {
+		r := newRig(t)
+		mine := r.mine("Built it.", nil)
+		id, _ := r.beginFrom(r.loop(1, "oc"), "impl", mine, "")
+		r.answer(id, "rev", "CHANGES REQUIRED")
+		r.led.failing(func(run workflow.Run) bool {
+			n := run.Nodes["impl"]
+			return n.State == workflow.Resting && run.State == workflow.Stopped
+		})
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		_, problems := r.beginFrom(r.ends(), "impl", mine, "")
+		equal(t, "problems", problems, []string{"A run has not yet kept what came of what it last did with the session."})
+		r.led.failing(nil)
+		r.e.Settle()
+		if n := r.node(id, "impl"); n.State != workflow.Resting {
+			t.Errorf("the implementer is %s, want it resting once its reply was taken back", n.State)
+		}
+		if _, problems := r.beginFrom(r.ends(), "impl", mine, ""); len(problems) > 0 {
+			t.Errorf("once kept, the session = %v", problems)
+		}
+	})
+	t.Run("a response read whole", func(t *testing.T) {
+		r := newRig(t)
+		r.reads = func(context.Context, string, string) (string, error) { return "The whole of it.", nil }
+		r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.Bound && !n.Reading })
+		id, problems := r.beginFrom(r.loop(1, "oc"), "impl", r.mine(cutTail, nil), "")
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		if n := r.node(id, "impl"); !n.Reading {
+			t.Fatalf("the implementer is %+v, want it still reading", n)
+		}
+		r.led.failing(nil)
+		r.e.Settle()
+		equal(t, "started", r.oc.texts(), []string{review("The whole of it.")})
+	})
+}
