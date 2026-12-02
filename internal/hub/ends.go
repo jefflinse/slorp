@@ -58,7 +58,8 @@ func (s *Session) End(e Ended) {
 }
 
 // Observe returns the open sessions as Sessions does, but each with the text
-// of how its last turns ended, all as they stood at one moment.
+// of how its last turns ended and with every reply queued for it, all as
+// they stood at one moment.
 func (h *Hub) Observe() []Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -66,6 +67,12 @@ func (h *Hub) Observe() []Session {
 	for i := range out {
 		if s := h.sessions[out[i].ID]; s != nil {
 			out[i].Ends = slices.Clone(s.Ends)
+		}
+		out[i].Replies = nil
+		for _, r := range h.replies {
+			if r.SessionID == out[i].ID {
+				out[i].Replies = append(out[i].Replies, *r)
+			}
 		}
 	}
 	return out

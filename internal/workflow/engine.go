@@ -370,7 +370,7 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 // what keeps it from being that node, each a sentence for the user.
 func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	var problems []string
-	open := e.p.Hub.Sessions()
+	open := e.p.Hub.Observe()
 	i := slices.IndexFunc(open, func(s hub.Session) bool { return s.ID == from.Session })
 	if from.Session == "" || i < 0 {
 		return Binding{}, append(problems, "The session is not open.")
@@ -466,16 +466,18 @@ func (e *Engine) unsettled(s hub.Session) bool {
 }
 
 // outstanding reports whether a reply a run sent is now for an open session,
-// as the hub has it wherever the reply has moved, and still queued for it or
-// claimed and not yet known to have reached it; a running run's own node's
-// session is held otherwise.
+// as the replies Observe gave with it have it, and still queued for it or
+// claimed and not yet known to have reached it; the session of a running
+// run's own node is held otherwise.
 func (e *Engine) outstanding(s hub.Session) bool {
-	for _, r := range e.runs {
-		for _, n := range r.Nodes {
-			if n.Message.ID == "" || r.State == Running && n.Session == s.ID {
-				continue
-			}
-			if reply, ok := e.p.Hub.Reply(n.Message.ID); ok && reply.SessionID == s.ID && unsettledReply(reply) {
+	for _, reply := range s.Replies {
+		if !unsettledReply(reply) {
+			continue
+		}
+		for _, r := range e.runs {
+			sent := reply.FromRun == r.ID || slices.ContainsFunc(slices.Collect(maps.Values(r.Nodes)), func(n *NodeRun) bool { return n.Message.ID == reply.ID })
+			own := r.State == Running && slices.ContainsFunc(slices.Collect(maps.Values(r.Nodes)), func(n *NodeRun) bool { return n.Session == s.ID })
+			if sent && !own {
 				return true
 			}
 		}
@@ -1181,11 +1183,11 @@ func (e *Engine) publish() {
 			delete(e.heldAt, key)
 		}
 	}
+	e.p.Hub.Withhold(withheld)
+	e.p.Hub.Hold(holders)
 	e.mu.Lock()
 	e.view = runs
 	e.mu.Unlock()
-	e.p.Hub.Withhold(withheld)
-	e.p.Hub.Hold(holders)
 	e.p.Hub.SetRuns(sessions, items)
 }
 

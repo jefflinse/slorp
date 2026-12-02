@@ -1466,3 +1466,47 @@ func TestAReplyMovedToAContinuationAnotherRunHoldsIsNotHandedToIt(t *testing.T) 
 		t.Error("the first run's fix was moved to the session the second run holds")
 	}
 }
+
+func TestBindingAndStopReadWhatTheHubHoldsAtOneMoment(t *testing.T) {
+	t.Run("a reply claimed when the session is seen idle", func(t *testing.T) {
+		r := newRig(t)
+		id, reply := r.fixQueued()
+		if _, err := r.h.Claim("term"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		r.mu.Lock()
+		r.onReply = func(string) {
+			r.h.Ack(reply, hub.Delivered)
+			r.h.Apply("opencode", "term", func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+		}
+		r.mu.Unlock()
+		second, problems := r.beginFrom(r.ends(), "impl", "term", "")
+		if len(problems) == 0 {
+			t.Errorf("a run, %s, was begun from a session that was never both idle and free of the stopped run's reply", second)
+		}
+	})
+	t.Run("a stopped run's reply withheld before the run reads stopped", func(t *testing.T) {
+		r := newRig(t)
+		id, reply := r.fixQueued()
+		var seen string
+		r.mu.Lock()
+		r.onWithhold = func(replies []string) {
+			if seen == "" && slices.Contains(replies, reply) {
+				got, _ := r.e.Get(id)
+				seen = got.State
+			}
+		}
+		r.mu.Unlock()
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		if seen == workflow.Stopped {
+			t.Error("the run read stopped before its reply was withheld")
+		}
+	})
+}
