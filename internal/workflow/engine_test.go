@@ -1,6 +1,7 @@
 package workflow_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -265,6 +266,8 @@ type claudeCode struct {
 	unlisted, stale bool
 	stopped         []string
 	exited          error
+	// jobAs, when set, is the job each start reports in place of its own.
+	jobAs string
 }
 
 func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -273,10 +276,10 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id, job := fmt.Sprintf("cc_%d", l.n), fmt.Sprintf("cc-job-%d", l.n)
 	l.jobs[job] = hub.Session{ID: id, Agent: "claude", Kind: "background", Job: job, Cwd: s.Dir, Name: s.Name, Status: hub.Working, LastPrompt: s.Prompt}
-	later, during, unlisted, exited := l.later, l.during, l.unlisted, l.exited
+	later, during, unlisted, exited, jobAs := l.later, l.during, l.unlisted, l.exited, l.jobAs
 	l.mu.Unlock()
 	l.r.given(id, s.Message)
-	hub.ReportLaunchJob(ctx, "", job)
+	hub.ReportLaunchJob(ctx, "", cmp.Or(jobAs, job))
 	if during != nil {
 		during()
 	}

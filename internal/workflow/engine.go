@@ -763,8 +763,12 @@ func (e *Engine) perform(r Run, acts []Act) {
 				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.name(res, hub.Session{ID: id, Job: job}, false) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
+					res.taken = res.taken || e.taken(res, hub.Session{ID: id, Job: job})
 					e.came(res, func(r Run) (Run, []Act) {
 						switch {
+						case res.taken:
+							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", errTaken)
+							return StartFailed(r, a.Node, "The session its launcher named is another run's."), nil
 						case err == nil:
 							return Started(r, a.Node, id, job, time.Now())
 						case !res.refused && (res.session.ID != "" || res.session.Job != "") && errors.Is(err, hub.ErrLifecycleUnknown):
@@ -879,8 +883,9 @@ func (e *Engine) cancel(res *result, a Act) {
 type result struct {
 	run, node string
 	// refused is whether the run would not have a start go on, since it could
-	// not be saved naming the session.
-	refused bool
+	// not be saved naming the session or the session was another's, and taken
+	// whether the launch named a session another node or launch names.
+	refused, taken bool
 	// kind is the act's Do, and session the session it is on, as far as it is
 	// named.
 	kind    string
@@ -956,6 +961,13 @@ func (e *Engine) land() bool {
 // kept naming it once the run can be.
 func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
 	return e.call(func() error {
+		if e.taken(res, named) {
+			res.taken, res.refused = true, refuse
+			if refuse {
+				return errTaken
+			}
+			return nil
+		}
 		res.session.ID, res.session.Job = cmp.Or(named.ID, res.session.ID), cmp.Or(named.Job, res.session.Job)
 		launched := func(r Run) (Run, []Act) { return Launched(r, res.node, named.ID, named.Job), nil }
 		if !refuse {
@@ -968,6 +980,29 @@ func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
 		}
 		return nil
 	})
+}
+
+// errTaken is a launch's naming a session another node names or another
+// launch is starting.
+var errTaken = errors.New("the session the launcher named is another run's")
+
+// taken reports whether a session a launch for res names is named by another
+// node of any run, or by another launch under way.
+func (e *Engine) taken(res *result, s hub.Session) bool {
+	names := func(id, job string) bool { return s.ID != "" && id == s.ID || s.Job != "" && job == s.Job }
+	for _, r := range e.runs {
+		for id, n := range r.Nodes {
+			if (r.ID != res.run || id != res.node) && names(n.Session, n.Job) {
+				return true
+			}
+		}
+	}
+	for _, o := range e.results {
+		if o != res && o.kind == DoStart && names(o.session.ID, o.session.Job) {
+			return true
+		}
+	}
+	return false
 }
 
 // beside does work on a goroutine of its own, within actLimit, and has the

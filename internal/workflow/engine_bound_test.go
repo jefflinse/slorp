@@ -1092,3 +1092,20 @@ func TestAStoppedRunsReplyIsTakenBackOrHoldsItsSessionUntilItIsSettled(t *testin
 		}
 	})
 }
+
+func TestALaunchNamingASessionAnotherRunHoldsDoesNotTakeIt(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	older, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.cc.later, r.cc.jobAs = true, "cc-job-mine"
+	newer := r.begin(r.loop(1, "cc"), "the task")
+	if n := r.node(newer, "impl"); n.Job == "cc-job-mine" || n.Session == mine {
+		t.Errorf("the newer run's implementer names %q by job %q, the older run's session", n.Session, n.Job)
+	}
+	if n := r.node(older, "impl"); n.Session != mine {
+		t.Errorf("the older run's implementer names %q, want its own session", n.Session)
+	}
+}
