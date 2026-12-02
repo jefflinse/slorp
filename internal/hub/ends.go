@@ -63,6 +63,11 @@ func (s *Session) End(e Ended) {
 func (h *Hub) Observe() []Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.observe()
+}
+
+// observe is Observe with the hub's lock held.
+func (h *Hub) observe() []Session {
 	out := h.voiced(h.snapshot())
 	for i := range out {
 		if s := h.sessions[out[i].ID]; s != nil {

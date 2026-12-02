@@ -65,6 +65,13 @@ type Hub interface {
 	// Hold says which run holds each session a run holds, so that no reply
 	// another run sent is handed to it.
 	Hold(holders map[string]string)
+	// Take reserves an open session for a run where check finds nothing
+	// against it, under the hub's own lock, and Release lets go of it.
+	Take(id, run string, check func(hub.Session, hub.Taking) []string) (hub.Session, bool, []string)
+	Release(id, run string)
+	// Adopt gives each reply by an id of replies that names no run that sent
+	// it the run named.
+	Adopt(replies map[string]string) error
 	Cancel(replyID string) (bool, error)
 	// SetRuns says which sessions belong to runs under way, and the items
 	// the runs raise, and has the change heard.
@@ -200,6 +207,17 @@ func Open(p Parts) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading runs: %w", err)
 	}
+	sent := map[string]string{}
+	for _, r := range e.runs {
+		for _, n := range r.Nodes {
+			if n.Message.ID != "" {
+				sent[n.Message.ID] = r.ID
+			}
+		}
+	}
+	if err := p.Hub.Adopt(sent); err != nil {
+		return nil, fmt.Errorf("keeping which run sent each reply: %w", err)
+	}
 	for _, r := range e.sorted() {
 		if r.State != Running {
 			continue
@@ -325,10 +343,12 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 		if from == nil && strings.TrimSpace(input) == "" && w.Opening == "" {
 			problems = append(problems, "The run needs an input.")
 		}
+		id = newID()
 		var b Binding
+		var taken bool
 		if from != nil {
 			var why []string
-			b, why = e.binding(w, *from)
+			b, taken, why = e.binding(id, *from)
 			problems = append(problems, why...)
 		}
 		var profiles []kb.Profile
@@ -338,9 +358,11 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			}
 		}
 		if problems = append(problems, e.p.Checker.Ready(dir, effort, profiles, startRuntime)...); len(problems) > 0 {
+			if taken {
+				e.p.Hub.Release(b.Session, id)
+			}
 			return nil
 		}
-		id = newID()
 		var r Run
 		var acts []Act
 		var gone []Run
@@ -351,7 +373,11 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			gone = e.letGo(b)
 		}
 		e.consent[id] = startRuntime
-		if _, err := e.commit(Run{}, r, acts, gone...); err != nil {
+		_, err := e.commit(Run{}, r, acts, gone...)
+		if taken {
+			e.p.Hub.Release(b.Session, id)
+		}
+		if err != nil {
 			delete(e.consent, id)
 			return err
 		}
@@ -366,48 +392,50 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 	return id, nil, nil
 }
 
-// binding returns the open session from names as the node of w it names, or
-// what keeps it from being that node, each a sentence for the user.
-func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
-	var problems []string
-	open := e.p.Hub.Observe()
-	i := slices.IndexFunc(open, func(s hub.Session) bool { return s.ID == from.Session })
-	if from.Session == "" || i < 0 {
-		return Binding{}, append(problems, "The session is not open.")
-	}
-	s := open[i]
-	switch {
-	case s.Status == hub.Waiting || s.Pending != nil:
-		problems = append(problems, "The session is waiting on you.")
-	case atWork(s, s.Ends):
-		problems = append(problems, "The session is at work.")
-	}
-	if !s.CanReply {
-		problems = append(problems, "The session cannot be replied to from Slorp.")
-	}
-	if why := e.p.Checker.UntoldEnds(s); why != "" {
-		problems = append(problems, why)
-	}
-	if strings.TrimSpace(s.LastReply) == "" {
-		problems = append(problems, "The session has no response.")
-	}
-	if e.inRun(s) {
-		problems = append(problems, "The session is a node of a run that is running.")
-	}
-	if e.noded(s, func(r Run, n *NodeRun) bool { return r.State == Paused && n.State == Starting }) {
-		problems = append(problems, "A paused run was starting the session. Stop that run first.")
-	}
-	if e.unsettled(s) {
-		problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
-	}
-	if e.outstanding(s) {
-		problems = append(problems, "A message a run sent the session is not yet known to have reached it or been taken back.")
-	}
-	if slices.ContainsFunc(slices.Collect(maps.Keys(e.stops)), func(st *stop) bool { return st.names(s) }) {
-		problems = append(problems, "A run that was stopped is still stopping the session.")
+// binding returns the open session from names as the node it names for the
+// run by that id, taken for the run where nothing keeps it from being that
+// node, and otherwise what does, each a sentence for the user. Whether the
+// session is free is judged, and the session taken, in one act of the hub's.
+func (e *Engine) binding(run string, from From) (Binding, bool, []string) {
+	s, open, problems := e.p.Hub.Take(from.Session, run, func(s hub.Session, t hub.Taking) []string {
+		var problems []string
+		switch {
+		case s.Status == hub.Waiting || s.Pending != nil:
+			problems = append(problems, "The session is waiting on you.")
+		case atWork(s, s.Ends):
+			problems = append(problems, "The session is at work.")
+		}
+		if !s.CanReply {
+			problems = append(problems, "The session cannot be replied to from Slorp.")
+		}
+		if why := e.p.Checker.UntoldEnds(s); why != "" {
+			problems = append(problems, why)
+		}
+		if strings.TrimSpace(s.LastReply) == "" {
+			problems = append(problems, "The session has no response.")
+		}
+		if e.inRun(s) {
+			problems = append(problems, "The session is a node of a run that is running.")
+		}
+		if e.noded(s, func(r Run, n *NodeRun) bool { return r.State == Paused && n.State == Starting }) {
+			problems = append(problems, "A paused run was starting the session. Stop that run first.")
+		}
+		if e.unsettled(s) {
+			problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
+		}
+		if t.Replied {
+			problems = append(problems, "A message a run sent the session is not yet known to have reached it or been taken back.")
+		}
+		if slices.ContainsFunc(slices.Collect(maps.Keys(e.stops)), func(st *stop) bool { return st.names(s) }) {
+			problems = append(problems, "A run that was stopped is still stopping the session.")
+		}
+		return problems
+	})
+	if !open {
+		return Binding{}, false, []string{"The session is not open."}
 	}
 	return Binding{Node: from.Node, Session: s.ID, Job: s.Job, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
-		Prompt: s.LastPrompt, Response: s.LastReply}, problems
+		Prompt: s.LastPrompt, Response: s.LastReply}, len(problems) == 0, problems
 }
 
 // atWork reports whether an open session is in a turn. One that reads
@@ -479,26 +507,6 @@ func (e *Engine) noded(s hub.Session, of func(Run, *NodeRun) bool) bool {
 // than a start, is not yet kept with its run.
 func (e *Engine) unsettled(s hub.Session) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool { return res.kind != DoStart && res.names(s) })
-}
-
-// outstanding reports whether a reply a run sent is now for an open session,
-// as the replies Observe gave with it have it, and still queued for it or
-// claimed and not yet known to have reached it; the session of a running
-// run's own node is held otherwise.
-func (e *Engine) outstanding(s hub.Session) bool {
-	for _, reply := range s.Replies {
-		if !unsettledReply(reply) {
-			continue
-		}
-		for _, r := range e.runs {
-			sent := reply.FromRun == r.ID || slices.ContainsFunc(slices.Collect(maps.Values(r.Nodes)), func(n *NodeRun) bool { return n.Message.ID == reply.ID })
-			own := r.State == Running && slices.ContainsFunc(slices.Collect(maps.Values(r.Nodes)), func(n *NodeRun) bool { return n.Session == s.ID })
-			if sent && !own {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // unsettledReply reports whether a reply is still queued, or claimed and not

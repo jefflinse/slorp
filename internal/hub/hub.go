@@ -889,6 +889,9 @@ type Hub struct {
 	// run of a workflow that holds each session one holds.
 	withheld map[string]bool
 	holders  map[string]string
+	// reserved are the sessions Take has reserved, each for a run, until
+	// Release or Hold lets go of it.
+	reserved map[string]string
 	// limits is each agent's latest reading of the user's usage windows.
 	limits map[string][]Limit
 	// wrapups is what has been written, or asked to be, about each day.
@@ -2862,12 +2865,17 @@ func (h *Hub) Hold(holders map[string]string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.holders = maps.Clone(holders)
+	for id, run := range h.reserved {
+		if holders[id] == run {
+			delete(h.reserved, id)
+		}
+	}
 }
 
 // heldFrom reports whether a reply is one another run sent than the run
-// that holds the session by that id.
+// that holds or has taken the session by that id.
 func (h *Hub) heldFrom(r *Reply, sessionID string) bool {
-	holder := h.holders[sessionID]
+	holder := h.holder(sessionID)
 	return r.FromRun != "" && holder != "" && holder != r.FromRun
 }
 

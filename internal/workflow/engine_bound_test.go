@@ -1527,3 +1527,149 @@ func TestStopLeavesASessionThatBeganATurnOfItsOwnSinceTheRunsMessage(t *testing.
 		t.Errorf("the implementer is %s, stuck %q; want it resting, not known to be at work", n.State, n.Stuck)
 	}
 }
+
+// continued has the session cc_next, which continues the Claude Code session
+// mine, open and done with a turn beside it.
+func (r *rig) continued(mine string) {
+	r.t.Helper()
+	r.h.Link("cc_next", mine)
+	r.cc.mu.Lock()
+	r.cc.roster = append(r.cc.roster, hub.Session{ID: "cc_next", Agent: "claude", Kind: "background", Job: "cc-job-next", Cwd: r.dir, Status: hub.Working})
+	roster := slices.Clone(r.cc.roster)
+	r.cc.mu.Unlock()
+	r.h.SetRoster("claude", roster)
+	r.h.Apply("claude", "cc_next", func(s *hub.Session) {
+		s.LastPrompt, s.PromptAt, s.LastReply = "What I asked", time.Now().Add(-time.Minute), "Built it."
+		s.End(hub.Ended{Turn: "t9", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+}
+
+func TestASessionIsJudgedFreeAndTakenForARunAtOneMoment(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	first, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.continued(mine)
+	r.answer(first, "rev", "CHANGES REQUIRED")
+	reply := r.node(first, "impl").Message.ID
+	if got, _ := r.h.Reply(reply); got.State != hub.Queued || got.SessionID != mine {
+		t.Fatalf("the fix is %+v, want it queued for the first run's session", got)
+	}
+	var claimed []hub.Reply
+	closeAndClaim := func() {
+		r.cc.gone("cc-job-mine")
+		got, err := r.h.Claim("cc_next")
+		if err != nil {
+			t.Error(err)
+		}
+		claimed = append(claimed, got...)
+	}
+	r.mu.Lock()
+	r.onObserve = closeAndClaim
+	r.mu.Unlock()
+	second, problems := r.beginFrom(r.ends(), "impl", "cc_next", "")
+	r.mu.Lock()
+	missed := r.onObserve != nil
+	r.onObserve = nil
+	r.mu.Unlock()
+	if missed {
+		closeAndClaim()
+	}
+	r.e.Settle()
+	if slices.ContainsFunc(claimed, func(c hub.Reply) bool { return c.ID == reply }) {
+		t.Errorf("the first run's fix was handed to the session the second run (%q, refused for %v) was begun from", second, problems)
+	}
+}
+
+// fixFor has the run begun from the Claude Code session mine queue its fix,
+// with the session cc_next continuing mine open beside it, and returns the
+// fix.
+func (r *rig) fixFor(mine string) string {
+	r.t.Helper()
+	first, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+	if len(problems) > 0 {
+		r.t.Fatal(problems)
+	}
+	r.continued(mine)
+	r.answer(first, "rev", "CHANGES REQUIRED")
+	reply := r.node(first, "impl").Message.ID
+	if got, _ := r.h.Reply(reply); got.State != hub.Queued || got.SessionID != mine {
+		r.t.Fatalf("the fix is %+v, want it queued for the first run's session", got)
+	}
+	return reply
+}
+
+func TestASessionAnotherRunsReplyWasMovedToIsNotTaken(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	reply := r.fixFor(mine)
+	r.cc.gone("cc-job-mine")
+	r.e.Settle()
+	if got, _ := r.h.Reply(reply); got.SessionID != "cc_next" {
+		t.Fatalf("the fix is for %q, want it moved to the continuation", got.SessionID)
+	}
+	_, problems := r.beginFrom(r.ends(), "impl", "cc_next", "")
+	equal(t, "problems", problems, []string{"A message a run sent the session is not yet known to have reached it or been taken back."})
+}
+
+func TestASessionTakenForARunIsHandedNoOtherRunsReplyBeforeTheRunIsKept(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	reply := r.fixFor(mine)
+	var claimed []hub.Reply
+	var once sync.Once
+	r.led.failing(func(run workflow.Run) bool {
+		if n := run.Nodes["impl"]; n != nil && n.Session == "cc_next" {
+			once.Do(func() {
+				r.cc.gone("cc-job-mine")
+				claimed, _ = r.h.Claim("cc_next")
+			})
+		}
+		return false
+	})
+	if _, problems := r.beginFrom(r.ends(), "impl", "cc_next", ""); len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.led.failing(nil)
+	if slices.ContainsFunc(claimed, func(c hub.Reply) bool { return c.ID == reply }) {
+		t.Error("the session was handed the first run's fix while the second run that took it was being kept")
+	}
+	if got, _ := r.h.Reply(reply); got.SessionID == "cc_next" {
+		t.Error("the first run's fix was moved to the session the second run had taken")
+	}
+}
+
+func TestASessionTakenForARunThatCannotBeSavedIsLetGo(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	reply := r.fixFor(mine)
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.Session == "cc_next" })
+	if id, _, err := r.e.Begin(r.ends(), r.dir, "", "", r.from(r.ends(), "impl", "cc_next"), false); err == nil || id != "" {
+		t.Fatalf("Begin = %q, %v; want it to fail", id, err)
+	}
+	r.led.failing(nil)
+	r.cc.gone("cc-job-mine")
+	r.e.Settle()
+	if got, _ := r.h.Reply(reply); got.SessionID != "cc_next" {
+		t.Errorf("the first run's fix is for %q, want it moved to the continuation no run holds, which the run that could not be saved let go", got.SessionID)
+	}
+}
+
+func TestARunsReplyKeptBeforeItsSenderWasKeptIsItsOnceSlorpOpens(t *testing.T) {
+	r := newRig(t)
+	id, reply := r.fixQueued()
+	got, _ := r.h.Reply(reply)
+	if got.FromRun != id {
+		t.Fatalf("the fix is from %q, want the run", got.FromRun)
+	}
+	got.FromRun = ""
+	if err := r.st.Put("reply", reply, got); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	if got, _ := r.h.Reply(reply); got.FromRun != id {
+		t.Errorf("after opening, the fix kept without its sender is from %q, want the run whose node names it", got.FromRun)
+	}
+}

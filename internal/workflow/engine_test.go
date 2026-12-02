@@ -133,6 +133,19 @@ func (s spy) EnqueueAs(run, session, id, text string) (hub.Reply, error) {
 	return s.Hub.EnqueueAs(run, session, id, text)
 }
 
+// Observe does what the rig's onObserve says, once, after it observes.
+func (s spy) Observe() []hub.Session {
+	out := s.Hub.Observe()
+	s.r.mu.Lock()
+	f := s.r.onObserve
+	s.r.onObserve = nil
+	s.r.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return out
+}
+
 // Reply does what the rig's onReply says, once, before it reads a reply.
 func (s spy) Reply(reply string) (hub.Reply, bool) {
 	s.r.mu.Lock()
@@ -418,6 +431,9 @@ type rig struct {
 	// onWithhold each time it withholds replies.
 	onReply    func(reply string)
 	onWithhold func(replies []string)
+	// onObserve is done once, the next time the engine has observed the
+	// sessions, after it has.
+	onObserve func()
 	// cancelFails has every reply the engine takes back fail to be saved so.
 	cancelFails bool
 	// first is the id of the message each session was started with, as
