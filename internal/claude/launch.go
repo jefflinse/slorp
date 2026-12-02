@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
@@ -27,12 +25,8 @@ const (
 	leftWait = 200 * time.Millisecond
 )
 
-var (
-	// listedWait is how long a session just started is waited for in the roster.
-	listedWait = 3 * time.Second
-	// gateLimit is how long one launch may hold the roster back from the hub.
-	gateLimit = 5 * time.Second
-)
+// listedWait is how long a session just started is waited for in the roster.
+var listedWait = 3 * time.Second
 
 // Efforts are how hard Claude Code can be told a session's model should work.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
@@ -129,12 +123,8 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	if prompt != "" {
 		args = append(args, "--", prompt)
 	}
-	a.launching.RLock()
-	release := sync.OnceFunc(a.launching.RUnlock)
-	limit := time.AfterFunc(gateLimit, func() {
-		log.Printf("claude: a launch has held the roster back for %v; it is handed over without waiting for the launch's job", gateLimit)
-		release()
-	})
+	release := a.hold()
+	defer release()
 	seen := make(chan string, 1)
 	var out string
 	var err error
@@ -165,7 +155,6 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 	if job != "" {
 		hub.ReportLaunchJob(ctx, "", job)
 	}
-	limit.Stop()
 	release()
 	<-ran
 	if err != nil {

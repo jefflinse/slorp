@@ -371,92 +371,7 @@ func listing(rows string) string {
 	return `d="$(dirname "$0")"; echo '` + rows + `' > "$d/roster.next" && mv "$d/roster.next" "$d/roster"`
 }
 
-func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
-	old := listedWait
-	listedWait = 50 * time.Millisecond
-	t.Cleanup(func() { listedWait = old })
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "claude")
-	// A launch lists its session, marks that it has begun, and finishes once
-	// let go.
-	roster := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"}]`
-	both := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"},{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]`
-	script := "#!/bin/sh\n" +
-		"if [ \"$1 $2\" = \"agents --json\" ]; then cat \"" + dir + "/roster\"; exit 0; fi\n" +
-		listing(both) + "\ntouch \"" + dir + "/started\"\n" + untilGo + "\necho 'backgrounded · 3e14f875'\n"
-	release := letGo(t, dir)
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "roster"), []byte(roster), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	project := filepath.Join(dir, ".claude", "projects", "-w-a")
-	if err := os.MkdirAll(project, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	transcript := filepath.Join(project, "aaa.jsonl")
-	appendTo(t, transcript, line(t, user("go"))+line(t, assistant(text("old answer"))))
-	st := testdb.Open(t)
-	h := hub.New(testdb.KB(t, st), st)
-	h.Rostered(Agent)
-	a := &Adapter{Hub: h, Bin: bin, Home: dir, tails: map[string]*tail{}}
-	if err := a.poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	reply := func() string {
-		for _, s := range h.Sessions() {
-			if s.ID == "aaa" {
-				return s.LastReply
-			}
-		}
-		return ""
-	}
-	if got := reply(); got != "old answer" {
-		t.Fatalf("reply = %q before the launch", got)
-	}
-
-	launched := make(chan struct{})
-	go func() {
-		defer close(launched)
-		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
-	}()
-	waitFor(t, filepath.Join(dir, "started"))
-	polled := make(chan error, 1)
-	go func() { polled <- a.poll(context.Background()) }()
-	// A poll waiting for the launch to let the roster go keeps any new
-	// reader out, and it waits only once it has read the roster.
-	for deadline := time.Now().Add(loaded); a.launching.TryRLock(); time.Sleep(time.Millisecond) {
-		a.launching.RUnlock()
-		if time.Now().After(deadline) {
-			t.Fatal("the poll never waited for the launch")
-		}
-	}
-
-	// The turn ends while the poll waits: Claude Code writes the answer to
-	// the transcript, and then the plugin tells the hub of it.
-	appendTo(t, transcript, line(t, user("again"))+line(t, assistant(text("new answer"))))
-	h.Apply(Agent, "aaa", func(s *hub.Session) {
-		s.LastReply = "new answer"
-		s.End(hub.Ended{Turn: "t2", Answer: "new answer", Outcome: hub.EndAnswered, At: time.Now()})
-	})
-	release()
-	<-launched
-	if err := <-polled; err != nil {
-		t.Fatal(err)
-	}
-	if got := reply(); got != "new answer" {
-		t.Errorf("reply = %q after the poll, want the newer one the hub already had", got)
-	}
-	if !slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "3e14f875-full" }) {
-		t.Error("the poll that waited handed over no roster: the session launched meanwhile is not listed")
-	}
-}
-
-func TestALaunchHoldsTheRosterBackOnlyUntilItsJobIsKnown(t *testing.T) {
-	old := gateLimit
-	gateLimit = time.Minute
-	t.Cleanup(func() { gateLimit = old })
+func TestASessionStartedIsListedOnceItsJobIsKnown(t *testing.T) {
 	st := testdb.Open(t)
 	h := hub.New(testdb.KB(t, st), st)
 	h.Rostered(Agent)
@@ -566,45 +481,172 @@ func TestAPollDoesNotWaitForWhatTheRosterLeavesRunning(t *testing.T) {
 	}
 }
 
-func TestALaunchHoldsTheRosterBackForAtMostALimit(t *testing.T) {
-	old := gateLimit
-	gateLimit = 200 * time.Millisecond
-	t.Cleanup(func() { gateLimit = old })
-	oldWait := listedWait
-	listedWait = 0
-	t.Cleanup(func() { listedWait = oldWait })
+func listedIn(h *hub.Hub, id string) bool {
+	return slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == id })
+}
+
+// pollNow polls once, failing the test when the poll errs or does not
+// return within loaded.
+func pollNow(t *testing.T, a *Adapter) {
+	t.Helper()
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err = a.poll(context.Background())
+	}()
+	if !closed(done) {
+		t.Fatalf("a poll did not return within %v", loaded)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestASessionStartedIsHeldOutUntilItsLaunchIsIdentified(t *testing.T) {
 	st := testdb.Open(t)
 	h := hub.New(testdb.KB(t, st), st)
 	h.Rostered(Agent)
-	// Another session opens, and Claude Code names no job until let go.
-	body := listing(`[{"id":"other","kind":"background","sessionId":"other-full","state":"working"}]`) +
-		"\ntouch \"$d/started\"\n" + untilGo + "\necho 'backgrounded · 3e14f875'"
-	bin, _ := fakeClaude(t, `[]`, body)
+	before := `{"id":"aaa00000","kind":"interactive","status":"idle","sessionId":"aaa"}`
+	mine := `{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}`
+	// Claude Code lists the session it starts at once, and names its job
+	// only when let go.
+	body := listing("["+before+","+mine+"]") + "\ntouch \"$d/started\"\n" + untilGo + "\necho 'backgrounded · 3e14f875'"
+	bin, _ := fakeClaude(t, "["+before+"]", body)
 	dir := filepath.Dir(bin)
 	release := letGo(t, dir)
 	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	pollNow(t, a)
+
+	var early bool
+	launch := hub.WithLaunchJob(context.Background(), func(_, job string) { early = listedIn(h, "3e14f875-full") })
+	var id string
+	var err error
+	launched := make(chan struct{})
+	go func() {
+		defer close(launched)
+		id, err = a.Start(launch, hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	}()
+	waitFor(t, filepath.Join(dir, "started"))
+	pollNow(t, a)
+	if listedIn(h, "3e14f875-full") {
+		t.Error("the session was listed before its launch named its job")
+	}
+	if !listedIn(h, "aaa") {
+		t.Error("a session listed before the launch began was held out")
+	}
+	release()
+	<-launched
+	if err != nil || id != "3e14f875-full" {
+		t.Fatalf("Start = %q, %v", id, err)
+	}
+	if early {
+		t.Error("the session was listed before its job was reported")
+	}
+	pollNow(t, a)
+	if !listedIn(h, "3e14f875-full") {
+		t.Error("the session is not listed once its launch is identified")
+	}
+}
+
+func TestALaunchThatNamesNoJobHoldsSessionsOnlyUntilItExits(t *testing.T) {
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	other := `{"id":"x0000000","kind":"interactive","status":"idle","sessionId":"x-full"}`
+	body := listing("["+other+"]") + "\ntouch \"$d/started\"\n" + untilGo + "\necho 'started somehow'"
+	bin, _ := fakeClaude(t, `[]`, body)
+	dir := filepath.Dir(bin)
+	release := letGo(t, dir)
+	old := listedWait
+	listedWait = 0
+	t.Cleanup(func() { listedWait = old })
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	pollNow(t, a)
 	launched := make(chan struct{})
 	go func() {
 		defer close(launched)
 		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
 	}()
 	waitFor(t, filepath.Join(dir, "started"))
-	var err error
-	polled := make(chan struct{})
-	go func() {
-		defer close(polled)
-		err = a.poll(context.Background())
-	}()
-	if !closed(polled) {
-		t.Errorf("a poll was held back %v by a launch that named no job, want no longer than the limit", loaded)
+	pollNow(t, a)
+	if listedIn(h, "x-full") {
+		t.Error("a session that opened during a launch was listed while the launch could still name it")
 	}
 	release()
-	<-polled
 	<-launched
-	if err != nil {
+	pollNow(t, a)
+	if !listedIn(h, "x-full") {
+		t.Error("the session is still held out after the launch ended naming no job")
+	}
+}
+
+func TestASessionIsHeldOnlyByLaunchesThatBeganBeforeItWasListed(t *testing.T) {
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	before := `{"id":"aaa00000","kind":"interactive","status":"idle","sessionId":"aaa"}`
+	one := `{"id":"11111111","kind":"background","sessionId":"one-full","state":"working"}`
+	hand := `{"id":"hhh00000","kind":"interactive","status":"idle","sessionId":"hand"}`
+	two := `{"id":"22222222","kind":"background","sessionId":"two-full","state":"working"}`
+	// Each launch, told its name as its prompt, lists its session, marks
+	// that it has begun, and names its job once let go.
+	wait := `i=0; while [ -d "$d" ] && [ ! -e "$d/go-$3" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done`
+	body := `case "$3" in
+one) ` + listing("["+before+","+one+"]") + ` ;;
+two) ` + listing("["+before+","+one+","+hand+","+two+"]") + ` ;;
+esac
+touch "$d/started-$3"
+` + wait + `
+[ "$3" = one ] && echo 'backgrounded · 11111111' || echo 'backgrounded · 22222222'`
+	bin, _ := fakeClaude(t, "["+before+"]", body)
+	dir := filepath.Dir(bin)
+	let := func(name string) func() {
+		f := func() { os.WriteFile(filepath.Join(dir, "go-"+name), nil, 0o600) }
+		t.Cleanup(f)
+		return f
+	}
+	releaseOne, releaseTwo := let("one"), let("two")
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	start := func(name string) chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: name})
+		}()
+		waitFor(t, filepath.Join(dir, "started-"+name))
+		return done
+	}
+	pollNow(t, a)
+
+	launchedOne := start("one")
+	// Someone opens a session by hand while the first launch is unnamed.
+	if err := os.WriteFile(filepath.Join(dir, "roster.next"), []byte("["+before+","+one+","+hand+"]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "other-full" }) {
-		t.Error("the poll did not hand over the roster")
+	if err := os.Rename(filepath.Join(dir, "roster.next"), filepath.Join(dir, "roster")); err != nil {
+		t.Fatal(err)
+	}
+	pollNow(t, a)
+	if listedIn(h, "hand") || listedIn(h, "one-full") {
+		t.Error("a session that opened during the first launch was listed while that launch could still name it")
+	}
+
+	launchedTwo := start("two")
+	pollNow(t, a)
+	releaseOne()
+	<-launchedOne
+	pollNow(t, a)
+	if !listedIn(h, "one-full") || !listedIn(h, "hand") {
+		t.Error("sessions listed before the second launch began are held out by it")
+	}
+	if listedIn(h, "two-full") {
+		t.Error("the second launch's session was listed before that launch named its job")
+	}
+	releaseTwo()
+	<-launchedTwo
+	pollNow(t, a)
+	if !listedIn(h, "two-full") {
+		t.Error("the second launch's session is not listed once it is named")
 	}
 }

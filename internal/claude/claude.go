@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,11 +67,17 @@ type Adapter struct {
 	}
 	once sync.Once
 	wake chan struct{}
-	// launching is held for reading by each launch until it has reported its
-	// job or Claude Code has exited, for at most gateLimit, and for writing
-	// while the roster is handed to the hub, so that no session is listed
-	// before its launch has said whose it is.
-	launching sync.RWMutex
+	// held keeps a session out of what is handed to the hub while a launch
+	// that began before the roster listed it has not said whose it is.
+	held struct {
+		sync.Mutex
+		// seen is every session the last roster read listed.
+		seen map[string]bool
+		// launches holds, for each launch not yet identified, what seen was
+		// as it began.
+		launches map[int]map[string]bool
+		next     int
+	}
 }
 
 // woken is signalled when the roster is worth reading before the next tick.
@@ -129,23 +136,46 @@ func (a *Adapter) roster(ctx context.Context, all bool) ([]agentRow, error) {
 	return rows, json.Unmarshal([]byte(out), &rows)
 }
 
-// poll hands the hub the sessions Claude Code has open. What it hands over
-// was read while no launch held the roster back, and is read again when one
-// did, so that it is never older than what the hub learned in the meantime.
+// poll hands the hub the sessions Claude Code has open, less those held.
 func (a *Adapter) poll(ctx context.Context) error {
-	for {
-		live, err := a.live(ctx)
-		if err != nil {
-			return err
-		}
-		if a.launching.TryLock() {
-			a.Hub.SetRoster(Agent, live)
-			a.launching.Unlock()
-			return nil
-		}
-		a.launching.Lock()
-		a.launching.Unlock()
+	live, err := a.live(ctx)
+	if err != nil {
+		return err
 	}
+	a.held.Lock()
+	defer a.held.Unlock()
+	a.held.seen = make(map[string]bool, len(live))
+	for _, s := range live {
+		a.held.seen[s.ID] = true
+	}
+	live = slices.DeleteFunc(live, func(s hub.Session) bool {
+		for _, seen := range a.held.launches {
+			if !seen[s.ID] {
+				return true
+			}
+		}
+		return false
+	})
+	a.Hub.SetRoster(Agent, live)
+	return nil
+}
+
+// hold holds every session the last roster read did not list until the
+// returned func is called.
+func (a *Adapter) hold() (release func()) {
+	a.held.Lock()
+	defer a.held.Unlock()
+	if a.held.launches == nil {
+		a.held.launches = map[int]map[string]bool{}
+	}
+	n := a.held.next
+	a.held.next++
+	a.held.launches[n] = maps.Clone(a.held.seen)
+	return sync.OnceFunc(func() {
+		a.held.Lock()
+		defer a.held.Unlock()
+		delete(a.held.launches, n)
+	})
 }
 
 // live reads the sessions Claude Code has open from its roster and their
