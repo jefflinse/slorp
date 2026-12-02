@@ -356,3 +356,25 @@ func TestAStoppedRunGivesUpOnAStartNeverListedAMinuteAfterItReturned(t *testing.
 		}
 	}
 }
+
+func TestStopTakesAPromptForTheRunsOnlyWhenItIsTheRunsMessageWholeOrCut(t *testing.T) {
+	long := strings.Repeat("x", hub.PromptLimit+10)
+	for _, tt := range []struct {
+		name, message, prompt string
+		stop                  bool
+	}{
+		{"the run's message", "Fix: CHANGES REQUIRED", "Fix: CHANGES REQUIRED", true},
+		{"a prompt the run's message begins with, typed by hand", "Fix: CHANGES REQUIRED", "Fix", false},
+		{"the run's message cut where a bridge cuts it", long, long[:hub.PromptLimit], true},
+		{"the run's message cut and marked", long, long[:100] + "…", true},
+		{"another prompt cut and marked", long, "y…", false},
+	} {
+		sent := heard.Add(time.Hour)
+		r := workflow.Run{ID: "r1", State: workflow.Running, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a", Profile: "oc"}}}, Profiles: know.Profiles,
+			Nodes: map[string]*workflow.NodeRun{"a": {State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1", Text: tt.message, SentAt: sent}}}}
+		_, acts := workflow.Stop(r, map[string]workflow.Seen{"a": {Listed: true, Heard: heard, Prompt: tt.prompt, Prompted: sent.Add(time.Second)}}, sent.Add(time.Minute))
+		if stopped := len(acts) > 0; stopped != tt.stop {
+			t.Errorf("%s: stopped %v, want %v", tt.name, stopped, tt.stop)
+		}
+	}
+}

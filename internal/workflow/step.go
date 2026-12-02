@@ -445,10 +445,16 @@ func (r Run) Due() time.Time {
 }
 
 // toldOther reports whether a session was told something since m was sent
-// that is not m, so that the turn it is in is not the one m began.
+// that is not m, so that the turn it is in is not the one m began. What it
+// was told is m when the two are the same or, where an agent cut what it
+// was told, marked or at hub.PromptLimit runes, when m begins with what is
+// left of it.
 func toldOther(s Seen, m Message) bool {
-	told := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s.Prompt), "…"))
-	return s.Prompted.After(m.SentAt) && (told == "" || !strings.HasPrefix(strings.TrimSpace(m.Text), told))
+	told, text := strings.TrimSpace(s.Prompt), strings.TrimSpace(m.Text)
+	cut := strings.HasSuffix(told, "…") || utf8.RuneCountInString(told) >= hub.PromptLimit
+	told = strings.TrimSpace(strings.TrimSuffix(told, "…"))
+	same := told != "" && (told == text || cut && strings.HasPrefix(text, told))
+	return s.Prompted.After(m.SentAt) && !same
 }
 
 // LetGo returns the run once the session by that id, or by that job where a
