@@ -224,7 +224,8 @@ func (e *Engine) Run(ctx context.Context) {
 	for {
 		var due <-chan time.Time
 		var wake *time.Timer
-		if at := e.due(time.Now()); !at.IsZero() {
+		at := e.due(time.Now())
+		if !at.IsZero() {
 			wake = time.NewTimer(time.Until(at))
 			due = wake.C
 		}
@@ -239,6 +240,9 @@ func (e *Engine) Run(ctx context.Context) {
 			e.pass()
 		case f := <-e.reqs:
 			f()
+			if !at.IsZero() && !time.Now().Before(at) {
+				e.pass()
+			}
 		}
 		if wake != nil {
 			wake.Stop()

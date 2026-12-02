@@ -138,15 +138,24 @@ func TestAStartUnderWayKeepsItsRunFromBeingTrimmedAndIsRefusedWithoutIt(t *testi
 	}
 }
 
-func TestAQuietEngineWakesForAStoppedRunsDeadline(t *testing.T) {
+// quiet is a hub that tells the engine of no change.
+type quiet struct{ *hub.Hub }
+
+func (quiet) Subscribe() (<-chan struct{}, func()) { return make(chan struct{}), func() {} }
+
+// quietDeadline runs an engine over a stopped run whose start returned with
+// its session never listed, due to be given up on soon after it begins, does
+// during as the engine's first request, and reports whether the run's node
+// was given up on with nothing else happening.
+func quietDeadline(t *testing.T, during func(due time.Time)) bool {
 	st := testdb.Open(t)
 	k := testdb.KB(t, st)
 	h := hub.New(k, st)
-	e, err := Open(Parts{Hub: h, Knowledge: k, Store: st})
+	e, err := Open(Parts{Hub: quiet{h}, Knowledge: k, Store: st})
 	if err != nil {
 		t.Fatal(err)
 	}
-	returned := time.Now().Add(-unlisted + 200*time.Millisecond)
+	returned := time.Now().Add(-unlisted + time.Second)
 	r := Run{ID: "r1", State: Stopped, StartedAt: returned, EndedAt: returned, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
 		Nodes: map[string]*NodeRun{"a": {State: Starting, Job: "j1", Returned: returned, Message: Message{ID: "m1", SentAt: returned}}}}
 	if _, err := e.keep(r); err != nil {
@@ -159,15 +168,38 @@ func TestAQuietEngineWakesForAStoppedRunsDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() { e.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
+	if during != nil {
+		if err := e.call(func() error {
+			if e.runs["r1"].Nodes["a"].State != Starting {
+				t.Error("the deadline passed before the request began")
+			}
+			during(returned.Add(unlisted))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stop := time.After(10 * time.Second)
 	for {
 		if got, _ := e.Get("r1"); got.Nodes["a"].State == Resting {
-			return
+			return true
 		}
 		select {
 		case <-ticks:
 		case <-stop:
-			t.Fatal("the stopped run's start was not given up on with nothing else happening")
+			return false
 		}
+	}
+}
+
+func TestAQuietEngineWakesForAStoppedRunsDeadline(t *testing.T) {
+	if !quietDeadline(t, nil) {
+		t.Error("the stopped run's start was not given up on with nothing else happening")
+	}
+}
+
+func TestAQuietEngineMissesNoDeadlineThatPassesWhileItDoesARequest(t *testing.T) {
+	if !quietDeadline(t, func(due time.Time) { time.Sleep(time.Until(due) + 50*time.Millisecond) }) {
+		t.Error("the stopped run's start was not given up on once a request outlasted its deadline")
 	}
 }
