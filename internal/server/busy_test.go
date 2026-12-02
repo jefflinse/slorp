@@ -36,8 +36,14 @@ func (f *runFixture) atWork(id string) bool {
 // listed has the hub list the background Claude Code session cc as its
 // roster reads it: working, last told prompt at promptAt.
 func (f *runFixture) listed(prompt string, promptAt time.Time) {
-	f.h.SetRoster("claude", []hub.Session{{ID: "cc", Agent: "claude", Kind: "background", Job: "j1", Status: hub.Working, Cwd: f.dir,
-		LastPrompt: prompt, PromptAt: promptAt, LastReply: "Done the first part.", StartedAt: promptAt}})
+	f.listedFrom(time.Time{}, prompt, promptAt)
+}
+
+// listedFrom is listed for a roster read begun at read, zero for one begun
+// after everything the bridge has told.
+func (f *runFixture) listedFrom(read time.Time, prompt string, promptAt time.Time) {
+	f.h.SetRosterRead("claude", []hub.Session{{ID: "cc", Agent: "claude", Kind: "background", Job: "j1", Status: hub.Working, Cwd: f.dir,
+		LastPrompt: prompt, PromptAt: promptAt, LastReply: "Done the first part.", StartedAt: promptAt}}, read)
 }
 
 func TestATurnBegunBeforeASessionIsFirstListedCountsOnceItIs(t *testing.T) {
@@ -99,5 +105,34 @@ func TestASessionThatEndedATurnBegunWithoutAPromptIsFreeThoughItsPromptIsOlder(t
 	f.listed("go", prompted)
 	if f.atWork("cc") {
 		t.Error("a session whose last turn, begun telling no prompt, has ended was taken as at work for a prompt older than that turn")
+	}
+}
+
+func TestTheEndOfATurnHeardWhileARosterReadOfTheNextPromptIsUnderWayDoesNotEndTheNext(t *testing.T) {
+	f := newRunFixture(t)
+	f.h.Rostered("claude")
+	f.listed("go", time.Now().Add(-time.Minute))
+	f.event("claude", "cc", "turn.start", "review one", "t1")
+	// A roster read begins and sees the next prompt; the first turn's end is
+	// heard before the read is handed over.
+	read, next := time.Now(), time.Now().Add(time.Millisecond)
+	f.event("claude", "cc", "turn.complete", "WORK APPROVED", "t1")
+	f.listedFrom(read, "review two", next)
+	if !f.atWork("cc") {
+		t.Error("a read of the next prompt, begun before the first turn's end was heard, left the session idle")
+	}
+}
+
+func TestTheEndOfATurnHeardWhileARosterReadOfItsOwnPromptIsUnderWayLeavesItFree(t *testing.T) {
+	f := newRunFixture(t)
+	f.h.Rostered("claude")
+	f.listed("go", time.Now().Add(-time.Minute))
+	f.event("claude", "cc", "turn.start", "review one", "t1")
+	// The read sees the turn's own prompt, timed a little after its start was heard.
+	read, own := time.Now(), time.Now().Add(time.Millisecond)
+	f.event("claude", "cc", "turn.complete", "WORK APPROVED", "t1")
+	f.listedFrom(read, "review one", own)
+	if f.atWork("cc") {
+		t.Error("a session whose turn ended was taken as at work for a read of that turn's own prompt")
 	}
 }

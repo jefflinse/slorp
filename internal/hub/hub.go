@@ -1233,7 +1233,9 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			s.providerLimits = old.providerLimits
 			s.bridgeSeen, s.live = old.bridgeSeen, old.live
 			s.promptSet, s.replySet, s.statusSet = old.promptSet, old.replySet, old.statusSet
-			if !read.IsZero() && old.statusSet.After(read) {
+			readStatus, readWaitingFor, readActiveAt := s.Status, s.WaitingFor, s.ActiveAt
+			statusKept := !read.IsZero() && old.statusSet.After(read)
+			if statusKept {
 				s.Status, s.WaitingFor, s.ActiveAt = old.Status, old.WaitingFor, old.ActiveAt
 			}
 			s.liveSeen = old.liveSeen
@@ -1268,6 +1270,12 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			}
 			if !read.IsZero() && old.replySet.After(read) {
 				s.LastReply = old.LastReply
+			}
+			// An idle kept from the end of a turn says nothing of a prompt the
+			// read shows was told since that turn began.
+			if statusKept && s.Status == Idle && s.Pending == nil && s.ClosedTurn != "" && !s.ClosedTurnAt.IsZero() &&
+				len(s.Ends) > 0 && s.Ends[len(s.Ends)-1].Turn == s.ClosedTurn && NewerPrompt(s, s.Ends[len(s.Ends)-1]) {
+				s.Status, s.WaitingFor, s.ActiveAt = readStatus, readWaitingFor, readActiveAt
 			}
 		} else if !h.restore(agent, &s) {
 			continue
