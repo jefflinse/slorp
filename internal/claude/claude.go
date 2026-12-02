@@ -68,8 +68,9 @@ type Adapter struct {
 	once sync.Once
 	wake chan struct{}
 	// launching is held for reading by each launch until it has reported its
-	// job, and for writing while the roster is handed to the hub, so that no
-	// session is listed before its launch has said whose it is.
+	// job or Claude Code has exited, for at most gateLimit, and for writing
+	// while the roster is handed to the hub, so that no session is listed
+	// before its launch has said whose it is.
 	launching sync.RWMutex
 }
 

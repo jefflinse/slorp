@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/hub"
@@ -20,10 +22,17 @@ const (
 	launchTimeout = 20 * time.Second
 	// listedEvery is how often the roster is read for a session just started.
 	listedEvery = 200 * time.Millisecond
+	// leftWait is how long a command's output is still read once it has
+	// exited, for a process it left running that holds its output open.
+	leftWait = 200 * time.Millisecond
 )
 
-// listedWait is how long a session just started is waited for in the roster.
-var listedWait = 3 * time.Second
+var (
+	// listedWait is how long a session just started is waited for in the roster.
+	listedWait = 3 * time.Second
+	// gateLimit is how long one launch may hold the roster back from the hub.
+	gateLimit = 5 * time.Second
+)
 
 // Efforts are how hard Claude Code can be told a session's model should work.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
@@ -121,12 +130,44 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 		args = append(args, "--", prompt)
 	}
 	a.launching.RLock()
-	out, err := a.run(ctx, launchTimeout, dir, args...)
-	job := backgrounded(out)
-	if err == nil && job != "" {
+	release := sync.OnceFunc(a.launching.RUnlock)
+	limit := time.AfterFunc(gateLimit, func() {
+		log.Printf("claude: a launch has held the roster back for %v; it is handed over without waiting for the launch's job", gateLimit)
+		release()
+	})
+	seen := make(chan string, 1)
+	var out string
+	var err error
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		out, err = a.watch(ctx, launchTimeout, dir, func(line string) {
+			if job := backgrounded(line); job != "" {
+				select {
+				case seen <- job:
+				default:
+				}
+			}
+		}, args...)
+	}()
+	var job string
+	select {
+	case job = <-seen:
+	case <-ran:
+		select {
+		case job = <-seen:
+		default:
+			if err == nil {
+				job = backgrounded(out)
+			}
+		}
+	}
+	if job != "" {
 		hub.ReportLaunchJob(ctx, "", job)
 	}
-	a.launching.RUnlock()
+	limit.Stop()
+	release()
+	<-ran
 	if err != nil {
 		return "", err
 	}
@@ -153,24 +194,54 @@ func (a *Adapter) launch(ctx context.Context, dir string, args []string, prompt 
 }
 
 // run runs Claude Code from dir and returns what it printed, or as an error
-// what it said went wrong.
+// what it said went wrong. It returns once Claude Code has exited, whatever
+// it left running.
 func (a *Adapter) run(ctx context.Context, within time.Duration, dir string, args ...string) (string, error) {
+	return a.watch(ctx, within, dir, nil, args...)
+}
+
+// watch is run, handing each whole line Claude Code prints to each, when
+// each is not nil, as it is printed.
+func (a *Adapter) watch(ctx context.Context, within time.Duration, dir string, each func(line string), args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.Bin, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		said := cmp.Or(strings.TrimSpace(stderr.String()), strings.TrimSpace(string(out)))
+	out := &lines{each: each}
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = out, &stderr, leftWait
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		said := cmp.Or(strings.TrimSpace(stderr.String()), strings.TrimSpace(out.String()))
 		if said == "" {
 			return "", fmt.Errorf("claude %s: %w", args[0], err)
 		}
 		return "", errors.New(hub.Tail(said, 300))
 	}
-	return string(out), nil
+	return out.String(), nil
 }
+
+// lines keeps what is written to it and hands each whole line to each.
+type lines struct {
+	buf  bytes.Buffer
+	each func(line string)
+	// done is how much of buf has been handed over.
+	done int
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	n, _ := l.buf.Write(p)
+	for l.each != nil {
+		i := bytes.IndexByte(l.buf.Bytes()[l.done:], '\n')
+		if i < 0 {
+			break
+		}
+		l.each(string(l.buf.Bytes()[l.done : l.done+i+1]))
+		l.done += i + 1
+	}
+	return n, nil
+}
+
+func (l *lines) String() string { return l.buf.String() }
 
 // backgrounded reads the id out of what `claude --bg` prints, such as
 // "backgrounded · 3e14f875 · name", or returns "" when it said nothing like it.

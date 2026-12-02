@@ -415,3 +415,107 @@ func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
 		t.Error("the poll that waited handed over no roster: the session launched meanwhile is not listed")
 	}
 }
+
+func TestALaunchHoldsTheRosterBackOnlyUntilItsJobIsKnown(t *testing.T) {
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	// Claude Code names the job, starts a process that holds its output
+	// open, and is a while yet exiting itself.
+	body := `echo '[{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]' > "$(dirname "$0")/roster"
+sleep 0.3
+echo 'backgrounded · 3e14f875'
+sleep 3 &
+sleep 1.5`
+	bin, _ := fakeClaude(t, `[]`, body)
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	ctx, stop := context.WithCancel(context.Background())
+	began := time.Now()
+	listed := make(chan time.Duration, 1)
+	go func() {
+		for ctx.Err() == nil {
+			a.poll(ctx)
+			if slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "3e14f875-full" }) {
+				listed <- time.Since(began)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if id, err := a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "3e14f875-full" {
+		t.Fatalf("Start = %q, %v", id, err)
+	}
+	var after time.Duration
+	select {
+	case after = <-listed:
+	case <-time.After(5 * time.Second):
+	}
+	stop()
+	if after == 0 || after > 1200*time.Millisecond {
+		t.Errorf("the session was listed %v after a launch began that named its job at 0.3 s, want the roster held back only until then", after)
+	}
+}
+
+func TestCommandsDoNotWaitForWhatTheyLeaveRunning(t *testing.T) {
+	bin, _ := fakeClaude(t, `[]`, "sleep 2 &\nexit 0")
+	began := time.Now()
+	if err := (&Adapter{Bin: bin}).Stop(context.Background(), "3e14f875"); err != nil {
+		t.Errorf("Stop = %v, want success", err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("Stop took %v, want it not to wait for what the command left running", took)
+	}
+
+	bin, _ = fakeClaude(t, `[{"id":"3e14f875","sessionId":"3e14f875-full"}]`, "echo 'backgrounded · 3e14f875'\nsleep 2 &")
+	began = time.Now()
+	if id, err := (&Adapter{Bin: bin}).Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err != nil || id != "3e14f875-full" {
+		t.Errorf("Start = %q, %v; want the session it started", id, err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("Start took %v, want it not to wait for what the command left running", took)
+	}
+
+	bin, _ = fakeClaude(t, `[]`, "sleep 2 &\necho 'not logged in' >&2; exit 1")
+	began = time.Now()
+	if _, err := (&Adapter{Bin: bin}).Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"}); err == nil || err.Error() != "not logged in" {
+		t.Errorf("Start error = %v, want what claude wrote", err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("a failed Start took %v, want it not to wait for what the command left running", took)
+	}
+}
+
+func TestALaunchHoldsTheRosterBackForAtMostALimit(t *testing.T) {
+	old := gateLimit
+	gateLimit = 200 * time.Millisecond
+	t.Cleanup(func() { gateLimit = old })
+	oldWait := listedWait
+	listedWait = 0
+	t.Cleanup(func() { listedWait = oldWait })
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	// Claude Code is slow to name its job, and another session opens.
+	body := `echo '[{"id":"other","kind":"background","sessionId":"other-full","state":"working"}]' > "$(dirname "$0")/roster"
+sleep 1.5
+echo 'backgrounded · 3e14f875'`
+	bin, _ := fakeClaude(t, `[]`, body)
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	launched := make(chan struct{})
+	go func() {
+		defer close(launched)
+		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	began := time.Now()
+	if err := a.poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("a poll waited %v behind a launch, want no longer than the limit", took)
+	}
+	if !slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "other-full" }) {
+		t.Error("the poll did not hand over the roster")
+	}
+	<-launched
+}
