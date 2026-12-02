@@ -2245,17 +2245,20 @@ test('the label of an edge from a node the entry does not lead to, back to the e
 test('a card a label is over is moved clear of it, down where the canvas has room and else up, and the row below is put down for it', async t => {
   const o = await world(t, { workflows: [LOOP] })
   /* The label of the edge from u to v is over m, which is between them, in columns of their own. The row below is r, where there is one. */
-  const clear = (y, { row, column = [] } = {}) => o.page.evaluate(([y, row, column]) => {
+  const clear = (y, { row, column = [], slope = 0 } = {}) => o.page.evaluate(([y, row, column, slope]) => {
     const card = (id, x, y) => ({ id, label: id, profile: 'p1', gather: false, x, y })
-    const w = { id: 'wx', entry: 'u', nodes: [card('u', 100, y), card('m', 500, y), card('v', 900, y), ...column.map(([id, at]) => card(id, 500, at)), ...(row ? [card('r', 100, row)] : [])], edges: [{ id: 'uv', from: 'u', to: 'v', handoff: 'h1', when: '', limit: 1, then: 'ask' }] }
+    const w = { id: 'wx', entry: 'u', nodes: [card('u', 100, y), card('m', 500, y), card('v', 900, y + slope), ...column.map(([id, at]) => card(id, 500, at)), ...(row ? [card('r', 100, row)] : [])], edges: [{ id: 'uv', from: 'u', to: 'v', handoff: 'h1', when: '', limit: 1, then: 'ask' }] }
     wfFont()
     const out = wfClear(w, { uv: wfChipWide(w.edges[0], w, null, []) }, Object.fromEntries(w.nodes.map(n => [n.id, { x: n.x, y: n.y }])), [['u'], ['m', ...column.map(c => c[0])].sort((a, b) => w.nodes.find(n => n.id === a).y - w.nodes.find(n => n.id === b).y), ['v']], () => 0)
     return out && Object.fromEntries(Object.entries(out).map(([id, p]) => [id, p.y]))
-  }, [y, row, column])
+  }, [y, row, column, slope])
   /* The label is 22 high and centred on the middle of the cards, 36 down, and 6 is left clear. */
   assert.equal((await clear(1000)).m, 1053, 'down')
   assert.equal((await clear(2300)).m, 2247, 'up where down is past the bottom of the canvas')
   assert.equal((await clear(20)).m, 73, 'down where up is past the top')
+  /* With the card the label's edge ends at lower, the label is half a unit off a whole number. */
+  assert.equal((await clear(1000, { slope: 57 })).m, 1082, 'down to a whole number past the label')
+  assert.equal((await clear(2260, { slope: 47 })).m, 2230, 'and up to one clear of it')
   const pushed = await clear(1000, { row: 1100 })
   assert.deepEqual([pushed.m, pushed.r], [1053, 1149], 'the row below is put down to be 24 clear')
   const held = await clear(2200, { row: 2320 })
@@ -2281,7 +2284,19 @@ const TANGLES = [
     [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[16,17,4],[16,18,2],[20,15,1],[20,13,3],[17,12,4],[17,0,2],[20,2,4]]],
   /* One that needs a long search, and whose cards are where the search leaves them. */
   [[800,1050,950,850,1300,1600,200,500,700,200,1900,450,1650,1550,1500,850,300,1550,850,550,150,450,1950,1000],
-    [[0,1,1],[1,2,4],[0,3,1],[0,4,4],[2,5,1],[0,6,1],[6,7,2],[0,8,3],[1,9,2],[2,10,3],[9,11,3],[2,12,3],[3,13,3],[10,16,2],[9,9,2],[6,15,2],[3,14,3],[7,14,4],[12,12,1],[2,10,1],[10,2,2],[14,3,3],[19,21,1],[21,17,2],[21,23,2],[22,19,2],[18,21,3],[21,22,2],[17,23,4],[19,17,1],[17,19,3],[18,20,1],[21,7,1],[19,5,2],[19,17,1]], { n2: 634, n5: 348, n9: 530, n12: 649 }]]
+    [[0,1,1],[1,2,4],[0,3,1],[0,4,4],[2,5,1],[0,6,1],[6,7,2],[0,8,3],[1,9,2],[2,10,3],[9,11,3],[2,12,3],[3,13,3],[10,16,2],[9,9,2],[6,15,2],[3,14,3],[7,14,4],[12,12,1],[2,10,1],[10,2,2],[14,3,3],[19,21,1],[21,17,2],[21,23,2],[22,19,2],[18,21,3],[21,22,2],[17,23,4],[19,17,1],[17,19,3],[18,20,1],[21,7,1],[19,5,2],[19,17,1]], { n2: 634, n5: 348, n9: 530, n12: 649 }],
+  /* Two that Arrange refused, one a workflow from a random search and one a variation of it, which are cleared by moving a card that no label is over. */
+  [[650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[20,15,1],[20,13,3],[17,12,4],[17,0,2],[20,2,4]]],
+  [[650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[17,12,4],[17,0,2],[20,2,4]]],
+  /* Three more cleared by moving cards that no label is over: one that needs a card moved down, and two whose cards are where that puts them. */
+  [[650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,9,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,3],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[20,15,1],[20,13,3],[17,12,4],[17,6,2],[20,2,4],[3,3,2],[19,11,1]]],
+  [[650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1100,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,2],[18,20,3],[21,16,1],[17,19,1],[19,19,3],[16,17,4],[16,18,4],[20,15,1],[20,13,3],[17,12,4],[20,2,4],[9,0,3],[6,15,3]], { n1: 437, n2: 245, n3: 143 }],
+  [[650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
+    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[20,15,1],[20,13,3],[17,12,4],[17,0,2],[20,2,4],[18,3,2]], { n20: 1413 }]]
 
 test('a tangle of twenty-odd nodes that moving each card down where it can does not clear of its labels is arranged, with none over a card, and arranging again moves nothing', async t => {
   for (const [heights, edges, where = {}] of TANGLES) {
@@ -2290,6 +2305,7 @@ test('a tangle of twenty-odd nodes that moving each card down where it can does 
     const p = await placed(o), what = `${heights.length} nodes and ${edges.length} edges`
     clearOfLabels(p, what)
     for (const [id, y] of Object.entries(where)) assert.equal(Math.round(p.cards[id].y), y, `${what}: ${id} is where the search put it`)
+    assert.ok(Object.values(await positions(o)).flat().every(Number.isInteger), `${what}: every position saved is a whole number`)
     for (const column of columnsOf(p)) column.slice(1).forEach((id, i) => assert.ok(p.cards[id].y - (p.cards[column[i]].y + p.cards[column[i]].height) >= 23.9, `${what}: ${column[i]} and ${id} are 24 apart`))
     const arranged = await positions(o)
     await arrangeButton(o).click()
@@ -2310,9 +2326,9 @@ test('a tangle that moving each card down where it can does not clear, and that 
 const NOT_FOUND = 'Slorp could not find an arrangement that keeps every label clear of the cards, and left the nodes where they were'
 
 test('where no arrangement is found that keeps every label clear of the cards, Arrange says so and moves nothing, and does not say the nodes do not fit', async t => {
-  /* A tangle of twenty-two nodes that fits the canvas, which none of the ways Arrange tries to move cards clears. */
-  const o = await world(t, { workflows: [tangle([650,1150,450,1850,1800,200,1150,2050,850,750,600,1950,300,350,1700,1100,1900,1600,1350,1450,1650,850],
-    [[0,1,3],[0,2,4],[2,3,2],[1,4,4],[4,5,1],[0,6,1],[1,7,3],[0,8,1],[2,9,2],[1,10,1],[0,11,1],[3,12,1],[8,13,2],[2,14,2],[11,15,4],[11,7,1],[14,15,2],[17,19,3],[18,21,1],[16,20,1],[18,16,1],[17,18,3],[18,20,3],[21,16,1],[17,19,3],[19,19,3],[16,17,4],[16,18,2],[17,12,4],[17,0,2],[20,2,4]])] })
+  /* A tangle of twenty-four nodes that fits the canvas, which none of the ways Arrange tries to move cards clears. */
+  const o = await world(t, { workflows: [tangle([800,1050,950,850,750,1600,200,500,700,200,1900,450,1650,1550,1500,850,300,1550,850,550,150,450,1950,1000],
+    [[0,1,1],[1,2,4],[0,3,1],[0,4,4],[2,5,1],[0,6,1],[6,7,2],[0,8,3],[1,9,2],[2,10,3],[9,11,3],[2,12,3],[3,13,3],[10,4,2],[9,9,2],[6,15,2],[3,14,3],[12,12,1],[2,10,1],[10,2,2],[14,3,3],[19,21,1],[21,17,2],[21,23,2],[22,19,2],[18,21,3],[21,22,2],[17,23,4],[19,17,1],[17,19,3],[18,20,1],[21,7,1],[19,5,2],[19,21,4]])] })
   const before = await positions(o)
   await arrangeButton(o).click()
   await o.toast.getByText(NOT_FOUND, { exact: true }).waitFor()
