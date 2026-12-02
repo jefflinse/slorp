@@ -264,7 +264,7 @@ func BeginFrom(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input stri
 		return r, nil
 	}
 	n.State, n.Bound, n.Agent = Resting, true, b.Agent
-	n.Session, n.Name, n.Dir, n.Branch = b.Session, b.Name, b.Dir, b.Branch
+	n.Session, n.Job, n.Name, n.Dir, n.Branch = b.Session, b.Job, b.Name, b.Dir, b.Branch
 	t := Turn{Response: b.Response, Prompt: b.Prompt, Session: b.Name, Dir: b.Dir, Branch: b.Branch, Asked: r.waitedOn(b.Node)}
 	if hub.MayBeCut(b.Response) {
 		n.Turn, n.Reading = &t, true

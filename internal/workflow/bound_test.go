@@ -267,7 +267,7 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 		}
 	}
 	stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"d": {Listed: true, Session: "other", Heard: heard}}, time.Now())
-	if want := []workflow.Act{{Do: workflow.DoStop, Node: "d", Session: "other"}}; !reflect.DeepEqual(acts, want) {
+	if want := []workflow.Act{{Do: workflow.DoStop, Node: "d", Session: "other", Agent: kb.EngineClaude}}; !reflect.DeepEqual(acts, want) {
 		t.Errorf("stopping it did %+v, want %+v", acts, want)
 	}
 	if _, acts := workflow.Started(stopped, "b", "s1", "j1", time.Now()); len(acts) > 0 {
@@ -279,8 +279,11 @@ func TestARunLetsGoOfASessionGivenToAnotherAndNeverReachesItAgain(t *testing.T) 
 }
 
 func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
-	sent := heard.Add(time.Hour)
-	working := workflow.NodeRun{State: workflow.Working, Session: "s1", Message: workflow.Message{ID: "m1", SentAt: sent}}
+	now := heard.Add(time.Hour)
+	sent := now.Add(-time.Second)
+	working := workflow.NodeRun{State: workflow.Working, Session: "s1", Job: "j1", Message: workflow.Message{ID: "m1", SentAt: sent}}
+	long := working
+	long.Message.SentAt = now.Add(-time.Hour / 2)
 	inTurn := workflow.Seen{Listed: true, Heard: heard}
 	for _, tt := range []struct {
 		name  string
@@ -291,8 +294,8 @@ func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
 		stuck string
 	}{
 		{"working, its session in its turn", working, inTurn, true, workflow.Resting, ""},
-		{"working, its session not yet listed", workflow.NodeRun{State: workflow.Working, Job: "j1", Message: working.Message}, workflow.Seen{}, false, workflow.Working, ""},
-		{"working, its session closed", working, workflow.Seen{Closed: true}, false, workflow.Resting, ""},
+		{"working, its session not yet listed", working, workflow.Seen{Closed: true}, false, workflow.Working, ""},
+		{"working, its session not listed for long", long, workflow.Seen{Closed: true}, false, workflow.Resting, workflow.StuckClosed},
 		{"working, its session idle", working, workflow.Seen{Listed: true, Idle: true, Heard: heard}, false, workflow.Resting, ""},
 		{"working, its turn ended", working, workflow.Seen{Listed: true, Heard: heard, Ends: []hub.Ended{{Turn: "t1", Replies: []string{"m1"}}}}, false, workflow.Resting, ""},
 		{"working, its message sent before every end was heard", working, workflow.Seen{Listed: true, Heard: sent.Add(time.Second)}, false, workflow.Resting, workflow.StuckUntold},
@@ -301,9 +304,10 @@ func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
 		{"its turn may have begun, its session in one", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true, Message: workflow.Message{SentAt: sent}}, inTurn, false, workflow.Resting, workflow.StuckUntold},
 		{"its turn may have begun, its session idle", workflow.NodeRun{State: workflow.Sending, Session: "s1", MayHaveBegun: true}, workflow.Seen{Listed: true, Idle: true}, false, workflow.Resting, ""},
 	} {
-		r := workflow.Run{ID: "r1", State: workflow.Paused, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}}, Nodes: map[string]*workflow.NodeRun{"a": &tt.n}}
-		stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"a": tt.s}, time.Now())
-		want := []workflow.Act{{Do: workflow.DoStop, Node: "a", Session: "s1"}}
+		r := workflow.Run{ID: "r1", State: workflow.Paused, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a", Profile: "oc"}}}, Profiles: know.Profiles,
+			Nodes: map[string]*workflow.NodeRun{"a": &tt.n}}
+		stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"a": tt.s}, now)
+		want := []workflow.Act{{Do: workflow.DoStop, Node: "a", Session: "s1", Job: "j1", Agent: kb.EngineOpenCode}}
 		if !tt.stop {
 			want = nil
 		}

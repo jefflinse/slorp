@@ -18,6 +18,9 @@ import (
 const (
 	// startLimit is how long a session's first message may be, in bytes.
 	startLimit = 200_000
+	// unlisted is how long after its message is sent a stopped run waits for
+	// its node's session to be listed before taking it to be gone.
+	unlisted = time.Minute
 	// nameLimit is how long a session's name may be, in runes.
 	nameLimit = 80
 )
@@ -70,6 +73,9 @@ type Act struct {
 	Message string
 	// Reply is the reply a cancel takes back.
 	Reply string
+	// Job and Agent are a stop's: what the session runs as, as the run keeps
+	// it, and the agent it is of.
+	Job, Agent string
 }
 
 // Step returns the run as it stands at now once what is seen of its nodes'
@@ -102,7 +108,7 @@ func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 	}
 	r = r.clone()
 	n := r.Nodes[node]
-	n.Session, n.Job = id, job
+	n.Session, n.Job = id, cmp.Or(job, n.Job)
 	if id == "" {
 		return r, nil
 	}
@@ -354,7 +360,7 @@ func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 	for _, node := range r.Graph.Nodes {
 		switch n := r.Nodes[node.ID]; {
 		case n.State == Working || n.State == Sending && n.Message.ID == "" && n.MayHaveBegun:
-			acts = append(acts, r.halt(node.ID, seen[node.ID])...)
+			acts = append(acts, r.halt(node.ID, seen[node.ID], now)...)
 		case n.State == Sending && n.Message.ID != "" && was == Running:
 			acts = append(acts, Act{Do: DoCancel, Node: node.ID, Reply: n.Message.ID})
 		}
@@ -362,29 +368,32 @@ func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 	return r, acts
 }
 
-// halt settles a stopped run's node in a turn, or whose turn may have begun,
-// as s sees its session, and returns the stop for the session where it is to
-// be stopped. It is stopped only when the node's message is known to have
-// reached it, was sent once Slorp was hearing every end of its turns, and no
-// end naming the message has been heard, and the session is listed and not
-// seen idle; the node then rests. A node whose turn has ended, whose session
-// is idle or closed, rests and is not stopped; one whose session is not yet
-// listed waits; and one Slorp cannot tell is in the run's turn rests, stuck
-// as StuckUntold, its session left as it is.
-func (r *Run) halt(id string, s Seen) []Act {
+// halt settles at now a stopped run's node in a turn, or whose turn may have
+// begun, as s sees its session, and returns the stop for the session, by the
+// job the node keeps, where it is to be stopped. It is stopped only when the
+// node's message is known to have reached it, was sent once Slorp was hearing
+// every end of its turns, and no end naming the message has been heard, and
+// the session is listed and not seen idle; the node then rests. A node whose
+// turn has ended, or whose session is idle, rests and is not stopped; one
+// whose session is not listed waits for it until unlisted after its message
+// was sent, and then rests stuck as StuckClosed; and one Slorp cannot tell is
+// in the run's turn rests, stuck as StuckUntold, its session left as it is.
+func (r *Run) halt(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
 	_, ended := ownEnd(s.Ends, n.Message.ID)
 	var acts []Act
 	switch {
-	case ended || s.Closed || s.Listed && s.Idle:
+	case ended || s.Listed && s.Idle:
 		n.Stuck = ""
-	case !s.Listed:
+	case !s.Listed && now.Sub(n.Message.SentAt) < unlisted:
 		return nil
+	case !s.Listed:
+		n.Stuck = StuckClosed
 	case n.MayHaveBegun || n.State != Working || s.Heard.IsZero() || n.Message.SentAt.Before(s.Heard):
 		n.Stuck = StuckUntold
 	default:
 		n.Stuck = ""
-		acts = []Act{{Do: DoStop, Node: id, Session: n.Session}}
+		acts = []Act{{Do: DoStop, Node: id, Session: n.Session, Job: n.Job, Agent: r.agent(id)}}
 	}
 	n.State, n.Latest, n.MayHaveBegun = Resting, false, false
 	return acts
@@ -446,7 +455,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 		acts = r.begun(id, now)
 	}
 	if r.State == Stopped {
-		return r.settle(id, s)
+		return r.settle(id, s, now)
 	}
 	if r.State != Running {
 		return acts
@@ -475,7 +484,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 // reply seen to have reached its session, or to have begun a turn that has
 // ended, has its node in that turn; one dropped, or whose session closed,
 // leaves it resting; and a node in a turn is settled as halt says.
-func (r *Run) settle(id string, s Seen) []Act {
+func (r *Run) settle(id string, s Seen, now time.Time) []Act {
 	n := r.Nodes[id]
 	if n.State == Sending && n.Message.ID != "" {
 		_, ended := ownEnd(s.Ends, n.Message.ID)
@@ -487,7 +496,7 @@ func (r *Run) settle(id string, s Seen) []Act {
 		}
 	}
 	if n.State == Working {
-		return r.halt(id, s)
+		return r.halt(id, s, now)
 	}
 	return nil
 }
@@ -761,6 +770,15 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	}
 	n.State, n.Message.ID = Starting, r.first(id, n.Entered+1)
 	return []Act{{Do: DoStart, Node: id, Profile: r.profile(id), Name: r.name(id), Text: text, Message: n.Message.ID}}
+}
+
+// agent is the agent a node's session is of: its bound session's, or its
+// profile's.
+func (r *Run) agent(node string) string {
+	if n := r.Nodes[node]; n != nil && n.Bound {
+		return n.Agent
+	}
+	return cmp.Or(r.profile(node).Engine, kb.EngineClaude)
 }
 
 // first is the id of the nth message that starts a session for a node: the

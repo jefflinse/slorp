@@ -93,18 +93,23 @@ func (n *RunSessions) Response(ctx context.Context, sessionID, tail string) (str
 	return text, nil
 }
 
-// Stop stops a session in the background through its agent's launcher, as
-// the page's Stop does.
-func (n *RunSessions) Stop(ctx context.Context, sessionID string) error {
-	s, ok := n.open(sessionID)
-	launcher := n.starter.launchers[s.Agent]
-	switch {
-	case !ok:
-		return errors.New("the session is not open")
-	case launcher == nil || s.Job == "":
+// Stop stops a session of agent in the background through its launcher, as
+// the page's Stop does, by job or, with job empty, by the job the session
+// with that id is listed as running as now. A stop the launcher could not
+// confirm is taken to have been made.
+func (n *RunSessions) Stop(ctx context.Context, agent, sessionID, job string) error {
+	if job == "" {
+		s, ok := n.open(sessionID)
+		if !ok {
+			return errors.New("the session is not open")
+		}
+		agent, job = cmp.Or(agent, s.Agent), s.Job
+	}
+	launcher := n.starter.launchers[agent]
+	if launcher == nil || job == "" {
 		return errors.New("only a session running in the background can be stopped")
 	}
-	if err := launcher.Stop(ctx, s.Job); err != nil && !errors.Is(err, hub.ErrStopUnconfirmed) {
+	if err := launcher.Stop(ctx, job); err != nil && !errors.Is(err, hub.ErrStopUnconfirmed) {
 		return err
 	}
 	return nil

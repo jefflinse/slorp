@@ -93,7 +93,9 @@ type Reader interface {
 
 // Stopper stops a session, keeping its conversation.
 type Stopper interface {
-	Stop(ctx context.Context, sessionID string) error
+	// Stop stops the session of agent by that id running as job, or with job
+	// empty, as whatever job the session is listed as running as now.
+	Stop(ctx context.Context, agent, sessionID, job string) error
 }
 
 // Checker says what keeps a run from starting that only the moment can say.
@@ -149,11 +151,12 @@ type Engine struct {
 	results map[int]*result
 	seq     int
 	landing bool
-	// stopping counts the stops under way of each session.
-	stopping map[string]int
-	reqs     chan func()
-	quit     chan struct{}
-	ctx      context.Context
+	// stops are the sessions a stopped run has asked to be stopped, until
+	// they are seen to have stopped or the stop fails.
+	stops map[*stop]bool
+	reqs  chan func()
+	quit  chan struct{}
+	ctx   context.Context
 	// busy counts the acts being done beside the engine, and idle are closed
 	// when none is.
 	busy    int
@@ -170,7 +173,7 @@ type Engine struct {
 // paused and kept.
 func Open(p Parts) (*Engine, error) {
 	e := &Engine{p: p, runs: map[string]Run{}, saved: map[string][]byte{}, consent: map[string]bool{},
-		heldAt: map[string]time.Time{}, opened: time.Now(), results: map[int]*result{}, stopping: map[string]int{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
+		heldAt: map[string]time.Time{}, opened: time.Now(), results: map[int]*result{}, stops: map[*stop]bool{}, reqs: make(chan func()), quit: make(chan struct{}), ctx: context.Background()}
 	err := p.Store.Each(kind, func(id string, body []byte) {
 		var r Run
 		if err := json.Unmarshal(body, &r); err != nil || r.ID != id {
@@ -348,7 +351,7 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if e.unsettled(s) {
 		problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
 	}
-	if e.stopping[s.ID] > 0 {
+	if slices.ContainsFunc(slices.Collect(maps.Keys(e.stops)), func(st *stop) bool { return st.names(s) }) {
 		problems = append(problems, "A run that was stopped is still stopping the session.")
 	}
 	return Binding{Node: from.Node, Session: s.ID, Job: s.Job, Agent: s.Agent, Name: s.Label, Dir: s.Cwd, Branch: s.Branch,
@@ -573,6 +576,9 @@ func (e *Engine) call(f func() error) error {
 // any changed.
 func (e *Engine) pass() bool {
 	landed := e.land()
+	if len(e.stops) > 0 {
+		e.stopped(e.p.Hub.Sessions())
+	}
 	var due []Run
 	for _, r := range e.sorted() {
 		if r.State == Running || r.State == Stopped && slices.ContainsFunc(r.Graph.Nodes, func(n kb.Node) bool { return r.Nodes[n.ID].busy() }) {
@@ -759,20 +765,47 @@ func (e *Engine) perform(r Run, acts []Act) {
 			n := r.Nodes[a.Node]
 			e.came(e.await(r.ID, DoCancel, hub.Session{ID: n.Session, Job: n.Job}), func(r Run) (Run, []Act) { return Cancelled(r, a.Node, cancelled) })
 		case DoStop:
-			if a.Session == "" {
+			if a.Session == "" && a.Job == "" {
 				continue
 			}
-			e.stopping[a.Session]++
+			st := &stop{session: hub.Session{ID: a.Session, Job: a.Job}}
+			e.stops[st] = true
 			e.beside(func(ctx context.Context) func() {
-				if err := e.p.Stopper.Stop(ctx, a.Session); err != nil {
-					slog.Error("stopping a run's session", "run", r.ID, "session", a.Session, "error", err)
+				err := e.p.Stopper.Stop(ctx, a.Agent, a.Session, a.Job)
+				if err != nil {
+					slog.Error("stopping a run's session", "run", r.ID, "session", a.Session, "job", a.Job, "error", err)
 				}
 				return func() {
-					if e.stopping[a.Session]--; e.stopping[a.Session] == 0 {
-						delete(e.stopping, a.Session)
+					if err != nil {
+						delete(e.stops, st)
+					} else {
+						st.sent = true
 					}
 				}
 			})
+		}
+	}
+}
+
+// stop is a stop of a session a stopped run asked for: the session, by id
+// and the job it runs as, and whether the stop was sent.
+type stop struct {
+	session hub.Session
+	sent    bool
+}
+
+// names reports whether an open session is the one st stops.
+func (st *stop) names(s hub.Session) bool {
+	return st.session.ID != "" && st.session.ID == s.ID || st.session.Job != "" && st.session.Job == s.Job
+}
+
+// stopped forgets each stop sent whose session is no longer listed among
+// open, or is listed as neither working nor waiting on the user.
+func (e *Engine) stopped(open []hub.Session) {
+	for st := range e.stops {
+		i := slices.IndexFunc(open, st.names)
+		if st.sent && (i < 0 || open[i].Status != hub.Working && open[i].Status != hub.Waiting && open[i].Pending == nil) {
+			delete(e.stops, st)
 		}
 	}
 }

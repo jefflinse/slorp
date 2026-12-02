@@ -848,3 +848,41 @@ func TestNoStopReachesASessionNotKnownToBeInTheRunsTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestAStopActsOnTheJobTheRunKeptAndHoldsTheSessionUntilItIsSeenToGo(t *testing.T) {
+	t.Run("a session not yet listed", func(t *testing.T) {
+		r := newRig(t)
+		r.cc.unlisted = true
+		id := r.begin(r.loop(1, "cc"), "the task")
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		r.cc.list("cc-job-1")
+		r.e.Settle()
+		equal(t, "stopped", r.cc.halted(), []string{"cc-job-1"})
+	})
+	t.Run("a stopped session still listed", func(t *testing.T) {
+		r := newRig(t)
+		r.cc.stale = true
+		id := r.begin(r.loop(1, "cc"), "the task")
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		equal(t, "stopped", r.cc.halted(), []string{"cc-job-1"})
+		r.h.Apply("claude", "cc_1", func(s *hub.Session) {
+			s.LastReply, s.PromptAt = "Done.", time.Now().Add(-time.Minute)
+			s.End(hub.Ended{Turn: "t9", Answer: "Done.", Outcome: hub.EndAnswered, At: time.Now()})
+		})
+		_, problems := r.beginFrom(r.ends(), "impl", "cc_1", "")
+		equal(t, "problems", problems, []string{"A run that was stopped is still stopping the session."})
+		r.cc.gone("cc-job-1")
+		r.e.Settle()
+		r.cc.list("cc-job-1")
+		_, problems = r.beginFrom(r.ends(), "impl", "cc_1", "")
+		if slices.Contains(problems, "A run that was stopped is still stopping the session.") {
+			t.Errorf("once seen to go and listed again, the session = %v", problems)
+		}
+	})
+}

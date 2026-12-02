@@ -639,3 +639,32 @@ func TestARunsSessionStartedAndNotFiledIsKeptWhileItIsStillOpen(t *testing.T) {
 		})
 	}
 }
+
+// stops is a launcher that remembers the jobs it was asked to stop, and
+// answers each as unconfirmed.
+type stops struct {
+	*opener
+	jobs []string
+}
+
+func (l *stops) Stop(_ context.Context, job string) error {
+	l.jobs = append(l.jobs, job)
+	return hub.ErrStopUnconfirmed
+}
+
+func TestARunsSessionIsStoppedByTheJobTheRunKeptWhateverIsListed(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	l := &stops{opener: &opener{h: h, agent: "opencode", first: map[string]string{}}}
+	n := NewRunSessions(NewStarter(h, k, map[string]Launcher{"opencode": l}, "127.0.0.1:4747"), nil)
+	if err := n.Stop(context.Background(), "opencode", "ses_unlisted", "J7"); err != nil {
+		t.Errorf("stopping a session by its job = %v, want it taken to be stopped", err)
+	}
+	if err := n.Stop(context.Background(), "opencode", "ses_unlisted", ""); err == nil {
+		t.Error("a session with no job kept and none listed was taken to be stopped")
+	}
+	if !slices.Equal(l.jobs, []string{"J7"}) {
+		t.Errorf("stopped %q, want the job the run kept", l.jobs)
+	}
+}

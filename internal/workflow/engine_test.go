@@ -249,6 +249,11 @@ type claudeCode struct {
 	during func()
 	jobs   map[string]hub.Session
 	roster []hub.Session
+	// unlisted has each start return its session's id with the roster not
+	// yet listing it, and stale has a stop leave the roster listing it;
+	// stopped are the jobs stopped.
+	unlisted, stale bool
+	stopped         []string
 }
 
 func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -257,7 +262,7 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id, job := fmt.Sprintf("cc_%d", l.n), fmt.Sprintf("cc-job-%d", l.n)
 	l.jobs[job] = hub.Session{ID: id, Agent: "claude", Kind: "background", Job: job, Cwd: s.Dir, Name: s.Name, Status: hub.Working, LastPrompt: s.Prompt}
-	later, during := l.later, l.during
+	later, during, unlisted := l.later, l.during, l.unlisted
 	l.mu.Unlock()
 	l.r.given(id, s.Message)
 	hub.ReportLaunchJob(ctx, "", job)
@@ -267,7 +272,9 @@ func (l *claudeCode) Start(ctx context.Context, s hub.Launch) (string, error) {
 	if later {
 		return "", nil
 	}
-	l.list(job)
+	if !unlisted {
+		l.list(job)
+	}
 	return id, nil
 }
 
@@ -275,11 +282,29 @@ func (l *claudeCode) Resume(context.Context, string, string, string) error { ret
 
 func (l *claudeCode) Stop(_ context.Context, job string) error {
 	l.mu.Lock()
-	l.roster = slices.DeleteFunc(l.roster, func(s hub.Session) bool { return s.Job == job })
+	l.stopped = append(l.stopped, job)
+	if !l.stale {
+		l.roster = slices.DeleteFunc(l.roster, func(s hub.Session) bool { return s.Job == job })
+	}
 	roster := slices.Clone(l.roster)
 	l.mu.Unlock()
 	l.r.h.SetRoster("claude", roster)
 	return nil
+}
+
+// gone has the roster no longer list the session started as job.
+func (l *claudeCode) gone(job string) {
+	l.mu.Lock()
+	l.roster = slices.DeleteFunc(l.roster, func(s hub.Session) bool { return s.Job == job })
+	roster := slices.Clone(l.roster)
+	l.mu.Unlock()
+	l.r.h.SetRoster("claude", roster)
+}
+
+func (l *claudeCode) halted() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.stopped)
 }
 
 // list has the roster list the session started as job.
