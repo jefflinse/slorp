@@ -324,3 +324,94 @@ echo 'backgrounded · 3e14f875'`
 		t.Error("the session was listed before its job was reported")
 	}
 }
+
+// waitFor waits for the file path to exist.
+func waitFor(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", path)
+		}
+	}
+}
+
+func TestAPollThatWaitedBehindALaunchHandsOverWhatIsNewest(t *testing.T) {
+	old := listedWait
+	listedWait = 50 * time.Millisecond
+	t.Cleanup(func() { listedWait = old })
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	// The roster marks each reading of it; a launch lists its session, marks
+	// that it has begun, and finishes once told to go.
+	roster := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"}]`
+	both := `[{"id":"aaa00000","cwd":"/w/a","kind":"interactive","startedAt":1700000000000,"status":"busy","sessionId":"aaa"},{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}]`
+	script := "#!/bin/sh\nd=\"$(dirname \"$0\")\"\n" +
+		"if [ \"$1 $2\" = \"agents --json\" ]; then cat \"$d/roster\"; touch \"$d/listed\"; exit 0; fi\n" +
+		"echo '" + both + "' > \"$d/roster\"; touch \"$d/started\"; while [ ! -e \"$d/go\" ]; do sleep 0.01; done; echo 'backgrounded · 3e14f875'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roster"), []byte(roster), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(dir, ".claude", "projects", "-w-a")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(project, "aaa.jsonl")
+	appendTo(t, transcript, line(t, user("go"))+line(t, assistant(text("old answer"))))
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	a := &Adapter{Hub: h, Bin: bin, Home: dir, tails: map[string]*tail{}}
+	if err := a.poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reply := func() string {
+		for _, s := range h.Sessions() {
+			if s.ID == "aaa" {
+				return s.LastReply
+			}
+		}
+		return ""
+	}
+	if got := reply(); got != "old answer" {
+		t.Fatalf("reply = %q before the launch", got)
+	}
+
+	launched := make(chan struct{})
+	go func() {
+		defer close(launched)
+		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	}()
+	waitFor(t, filepath.Join(dir, "started"))
+	os.Remove(filepath.Join(dir, "listed"))
+	polled := make(chan error, 1)
+	go func() { polled <- a.poll(context.Background()) }()
+	waitFor(t, filepath.Join(dir, "listed"))
+	time.Sleep(100 * time.Millisecond)
+
+	// The turn ends while the poll waits: Claude Code writes the answer to
+	// the transcript, and then the plugin tells the hub of it.
+	appendTo(t, transcript, line(t, user("again"))+line(t, assistant(text("new answer"))))
+	h.Apply(Agent, "aaa", func(s *hub.Session) {
+		s.LastReply = "new answer"
+		s.End(hub.Ended{Turn: "t2", Answer: "new answer", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-launched
+	if err := <-polled; err != nil {
+		t.Fatal(err)
+	}
+	if got := reply(); got != "new answer" {
+		t.Errorf("reply = %q after the poll, want the newer one the hub already had", got)
+	}
+	if !slices.ContainsFunc(h.Sessions(), func(s hub.Session) bool { return s.ID == "3e14f875-full" }) {
+		t.Error("the poll that waited handed over no roster: the session launched meanwhile is not listed")
+	}
+}

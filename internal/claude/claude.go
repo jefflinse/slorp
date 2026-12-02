@@ -129,10 +129,31 @@ func (a *Adapter) roster(ctx context.Context, all bool) ([]agentRow, error) {
 	return rows, json.Unmarshal(out, &rows)
 }
 
+// poll hands the hub the sessions Claude Code has open. What it hands over
+// was read while no launch held the roster back, and is read again when one
+// did, so that it is never older than what the hub learned in the meantime.
 func (a *Adapter) poll(ctx context.Context) error {
+	for {
+		live, err := a.live(ctx)
+		if err != nil {
+			return err
+		}
+		if a.launching.TryLock() {
+			a.Hub.SetRoster(Agent, live)
+			a.launching.Unlock()
+			return nil
+		}
+		a.launching.Lock()
+		a.launching.Unlock()
+	}
+}
+
+// live reads the sessions Claude Code has open from its roster and their
+// transcripts.
+func (a *Adapter) live(ctx context.Context) ([]hub.Session, error) {
 	rows, err := a.roster(ctx, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	live := make([]hub.Session, 0, len(rows))
 	for _, r := range rows {
@@ -172,10 +193,7 @@ func (a *Adapter) poll(ctx context.Context) error {
 		}
 		live = append(live, s)
 	}
-	a.launching.Lock()
-	a.Hub.SetRoster(Agent, live)
-	a.launching.Unlock()
-	return nil
+	return live, nil
 }
 
 // status reads a row that may say how its session stands twice: Status for
