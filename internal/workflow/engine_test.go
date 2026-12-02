@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,20 @@ import (
 	"github.com/jefflinse/slorp/internal/testdb"
 	"github.com/jefflinse/slorp/internal/workflow"
 )
+
+// kbKeep is where the knowledge base is kept, which fails each write while
+// failing is set.
+type kbKeep struct {
+	*store.Store
+	failing atomic.Bool
+}
+
+func (k *kbKeep) Put(kind, id string, v any) error {
+	if k.failing.Load() {
+		return errFailed
+	}
+	return k.Store.Put(kind, id, v)
+}
 
 // ledger is a store that remembers the last of each run it saved, and fails
 // a save of runs any of which fail says to.
@@ -356,6 +371,7 @@ type rig struct {
 	st     *store.Store
 	led    *ledger
 	k      *kb.Store
+	kbs    *kbKeep
 	h      *hub.Hub
 	oc, cx *managed
 	cc     *claudeCode
@@ -385,7 +401,12 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	st := testdb.Open(t)
-	r := &rig{t: t, st: st, led: &ledger{Store: st, runs: map[string][]byte{}}, k: testdb.KB(t, st), dir: t.TempDir(), id: map[string]string{}, first: map[string]string{}}
+	kbs := &kbKeep{Store: st}
+	k, err := kb.Open(kbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, st: st, led: &ledger{Store: st, runs: map[string][]byte{}}, k: k, kbs: kbs, dir: t.TempDir(), id: map[string]string{}, first: map[string]string{}}
 	r.oc, r.cx = &managed{r: r, agent: "opencode"}, &managed{r: r, agent: "codex"}
 	r.cc = &claudeCode{r: r, jobs: map[string]hub.Session{}}
 	r.reads = func(context.Context, string, string) (string, error) { return "", errors.New("the record is gone") }

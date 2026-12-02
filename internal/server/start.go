@@ -186,7 +186,10 @@ func (s *Starter) start(ctx context.Context, in StartRequest, host string) (stri
 			if err := hub.CheckpointLaunch(journal, id); err != nil {
 				return err
 			}
-			return k.File(id, "", "", permissions)
+			if err := k.File(id, "", "", permissions); err != nil {
+				return fmt.Errorf("%w: %w", hub.ErrNotDispatched, err)
+			}
+			return nil
 		})
 	}
 	id, err := launcher.Start(launchCtx, start)

@@ -164,10 +164,11 @@ func StartFailed(r Run, node, why string) Run {
 }
 
 // unstart has a node whose session could not be started for why fresh
-// again, naming no session, and in a running run its message held as failed.
+// again, naming no session and keeping nothing of that start, and in a
+// running run its message held as failed.
 func (r *Run) unstart(node, why string) {
 	n := r.Nodes[node]
-	n.State, n.Session, n.Job = Fresh, "", ""
+	n.State, n.Session, n.Job, n.MayHaveBegun, n.Returned = Fresh, "", "", false, time.Time{}
 	if r.State == Running {
 		r.fail(node, n.Message, why)
 	}

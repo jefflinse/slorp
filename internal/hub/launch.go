@@ -72,6 +72,10 @@ func ReportLaunchJob(ctx context.Context, id, job string) {
 	}
 }
 
+// ErrNotDispatched is wrapped by the error of a launch that failed before its
+// first prompt was dispatched, whose session, if any, was let go.
+var ErrNotDispatched = errors.New("the launch failed before its first prompt was sent")
+
 type acceptKey struct{}
 
 // WithLaunchAccept has accept say, once a launch has returned the session it

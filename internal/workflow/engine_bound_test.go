@@ -1400,3 +1400,30 @@ func TestASessionAnUnsureLaunchReturnedIsTheRunsWhileItsStartIsNotSaved(t *testi
 		t.Errorf("a second run, %s, was begun from the session the first run's unsure launch returned, which the first names as %q", second, r.node(first, "impl").Session)
 	}
 }
+
+func TestALaunchWhosePermissionsCouldNotBeKeptBeforeItsPromptWentCanBeTriedAgain(t *testing.T) {
+	r := newRig(t)
+	profile, err := r.k.AddProfile(kb.Profile{Name: "cxp", Engine: kb.EngineCodex, CodexSandbox: kb.CodexWorkspaceWrite, CodexApprovals: kb.CodexNever})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow := r.workflow(kb.Workflow{Name: "Codex", Entry: "a", Nodes: []kb.Node{{ID: "a", Profile: profile}}})
+	r.kbs.failing.Store(true)
+	id, problems, err := r.e.Begin(flow, r.dir, "", "the task", nil, true)
+	if err != nil || len(problems) > 0 {
+		t.Fatal(problems, err)
+	}
+	r.e.Settle()
+	r.kbs.failing.Store(false)
+	if n := r.node(id, "a"); n.State != workflow.Fresh || n.Session != "" || n.MayHaveBegun {
+		t.Errorf("the node is %s on %q, may have begun %v; want it fresh, its start to be tried again", n.State, n.Session, n.MayHaveBegun)
+	}
+	h := r.only(id, workflow.HeldFailed)
+	if err := r.e.Send(id, h.ID, h.Text); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Settle()
+	if n := r.node(id, "a"); n.State != workflow.Working || n.Session != "codex_2" {
+		t.Errorf("tried again, the node is %s on %q, want it working on a session of its own", n.State, n.Session)
+	}
+}

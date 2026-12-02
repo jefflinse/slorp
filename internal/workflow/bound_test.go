@@ -378,3 +378,24 @@ func TestStopTakesAPromptForTheRunsOnlyWhenItIsTheRunsMessageWholeOrCut(t *testi
 		}
 	}
 }
+
+func TestAStartTriedAgainIsNotTakenAsUnsureAsTheOneBeforeIt(t *testing.T) {
+	s := newSim(t)
+	s.later["one"] = true
+	s.begin(graph("One", []string{"one"}), task)
+	s.call("StartedUnknown", func(r workflow.Run) (workflow.Run, []workflow.Act) {
+		return workflow.StartedUnknown(r, "one", "", "job-1", s.now)
+	})
+	s.seen["one"] = workflow.Seen{Taken: true}
+	s.settle()
+	if n := s.node("one"); n.State != workflow.Fresh || n.MayHaveBegun {
+		t.Fatalf("one is %s, may have begun %v; want it fresh and nothing unsure kept", n.State, n.MayHaveBegun)
+	}
+	delete(s.seen, "one")
+	h := s.only(workflow.HeldFailed)
+	s.send(h.ID, h.Text)
+	s.started("one", "s-one", "")
+	if n := s.node("one"); n.State != workflow.Working || n.MayHaveBegun {
+		t.Errorf("tried again, one is %s, may have begun %v; want it working and its first message known to have gone", n.State, n.MayHaveBegun)
+	}
+}

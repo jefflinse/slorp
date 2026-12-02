@@ -826,7 +826,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 							return StartFailed(r, a.Node, "The session its launcher named is another run's."), nil
 						case err == nil:
 							return Started(r, a.Node, id, job, time.Now())
-						case !res.refused && named && errors.Is(err, hub.ErrLifecycleUnknown):
+						case !res.refused && named && errors.Is(err, hub.ErrLifecycleUnknown) && !errors.Is(err, hub.ErrNotDispatched):
 							id, job := cmp.Or(id, res.session.ID), cmp.Or(job, res.session.Job)
 							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", err)
 							return StartedUnknown(r, a.Node, id, job, time.Now())
