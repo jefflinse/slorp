@@ -67,12 +67,14 @@ type Adapter struct {
 	}
 	once sync.Once
 	wake chan struct{}
-	// held keeps a session out of what is handed to the hub while a launch
-	// that began before the roster listed it has not said whose it is.
+	// held keeps a session never handed to the hub out of what is handed to
+	// it while a launch that began before the roster listed it has not said
+	// whose it is.
 	held struct {
 		sync.Mutex
-		// seen is every session the last roster read listed.
-		seen map[string]bool
+		// seen is every session the last roster read listed, and handed
+		// every session ever handed to the hub.
+		seen, handed map[string]bool
 		// launches holds, for each launch not yet identified, what seen was
 		// as it began.
 		launches map[int]map[string]bool
@@ -151,12 +153,18 @@ func (a *Adapter) poll(ctx context.Context) error {
 	}
 	live = slices.DeleteFunc(live, func(s hub.Session) bool {
 		for _, seen := range a.held.launches {
-			if !seen[s.ID] {
+			if !seen[s.ID] && !a.held.handed[s.ID] {
 				return true
 			}
 		}
 		return false
 	})
+	if a.held.handed == nil {
+		a.held.handed = map[string]bool{}
+	}
+	for _, s := range live {
+		a.held.handed[s.ID] = true
+	}
 	a.Hub.SetRosterRead(Agent, live, began)
 	return nil
 }

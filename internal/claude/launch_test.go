@@ -757,3 +757,52 @@ func TestAPollDoesNotHandOverAReplyOlderThanTheBridgeGaveSinceItBegan(t *testing
 		t.Errorf("exchange = %q after a poll begun since the bridge last spoke, want the transcript's", got)
 	}
 }
+
+func TestASessionHandedOverIsNotHeldByALaunchAfterOneReadMissedIt(t *testing.T) {
+	st := testdb.Open(t)
+	h := hub.New(testdb.KB(t, st), st)
+	h.Rostered(Agent)
+	known := `{"id":"kkk00000","kind":"interactive","status":"idle","sessionId":"known"}`
+	mine := `{"id":"3e14f875","kind":"background","sessionId":"3e14f875-full","state":"working"}`
+	bin, _ := fakeClaude(t, "["+known+"]", "touch \"$(dirname \"$0\")/started\"\n"+untilGo+"\necho 'backgrounded · 3e14f875'")
+	dir := filepath.Dir(bin)
+	release := letGo(t, dir)
+	list := func(rows string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "roster.next"), []byte(rows), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(dir, "roster.next"), filepath.Join(dir, "roster")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &Adapter{Hub: h, Bin: bin, tails: map[string]*tail{}}
+	pollNow(t, a)
+	if !listedIn(h, "known") {
+		t.Fatal("the session is not listed")
+	}
+	// One read misses it, which the hub takes as the session closing.
+	list(`[]`)
+	pollNow(t, a)
+
+	launched := make(chan struct{})
+	go func() {
+		defer close(launched)
+		a.Start(context.Background(), hub.Launch{Dir: t.TempDir(), Prompt: "go"})
+	}()
+	waitFor(t, filepath.Join(dir, "started"))
+	list("[" + known + "," + mine + "]")
+	pollNow(t, a)
+	if !listedIn(h, "known") {
+		t.Error("a session handed over before was held out by a launch once a read listed it again")
+	}
+	if listedIn(h, "3e14f875-full") {
+		t.Error("the launch's session was listed before the launch named its job")
+	}
+	release()
+	<-launched
+	pollNow(t, a)
+	if !listedIn(h, "3e14f875-full") {
+		t.Error("the launch's session is not listed once it is named")
+	}
+}
