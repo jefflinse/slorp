@@ -138,6 +138,7 @@ func (a *Adapter) roster(ctx context.Context, all bool) ([]agentRow, error) {
 
 // poll hands the hub the sessions Claude Code has open, less those held.
 func (a *Adapter) poll(ctx context.Context) error {
+	began := time.Now()
 	live, err := a.live(ctx)
 	if err != nil {
 		return err
@@ -156,7 +157,7 @@ func (a *Adapter) poll(ctx context.Context) error {
 		}
 		return false
 	})
-	a.Hub.SetRoster(Agent, live)
+	a.Hub.SetRosterRead(Agent, live, began)
 	return nil
 }
 

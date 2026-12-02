@@ -1181,7 +1181,11 @@ func filedIn(k filing, s *Session) (effort, via string) {
 // SetRoster replaces the known sessions of one agent with the live set an
 // adapter observed. Fields only a bridge can report survive the replacement.
 // A session first seen whose kept record cannot be read is left out until it can.
-func (h *Hub) SetRoster(agent string, live []Session) {
+func (h *Hub) SetRoster(agent string, live []Session) { h.SetRosterRead(agent, live, time.Time{}) }
+
+// SetRosterRead is SetRoster for a live set read from read on: a session its
+// bridge has reported on since then keeps the prompt and reply it has.
+func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.prunePermissionDecisions(time.Now())
@@ -1216,6 +1220,10 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 			}
 			if s.LastPrompt == "" {
 				s.LastPrompt, s.PromptAt = old.LastPrompt, old.PromptAt
+				s.Said, s.SaidEarlier = old.Said, old.SaidEarlier
+			}
+			if !read.IsZero() && old.bridgeSeen.After(read) {
+				s.LastPrompt, s.PromptAt, s.LastReply = old.LastPrompt, old.PromptAt, old.LastReply
 				s.Said, s.SaidEarlier = old.Said, old.SaidEarlier
 			}
 		} else if !h.restore(agent, &s) {
