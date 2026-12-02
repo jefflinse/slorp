@@ -149,6 +149,9 @@ type managed struct {
 	hold, entered chan struct{}
 	fail          error
 	published     func(id string)
+	// unknown has each start say, once its session is open, that how its
+	// first message went is not known, as Codex does of a lost answer.
+	unknown bool
 	// stopping, while set, keeps each stop waiting, having said on stopEntered
 	// that it began.
 	stopping, stopEntered chan struct{}
@@ -163,7 +166,7 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	l.n++
 	id := fmt.Sprintf("%s_%d", l.agent, l.n)
 	l.started, l.runtime = append(l.started, s), append(l.runtime, hub.RuntimeStart(ctx))
-	hold, entered, fail, published := l.hold, l.entered, l.fail, l.published
+	hold, entered, fail, published, unknown := l.hold, l.entered, l.fail, l.published, l.unknown
 	l.mu.Unlock()
 	if hold != nil {
 		entered <- struct{}{}
@@ -175,7 +178,7 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 	job := "job_" + id
 	l.r.given(id, s.Message)
 	if err := hub.CheckpointLaunch(ctx, id); err != nil {
-		return id, err
+		return id, fmt.Errorf("%w: %w", hub.ErrLifecycleUnknown, err)
 	}
 	err := l.r.h.OpenManaged(l.agent, id, job, "token_"+id, func(h *hub.Session) {
 		h.Cwd, h.Name, h.Status, h.LastPrompt = s.Dir, s.Name, hub.Working, s.Prompt
@@ -184,6 +187,9 @@ func (l *managed) Start(ctx context.Context, s hub.Launch) (string, error) {
 		published(id)
 	}
 	hub.ReportLaunchJob(ctx, id, job)
+	if err == nil && unknown {
+		err = fmt.Errorf("%w: the first prompt's outcome is not known", hub.ErrLifecycleUnknown)
+	}
 	return id, err
 }
 

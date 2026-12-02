@@ -447,7 +447,7 @@ func (r *rig) bindAtOnce(agent, id string, problems *[]string) {
 
 func TestASessionStaysTheRunsWhileItsStartCannotBeSaved(t *testing.T) {
 	r := newRig(t)
-	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["one"]; return n != nil && n.Session != "" })
+	r.led.failing(func(run workflow.Run) bool { n := run.Nodes["one"]; return n != nil && n.State == workflow.Working })
 	id := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
 	if n := r.node(id, "one"); n.State != workflow.Starting {
 		t.Fatalf("the node is %s, want it still starting", n.State)
@@ -718,4 +718,58 @@ func TestWhatCameOfEachActIsKeptUntilItsRunCanBeSaved(t *testing.T) {
 		r.e.Settle()
 		equal(t, "started", r.oc.texts(), []string{review("The whole of it.")})
 	})
+}
+
+func TestASessionARunStartsIsNamedInTheRunBeforeItsLauncherReturns(t *testing.T) {
+	for _, profile := range []string{"oc", "cc"} {
+		t.Run(profile, func(t *testing.T) {
+			r := newRig(t)
+			r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.State == workflow.Working })
+			id := r.begin(r.loop(1, profile), "the task")
+			r.restart()
+			r.led.failing(nil)
+			r.is(id, workflow.Paused)
+			n := r.node(id, "impl")
+			if n.Session == "" && n.Job == "" {
+				t.Fatalf("after the restart the implementer is %s and names no session", n.State)
+			}
+			if profile != "cc" {
+				return
+			}
+			r.h.Apply("claude", "cc_1", func(s *hub.Session) {
+				s.Status, s.LastReply, s.PromptAt = hub.Idle, "Done.", time.Now().Add(-time.Minute)
+				s.End(hub.Ended{Turn: "t1", Answer: "Done.", Outcome: hub.EndAnswered, At: time.Now()})
+			})
+			_, problems := r.beginFrom(r.ends(), "impl", "cc_1", "")
+			equal(t, "problems", problems, []string{"A paused run was starting the session. Stop that run first."})
+		})
+	}
+}
+
+func TestALaunchWhoseRunCannotBeSavedNamingItsSessionGoesNoFurther(t *testing.T) {
+	r := newRig(t)
+	r.led.failing(func(run workflow.Run) bool {
+		n := run.Nodes["one"]
+		return n != nil && n.State == workflow.Starting && n.Session != ""
+	})
+	id := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	r.led.failing(nil)
+	if slices.ContainsFunc(r.h.Sessions(), func(s hub.Session) bool { return s.ID == "opencode_1" }) {
+		t.Error("the session was opened though no saved run names it")
+	}
+	if h := r.only(id, workflow.HeldFailed); h.Node != "one" {
+		t.Errorf("held %+v", h)
+	}
+}
+
+func TestAStartWhoseFirstMessageMayNotHaveGoneKeepsItsSession(t *testing.T) {
+	r := newRig(t)
+	r.oc.unknown = true
+	id := r.begin(r.graph(kb.ThenAsk, []string{"one"}), "the task")
+	if n := r.node(id, "one"); n.Session != "opencode_1" || n.State != workflow.Working {
+		t.Errorf("the node is %s on %q, want it working on the session it started", n.State, n.Session)
+	}
+	if held := r.run(id).Held; len(held) != 0 {
+		t.Errorf("the run holds %+v, offering to start another session", held)
+	}
 }

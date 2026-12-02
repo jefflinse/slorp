@@ -562,3 +562,49 @@ func TestAWholeReplyIsFoundByTheEndOfItThatIsKeptWithoutItsSpace(t *testing.T) {
 		t.Errorf("= %d runes, %v, %q; want the whole reply", len([]rune(text)), whole, why)
 	}
 }
+
+// unstoppable is an opener whose sessions cannot be stopped.
+type unstoppable struct{ *opener }
+
+func (unstoppable) Stop(context.Context, string) error { return errors.New("it would not stop") }
+
+// forgetful is a launcher that does as it says before each start.
+type forgetful struct {
+	Launcher
+	before func()
+}
+
+func (l forgetful) Start(ctx context.Context, s hub.Launch) (string, error) {
+	l.before()
+	return l.Launcher.Start(ctx, s)
+}
+
+func TestARunsSessionStartedAndNotFiledIsKeptWhileItIsStillOpen(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	for _, tt := range []struct {
+		name     string
+		launcher Launcher
+		unknown  bool
+	}{
+		{"stopped", &opener{h: h, agent: "opencode", first: map[string]string{}}, false},
+		{"still open", unstoppable{&opener{h: h, agent: "opencode", first: map[string]string{}}}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			effort, err := k.Create("Gone by the time it is filed", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := forgetful{tt.launcher, func() { k.Delete(effort.ID) }}
+			n := NewRunSessions(NewStarter(h, k, map[string]Launcher{"opencode": launcher}, "127.0.0.1:4747"), nil)
+			id, _, err := n.Start(context.Background(), workflow.Act{Profile: kb.Profile{Engine: kb.EngineOpenCode}, Text: "go"}, t.TempDir(), effort.ID, false)
+			if err == nil || id == "" {
+				t.Fatalf("Start = %q, %v; want the id and an error", id, err)
+			}
+			if got := errors.Is(err, hub.ErrLifecycleUnknown); got != tt.unknown {
+				t.Errorf("the error %q says how the session stands is not known: %v, want %v", err, got, tt.unknown)
+			}
+		})
+	}
+}

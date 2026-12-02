@@ -107,16 +107,40 @@ func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 	return r, r.begun(node, now)
 }
 
+// StartedUnknown returns the run once a node's session has begun at now as
+// Started has it, but with whether its first message reached it not known.
+func StartedUnknown(r Run, node, id, job string, now time.Time) (Run, []Act) {
+	r, acts := Started(r, node, id, job, now)
+	if n := r.Nodes[node]; n != nil && n.State == Working {
+		r = r.clone()
+		r.Nodes[node].MayHaveBegun = true
+	}
+	return r, acts
+}
+
+// Launched returns the run once the launcher of a node's session, still
+// starting, has named it by id or job, each kept beside what was named
+// before.
+func Launched(r Run, node, id, job string) Run {
+	if n := r.Nodes[node]; n == nil || n.State != Starting {
+		return r
+	}
+	r = r.clone()
+	n := r.Nodes[node]
+	n.Session, n.Job = cmp.Or(id, n.Session), cmp.Or(job, n.Job)
+	return r
+}
+
 // StartFailed returns the run once a node's session could not be started for
-// why: the node is fresh again, and in a running run its message is held as
-// failed.
+// why: the node is fresh again, naming no session, and in a running run its
+// message is held as failed.
 func StartFailed(r Run, node, why string) Run {
 	if n := r.Nodes[node]; n == nil || n.State != Starting {
 		return r
 	}
 	r = r.clone()
 	n := r.Nodes[node]
-	n.State = Fresh
+	n.State, n.Session, n.Job = Fresh, "", ""
 	if r.State == Running {
 		r.fail(node, n.Message, why)
 	}
@@ -403,7 +427,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 		n.Session, n.Name, n.Dir, n.Branch = s.Session, s.Name, s.Dir, s.Branch
 	}
 	var acts []Act
-	if n.State == Starting && n.Session != "" {
+	if n.State == Starting && s.Listed && n.Session != "" {
 		acts = r.begun(id, now)
 	}
 	if r.State != Running {
@@ -515,7 +539,7 @@ func cut(answer string) bool {
 // it ends with says, or holds it for the user to say which phrase it was.
 func (r *Run) carry(id string, t Turn, now time.Time) {
 	n := r.Nodes[id]
-	n.State, n.Turn, n.Reading, n.Stuck, n.Latest = Resting, nil, false, "", false
+	n.State, n.Turn, n.Reading, n.Stuck, n.Latest, n.MayHaveBegun = Resting, nil, false, "", false, false
 	asked := r.phrases(t.Asked)
 	p, ok := Ending(t.Response, asked)
 	if len(asked) > 0 && !ok {

@@ -339,6 +339,9 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 	if e.inRun(s) {
 		problems = append(problems, "The session is a node of a run that is running.")
 	}
+	if e.noded(s, func(r Run, n *NodeRun) bool { return r.State == Paused && n.State == Starting }) {
+		problems = append(problems, "A paused run was starting the session. Stop that run first.")
+	}
 	if e.unsettled(s) {
 		problems = append(problems, "A run has not yet kept what came of what it last did with the session.")
 	}
@@ -382,12 +385,15 @@ func (e *Engine) inRun(s hub.Session) bool {
 			return true
 		}
 	}
+	return e.noded(s, func(r Run, _ *NodeRun) bool { return r.State == Running })
+}
+
+// noded reports whether an open session is a node's, known by its id or,
+// while that is not known, by its job, of which of says it is.
+func (e *Engine) noded(s hub.Session, of func(Run, *NodeRun) bool) bool {
 	for _, r := range e.runs {
-		if r.State != Running {
-			continue
-		}
 		for _, n := range r.Nodes {
-			if n.Session == s.ID || n.Session == "" && n.Job != "" && n.Job == s.Job {
+			if of(r, n) && (n.Session == s.ID || n.Session == "" && n.Job != "" && n.Job == s.Job) {
 				return true
 			}
 		}
@@ -590,7 +596,7 @@ func (e *Engine) pass() bool {
 func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 	out := map[string]Seen{}
 	for id, n := range r.Nodes {
-		if n.State == Fresh {
+		if n.State == Fresh || e.starting(r.ID, id) {
 			continue
 		}
 		i := -1
@@ -682,22 +688,27 @@ func (e *Engine) perform(r Run, acts []Act) {
 		switch a.Do {
 		case DoStart:
 			dir, effort, consent, res := r.Dir, r.Effort, e.consent[r.ID], e.await(r.ID, DoStart, hub.Session{})
+			res.node = a.Node
 			e.beside(func(ctx context.Context) func() {
 				outer := ctx
 				ctx = hub.WithLaunchCheckpoint(ctx, func(id string) error {
-					if !e.hold(res, hub.Session{ID: id}) {
-						return ErrClosed
+					if err := e.name(res, hub.Session{ID: id}, true); err != nil {
+						return err
 					}
 					return hub.CheckpointLaunch(outer, id)
 				})
-				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.hold(res, hub.Session{ID: id, Job: job}) })
+				ctx = hub.WithLaunchJob(ctx, func(id, job string) { e.name(res, hub.Session{ID: id, Job: job}, false) })
 				id, job, err := e.p.Starter.Start(ctx, a, dir, effort, consent)
 				return func() {
 					e.came(res, func(r Run) (Run, []Act) {
-						if err != nil {
-							return StartFailed(r, a.Node, err.Error()), nil
+						switch {
+						case err == nil:
+							return Started(r, a.Node, id, job, time.Now())
+						case !res.refused && (id != "" || job != "") && errors.Is(err, hub.ErrLifecycleUnknown):
+							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", err)
+							return StartedUnknown(r, a.Node, id, job, time.Now())
 						}
-						return Started(r, a.Node, id, job, time.Now())
+						return StartFailed(r, a.Node, err.Error()), nil
 					})
 				}
 			})
@@ -763,7 +774,10 @@ func (e *Engine) perform(r Run, acts []Act) {
 // result is an act of a run's on a session, begun and, once what came of it
 // is known, to be taken into the run.
 type result struct {
-	run string
+	run, node string
+	// refused is whether the run would not have a start go on, since it could
+	// not be saved naming the session.
+	refused bool
 	// kind is the act's Do, and session the session it is on, as far as it is
 	// named.
 	kind    string
@@ -775,6 +789,13 @@ type result struct {
 // names reports whether an open session is the one res is on.
 func (res *result) names(s hub.Session) bool {
 	return res.session.ID != "" && res.session.ID == s.ID || res.session.Job != "" && res.session.Job == s.Job
+}
+
+// starting reports whether a start of a run's node is under way.
+func (e *Engine) starting(run, node string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool {
+		return res.kind == DoStart && res.then == nil && res.run == run && res.node == node
+	})
 }
 
 // await records an act of a run's on session as begun, and returns it.
@@ -822,18 +843,25 @@ func (e *Engine) land() bool {
 	return changed
 }
 
-// hold has the engine's goroutine record what a launcher has named of the
-// session res is starting, beside what it named before, and reports whether
-// it did.
-func (e *Engine) hold(res *result, named hub.Session) bool {
-	select {
-	case e.reqs <- func() {
+// name has the engine's goroutine record what a launcher has named of the
+// session res is starting, beside what it named before, and keep the run
+// naming it. A launch that can still be refused is refused, with the error,
+// when the run cannot be kept naming it; one that cannot be is kept naming it
+// once the run can be.
+func (e *Engine) name(res *result, named hub.Session, refuse bool) error {
+	return e.call(func() error {
 		res.session.ID, res.session.Job = cmp.Or(named.ID, res.session.ID), cmp.Or(named.Job, res.session.Job)
-	}:
-		return true
-	case <-e.quit:
-		return false
-	}
+		launched := func(r Run) (Run, []Act) { return Launched(r, res.node, named.ID, named.Job), nil }
+		if !refuse {
+			e.came(e.await(res.run, "", named), launched)
+			return nil
+		}
+		if _, err := e.apply(res.run, launched); err != nil && !errors.Is(err, ErrNoSuchRun) {
+			res.refused = true
+			return err
+		}
+		return nil
+	})
 }
 
 // beside does work on a goroutine of its own, within actLimit, and has the
