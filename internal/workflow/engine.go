@@ -55,7 +55,9 @@ type Hub interface {
 	// and a function that ends the subscription.
 	Subscribe() (<-chan struct{}, func())
 	Sessions() []hub.Session
-	Ends(sessionID string) []hub.Ended
+	// Observe returns the open sessions, each with the text of how its last
+	// turns ended, all as they stood at one moment.
+	Observe() []hub.Session
 	Reply(replyID string) (hub.Reply, bool)
 	// EnqueueAs queues text for a session as the reply by that id.
 	EnqueueAs(sessionID, id, text string) (hub.Reply, error)
@@ -594,7 +596,7 @@ func (e *Engine) Stop(run string) error {
 		case r.State != Running && r.State != Paused:
 			return errors.New("the run has ended")
 		}
-		_, err := e.apply(run, func(r Run) (Run, []Act) { return Stop(r, e.seen(r, e.p.Hub.Sessions()), time.Now()) })
+		_, err := e.apply(run, func(r Run) (Run, []Act) { return Stop(r, e.seen(r, e.p.Hub.Observe()), time.Now()) })
 		return err
 	})
 }
@@ -663,7 +665,7 @@ func (e *Engine) pass() bool {
 	if len(due) == 0 {
 		return landed
 	}
-	open := e.p.Hub.Sessions()
+	open := e.p.Hub.Observe()
 	changed := landed
 	for _, r := range due {
 		c, _ := e.apply(r.ID, func(r Run) (Run, []Act) { return Step(r, e.seen(r, open), time.Now()) })
@@ -696,9 +698,9 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 		}
 		s := Seen{Closed: n.Session != ""}
 		if i >= 0 {
-			o, ends := open[i], e.p.Hub.Ends(open[i].ID)
+			o, ends := open[i], open[i].Ends
 			waiting := o.Status == hub.Waiting || o.Pending != nil
-			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch,
+			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch, Prompt: o.LastPrompt, Prompted: o.PromptAt,
 				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: ends, Heard: e.opened}
 			if o.Heard.After(s.Heard) {
 				s.Heard = o.Heard

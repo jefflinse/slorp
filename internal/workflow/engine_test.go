@@ -861,7 +861,8 @@ func TestAStoppedRunStopsASessionOnceItsReplyIsSeenToReachIt(t *testing.T) {
 	if err := r.h.Ack(reply, hub.Delivered); err != nil {
 		t.Fatal(err)
 	}
-	r.h.Apply("opencode", impl, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+	fix := r.node(id, "impl").Message.Text
+	r.h.Apply("opencode", impl, func(s *hub.Session) { s.Status, s.PromptAt, s.LastPrompt = hub.Working, time.Now(), fix })
 	r.e.Settle()
 	equal(t, "stopped", r.oc.halted(), []string{"job_" + impl})
 	if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != "" {

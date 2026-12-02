@@ -57,6 +57,20 @@ func (s *Session) End(e Ended) {
 	s.Ends = ends[max(0, len(ends)-EndsKept):]
 }
 
+// Observe returns the open sessions as Sessions does, but each with the text
+// of how its last turns ended, all as they stood at one moment.
+func (h *Hub) Observe() []Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.voiced(h.snapshot())
+	for i := range out {
+		if s := h.sessions[out[i].ID]; s != nil {
+			out[i].Ends = slices.Clone(s.Ends)
+		}
+	}
+	return out
+}
+
 // Ends returns how a session's last turns ended, the latest last, with the
 // text a snapshot leaves out. It is nil for a session that is not open.
 func (h *Hub) Ends(sessionID string) []Ended {

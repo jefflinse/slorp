@@ -503,7 +503,9 @@ func TestBeginningARunFromASessionByRoute(t *testing.T) {
 	for _, reply := range fix {
 		f.h.Ack(reply.ID, hub.Delivered)
 	}
-	f.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+	f.h.Apply("opencode", mine, func(s *hub.Session) {
+		s.Status, s.PromptAt, s.LastPrompt = hub.Working, time.Now(), "Fix: Wrong.\nCHANGES REQUIRED"
+	})
 	f.e.Settle()
 	if n := f.run(out.ID).Nodes["impl"]; n.State != workflow.Sending && n.State != workflow.Working || n.Message.Text != "Fix: Wrong.\nCHANGES REQUIRED" {
 		t.Fatalf("the implementer is %s with %q, want the fix sent to the session", n.State, n.Message.Text)

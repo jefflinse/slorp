@@ -535,7 +535,8 @@ func (r *rig) fixing(mine string) string {
 	}
 	r.answer(id, "rev", "CHANGES REQUIRED")
 	r.take(mine)
-	r.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.PromptAt = hub.Working, time.Now() })
+	fix := r.node(id, "impl").Message.Text
+	r.h.Apply("opencode", mine, func(s *hub.Session) { s.Status, s.PromptAt, s.LastPrompt = hub.Working, time.Now(), fix })
 	r.e.Settle()
 	if n := r.node(id, "impl"); n.State != workflow.Working {
 		r.t.Fatalf("the implementer is %s, want it working on the fix", n.State)
@@ -1155,4 +1156,45 @@ func TestALaunchReturningASessionAnotherRunHoldsDoesNotTakeIt(t *testing.T) {
 	if n := r.node(older, "impl"); n.Session != mine {
 		t.Errorf("the older run's implementer names %q, want its own session", n.Session)
 	}
+}
+
+func TestStopLeavesAManualTurnTheRunCannotTellFromItsOwn(t *testing.T) {
+	t.Run("the session listed again while it is looked at", func(t *testing.T) {
+		r := newRig(t)
+		id := r.begin(r.loop(1, "cc"), "the task")
+		r.led.failing(func(run workflow.Run) bool {
+			n := run.Nodes["impl"]
+			return run.State == workflow.Running && n != nil && n.State != workflow.Working
+		})
+		r.answer(id, "impl", "Built it.")
+		r.h.Apply("claude", "cc_1", func(s *hub.Session) { s.Status = hub.Working })
+		r.e.Settle()
+		r.mu.Lock()
+		r.onEnds = func(string) {
+			r.cc.gone("cc-job-1")
+			r.cc.list("cc-job-1")
+		}
+		r.mu.Unlock()
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.led.failing(nil)
+		r.e.Settle()
+		equal(t, "stopped", r.cc.halted(), nil)
+	})
+	t.Run("a turn typed by hand after the run's turn ended unheard", func(t *testing.T) {
+		r := newRig(t)
+		id := r.begin(r.loop(1, "cc"), "the task")
+		r.h.Apply("claude", "cc_1", func(s *hub.Session) {
+			s.Status, s.PromptAt, s.LastPrompt = hub.Working, time.Now().Add(time.Second), "Typed by hand."
+		})
+		if err := r.e.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+		r.e.Settle()
+		equal(t, "stopped", r.cc.halted(), nil)
+		if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != workflow.StuckUntold {
+			t.Errorf("the implementer is %s, stuck %q; want it resting, not known to be at work", n.State, n.Stuck)
+		}
+	})
 }

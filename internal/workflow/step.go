@@ -43,6 +43,9 @@ type Seen struct {
 	// Name, Dir and Branch are what the session is called, the directory it
 	// works in and the branch it is on.
 	Name, Dir, Branch string
+	// Prompt is what it was last told, at Prompted, zero when not known.
+	Prompt   string
+	Prompted time.Time
 	// Waiting, Failed and Closed are whether it waits on the user, has
 	// failed, or has closed, and Idle whether it is known to be in no turn.
 	Waiting, Failed, Closed, Idle bool
@@ -379,8 +382,9 @@ func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 // begun, as s sees its session, and returns the stop for the session, by the
 // job the node keeps, where it is to be stopped. It is stopped only when the
 // node's message is known to have reached it, was sent once Slorp was hearing
-// every end of its turns, and no end naming the message has been heard, and
-// the session is listed and not seen idle; the node then rests. A node whose
+// every end of its turns, no end naming the message has been heard, nothing
+// else has been told the session since, and the session is listed and not
+// seen idle; the node then rests. A node whose
 // turn has ended, as the turn it keeps or an end heard says, or whose session
 // is idle, rests and is not stopped; one
 // whose session is not listed waits for it until unlisted after its message
@@ -397,7 +401,7 @@ func (r *Run) halt(id string, s Seen, now time.Time) []Act {
 		return nil
 	case !s.Listed:
 		n.Stuck = StuckClosed
-	case n.MayHaveBegun || n.State != Working || s.Heard.IsZero() || n.Message.SentAt.Before(s.Heard):
+	case n.MayHaveBegun || n.State != Working || s.Heard.IsZero() || n.Message.SentAt.Before(s.Heard) || toldOther(s, n.Message):
 		n.Stuck = StuckUntold
 	default:
 		n.Stuck = ""
@@ -430,6 +434,13 @@ func (r Run) Due() time.Time {
 		}
 	}
 	return at
+}
+
+// toldOther reports whether a session was told something since m was sent
+// that is not m, so that the turn it is in is not the one m began.
+func toldOther(s Seen, m Message) bool {
+	told := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s.Prompt), "…"))
+	return s.Prompted.After(m.SentAt) && (told == "" || !strings.HasPrefix(strings.TrimSpace(m.Text), told))
 }
 
 // LetGo returns the run once the session by that id, or by that job where a
