@@ -905,3 +905,36 @@ func TestStoppingARunStopsANodeOnTheLocalModelThroughClaudeCode(t *testing.T) {
 	r.e.Settle()
 	equal(t, "stopped", r.cc.halted(), []string{"cc-job-1"})
 }
+
+func TestStopLeavesAManualTurnAfterTheRunsTurnEndedAndTheHubForgotIt(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		saved bool // whether the run took in the end of its turn before the hub forgot it
+	}{{"its end kept by the run", true}, {"its end never seen by the run", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			id := r.begin(r.loop(1, "cc"), "the task")
+			if !tt.saved {
+				r.led.failing(func(run workflow.Run) bool { n := run.Nodes["impl"]; return n != nil && n.Turn != nil })
+			}
+			r.end(id, "impl", hub.EndInterrupted, "")
+			r.cc.gone("cc-job-1")
+			r.cc.list("cc-job-1")
+			r.led.failing(nil)
+			r.h.Apply("claude", "cc_1", func(s *hub.Session) { s.Status, s.PromptAt, s.LastPrompt = hub.Working, time.Now(), "Typed by hand." })
+			r.e.Settle()
+			if err := r.e.Stop(id); err != nil {
+				t.Fatal(err)
+			}
+			r.e.Settle()
+			equal(t, "stopped", r.cc.halted(), nil)
+			want := workflow.StuckUntold
+			if tt.saved {
+				want = ""
+			}
+			if n := r.node(id, "impl"); n.State != workflow.Resting || n.Stuck != want {
+				t.Errorf("the implementer is %s, stuck %q; want it resting, stuck %q", n.State, n.Stuck, want)
+			}
+		})
+	}
+}

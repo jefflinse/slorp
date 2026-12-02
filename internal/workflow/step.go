@@ -374,7 +374,8 @@ func Stop(r Run, seen map[string]Seen, now time.Time) (Run, []Act) {
 // node's message is known to have reached it, was sent once Slorp was hearing
 // every end of its turns, and no end naming the message has been heard, and
 // the session is listed and not seen idle; the node then rests. A node whose
-// turn has ended, or whose session is idle, rests and is not stopped; one
+// turn has ended, as the turn it keeps or an end heard says, or whose session
+// is idle, rests and is not stopped; one
 // whose session is not listed waits for it until unlisted after its message
 // was sent, and then rests stuck as StuckClosed; and one Slorp cannot tell is
 // in the run's turn rests, stuck as StuckUntold, its session left as it is.
@@ -383,7 +384,7 @@ func (r *Run) halt(id string, s Seen, now time.Time) []Act {
 	_, ended := ownEnd(s.Ends, n.Message.ID)
 	var acts []Act
 	switch {
-	case ended || s.Listed && s.Idle:
+	case ended || n.Turn != nil || s.Listed && s.Idle:
 		n.Stuck = ""
 	case !s.Listed && now.Sub(n.Message.SentAt) < unlisted:
 		return nil
@@ -395,7 +396,7 @@ func (r *Run) halt(id string, s Seen, now time.Time) []Act {
 		n.Stuck = ""
 		acts = []Act{{Do: DoStop, Node: id, Session: n.Session, Job: n.Job, Agent: r.agent(id)}}
 	}
-	n.State, n.Latest, n.MayHaveBegun = Resting, false, false
+	n.State, n.Latest, n.MayHaveBegun, n.Reading = Resting, false, false, false
 	return acts
 }
 

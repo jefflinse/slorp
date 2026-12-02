@@ -42,6 +42,7 @@ func (h *Hub) OpenManaged(agent, id, job, token string, update func(*Session)) e
 		return fmt.Errorf("managed session %s could not be read: %w", id, err)
 	}
 	s.managed, s.run, s.Job, s.CanStop = true, token, job, true
+	h.again(s)
 	if update != nil {
 		update(s)
 	}
@@ -122,7 +123,7 @@ func (h *Hub) CloseManaged(token string) {
 	if s := h.sessions[run.root]; s != nil && s.run == token {
 		h.dropReplies(s.ID)
 		h.leave(s)
-		delete(h.sessions, s.ID)
+		h.drop(s.ID)
 		h.changed()
 	}
 }

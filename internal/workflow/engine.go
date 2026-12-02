@@ -621,6 +621,9 @@ func (e *Engine) seen(r Run, open []hub.Session) map[string]Seen {
 			waiting := o.Status == hub.Waiting || o.Pending != nil
 			s = Seen{Listed: true, Session: o.ID, Name: o.Label, Dir: o.Cwd, Branch: o.Branch,
 				Waiting: waiting, Failed: o.Status == hub.Failed, Idle: !waiting && !atWork(o, o.Ends), Ends: ends, Heard: e.opened}
+			if o.Heard.After(s.Heard) {
+				s.Heard = o.Heard
+			}
 			if len(ends) >= hub.EndsKept && ends[0].At.After(s.Heard) {
 				s.Heard = ends[0].At
 			}

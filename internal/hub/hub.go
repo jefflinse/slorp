@@ -96,6 +96,10 @@ type Session struct {
 	// tells of each. A snapshot carries them without their text, and they
 	// are never stored.
 	Ends []Ended `json:"ends,omitempty"`
+	// Heard is when the hub began keeping the session again after letting
+	// go of it, since when it has heard every end of its turns that its
+	// agent told; zero when it has kept the session since it first saw it.
+	Heard time.Time `json:"-"`
 	// PromptAt is when the user said LastPrompt, zero when its agent did not say.
 	PromptAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
@@ -886,6 +890,8 @@ type Hub struct {
 	backfill map[string][]Exchange
 	// rostered holds the agents whose open sessions a roster lists.
 	rostered map[string]bool
+	// forgot holds the sessions the hub has let go of, and so the ends of.
+	forgot map[string]bool
 	// listed brings each session of an agent up to date as its roster lists
 	// it, by agent.
 	listed map[string]func(*Session)
@@ -1203,7 +1209,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
 			s.roleGuess, s.roleKey = old.roleGuess, old.roleKey
 			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
-			s.persisted, s.indexed = old.persisted, old.indexed
+			s.persisted, s.indexed, s.Heard = old.persisted, old.indexed, old.Heard
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
 			if s.Ends == nil {
 				s.Ends = old.Ends
@@ -1228,6 +1234,8 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			}
 		} else if !h.restore(agent, &s) {
 			continue
+		} else {
+			h.again(&s)
 		}
 		if fn := h.listed[agent]; fn != nil {
 			fn(&s)
@@ -1242,7 +1250,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 	for id, s := range h.sessions {
 		if s.Agent == agent && !seen[id] {
 			h.leave(s)
-			delete(h.sessions, id)
+			h.drop(id)
 		}
 	}
 	h.sweep(agent)
@@ -1297,6 +1305,23 @@ func (h *Hub) OnListed(agent string, fn func(*Session)) {
 	h.listed[agent] = fn
 }
 
+// drop lets go of the session by that id.
+func (h *Hub) drop(id string) {
+	delete(h.sessions, id)
+	if h.forgot == nil {
+		h.forgot = map[string]bool{}
+	}
+	h.forgot[id] = true
+}
+
+// again marks a session the hub begins keeping as heard of from now, when
+// the hub let go of it before.
+func (h *Hub) again(s *Session) {
+	if h.forgot[s.ID] {
+		s.Heard = time.Now()
+	}
+}
+
 // Rostered declares that the open sessions of agent are the ones SetRoster
 // lists, whatever a bridge reports.
 func (h *Hub) Rostered(agent string) {
@@ -1325,6 +1350,7 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 		if !h.restore(agent, s) {
 			return false
 		}
+		h.again(s)
 		h.sessions[id] = s
 	}
 	s.bridgeSeen = time.Now()
@@ -1346,7 +1372,7 @@ func (h *Hub) Left(agent, id string) {
 	defer h.mu.Unlock()
 	if s := h.sessions[id]; s != nil && s.Agent == agent && s.run == "" {
 		h.leave(s)
-		delete(h.sessions, id)
+		h.drop(id)
 		h.changed()
 	}
 }
@@ -1366,7 +1392,7 @@ func (h *Hub) Retire(agent string, silence time.Duration) {
 	for id, s := range h.sessions {
 		if s.Agent == agent && s.run == "" && time.Since(s.bridgeSeen) > silence {
 			h.leave(s)
-			delete(h.sessions, id)
+			h.drop(id)
 		}
 	}
 	// A session that was open before a restart has had its chance to be

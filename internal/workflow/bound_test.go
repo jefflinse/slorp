@@ -319,3 +319,12 @@ func TestStopStopsOnlyASessionSeenInTheRunsTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestStopLeavesANodeWhoseTurnTheRunKeptNoLongerReading(t *testing.T) {
+	r := workflow.Run{ID: "r1", State: workflow.Running, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
+		Nodes: map[string]*workflow.NodeRun{"a": {State: workflow.Working, Session: "s1", Reading: true, Turn: &workflow.Turn{Response: "…the end"}, Message: workflow.Message{ID: "m1", SentAt: heard.Add(time.Hour)}}}}
+	stopped, acts := workflow.Stop(r, map[string]workflow.Seen{"a": {Listed: true, Heard: heard}}, heard.Add(time.Hour))
+	if n := stopped.Nodes["a"]; len(acts) > 0 || n.State != workflow.Resting || n.Reading || n.Stuck != "" {
+		t.Errorf("the node is %s, reading %v, stuck %q, and did %+v; want it resting, reading no more", n.State, n.Reading, n.Stuck, acts)
+	}
+}
