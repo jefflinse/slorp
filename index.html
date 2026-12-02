@@ -1915,12 +1915,13 @@ const asked = fields => Object.fromEntries(Object.entries(fields).filter(([, v])
 const OLDER_PERMISSIONS = 'This Slorp is older than its page and needs restarting to set permissions.';
 const OLDER_RUNS_FROM = 'This Slorp is older than its page and needs restarting to begin a run from a session.';
 const FLOW_GONE = 'That workflow is no longer there.';
+const NODE_CHANGED = 'That node has changed since it was chosen.';
 /* Why a session cannot be the node chosen in a workflow, by the node's id and the label it had then: the workflow is
    gone, the node is gone or has become an end, the id now names a node of another label, or the service no longer
    takes a run from a session. */
 function fromLost(w, node, label) {
   const n = w?.nodes.find(x => x.id === node);
-  return !w ? FLOW_GONE : !n || n.end ? 'That node is no longer one a session can be in this workflow.' : wfLabel(n) !== label ? 'That node has changed since it was chosen.' : runsFrom ? '' : OLDER_RUNS_FROM;
+  return !w ? FLOW_GONE : !n || n.end ? 'That node is no longer one a session can be in this workflow.' : (n.label || '') !== label ? NODE_CHANGED : runsFrom ? '' : OLDER_RUNS_FROM;
 }
 const PERMISSION_HELP = {
   permissionMode: { '': "Leaves it to Claude Code's own settings.",
@@ -4413,6 +4414,9 @@ let wfFocus = null;
 const workflows = () => (knowledge.workflows || []).map(w => wfLocal[w.id]?.w || w);
 const workflowOf = id => workflows().find(w => w.id === id);
 const wfProblems = w => wfLocal[w.id]?.problems || problems[w.id] || [];
+/* A node's id carries enough chance that no workflow has used it before, in this tab or another, so that a choice held
+   by a node's id never comes to mean another node. */
+const wfNodeId = () => 'n' + crypto.randomUUID().replaceAll('-', '').slice(0, 16);
 const wfNewId = (prefix, list) => { let i = list.length + 1; while (list.some(x => x.id === prefix + i)) i++; return prefix + i; };
 const wfInt = (v, most) => Math.max(0, Math.min(most, Math.round(+v) || 0));
 /* How far a workflow's canvas is zoomed, kept in the browser and not in the workflow: 1 where it never was. A run's is its workflow's. */
@@ -4879,7 +4883,7 @@ function openRun(w) {
    input, or with the session as one of the workflow's nodes, where the input is optional. */
 function openRunFrom(w, s, node, text) {
   runDraft = { workflow: w.id, name: w.name, dir: tilde(s.cwd || ''), typing: false, effort: openEfforts().some(e => e.id === s.effort) ? s.effort : '', input: node ? '' : text,
-    startRuntime: false, problems: [], sending: false, ...(node ? { from: { node: node.id, session: s.id }, nodeLabel: wfLabel(node) } : {}) };
+    startRuntime: false, problems: [], sending: false, ...(node ? { from: { node: node.id, session: s.id }, nodeLabel: node.label || '' } : {}) };
   handoff = null; modal = 'run'; modalFocus = true;
 }
 function captureRun() {
@@ -4900,7 +4904,7 @@ function runModal() {
   </div></div>`;
   const spaces = knowledge.workspaces.length, choice = spaces ? dirChoice(d.dir, d.typing) : OTHER_DIR, typed = choice === OTHER_DIR, opening = handoffById(w.opening);
   const efforts = [['', 'No Effort'], ...openEfforts().map(e => [e.id, e.name])];
-  const lost = d.from && fromLost(w, d.from.node, d.nodeLabel), mine = d.from && (live.find(x => x.id === d.from.session) || archive.find(x => x.id === d.from.session));
+  const lost = d.from && (fromLost(w, d.from.node, d.nodeLabel) || d.refused), mine = d.from && (live.find(x => x.id === d.from.session) || archive.find(x => x.id === d.from.session));
   const input = d.from ? `${lost ? `<div class="none wide" role="alert">${esc(lost)}</div>` : `<div class="none wide" id="run-from">${esc(mine?.label || 'The session')} will be the node <b>${esc(wfLabel(w.nodes.find(n => n.id === d.from.node)))}</b>. Its latest response goes along that node's edges, and the entry is sent nothing. Slorp did not start it.</div>`}
       <label class="wide"><span>Input <i>optional; what {{input}} will be</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="Nothing, unless a handoff names {{input}}" data-first>${esc(d.input)}</textarea></label>`
     : `<label class="wide"><span>Input <i>${opening ? `optional; wrapped in ${esc(opening.name)}` : 'what the entry node is told first'}</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="What should it do?" ${opening ? '' : 'required'} data-first>${esc(d.input)}</textarea></label>`;
@@ -4926,10 +4930,12 @@ function startRun() {
   if (!d || d.sending) return;
   if (!w || (d.from && fromLost(w, d.from.node, d.nodeLabel))) { render(); return; }
   captureRun();
-  d.sending = true; render();
-  const body = { workflow: d.workflow, dir: d.dir.trim(), effort: d.effort, input: d.input, startRuntime: !!(d.startRuntime && wfOnCodex(w, d.from?.node) && !codexRunning()), ...(d.from ? { from: d.from } : {}) };
-  fetch('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  d.sending = true; d.refused = ''; render();
+  const body = { workflow: d.workflow, dir: d.dir.trim(), effort: d.effort, input: d.input, startRuntime: !!(d.startRuntime && wfOnCodex(w, d.from?.node) && !codexRunning()), ...(d.from ? { from: { ...d.from, label: d.nodeLabel } } : {}) };
+  fetch(d.from ? '/api/runs/from' : '/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     .then(async res => {
+      if (d.from && (res.status === 404 || res.status === 405)) { d.refused = OLDER_RUNS_FROM; return; }
+      if (d.from && res.status === 409) { d.refused = (await res.text()).trim() || NODE_CHANGED; refresh(true); return; }
       if (res.status === 400) {
         const text = (await res.text()).trim();
         let list; try { list = JSON.parse(text); } catch { list = [text]; }
@@ -5255,7 +5261,7 @@ function arrangeNodes() {
 /* Adds a node to the workflow shown, on the default profile, or an end, a success, and opens it with its label
    ready to be typed over. The first node of a workflow that is not an end is its entry. */
 function addNode(end) {
-  const w = workflowOf(state.wfSel), id = w && wfNewId('n', w.nodes), at = w && wfSpot(w, end && { end: 'success' });
+  const w = workflowOf(state.wfSel), id = w && wfNodeId(), at = w && wfSpot(w, end && { end: 'success' });
   if (!w) return;
   wfChange(w.id, x => {
     if (end) { x.nodes.push({ id, label: 'Done', end: 'success', ...at }); return; }
@@ -6404,7 +6410,7 @@ const changes = {
   wfLink: (d, el) => { if (!el.value) return false; wfLinkNodes(d.id, el.value); wfFocus = ['.wpanel select[data-key="handoff"]']; },
   handoffWith: (d, el) => { handoff.with = el.value; handoff.named = { ...handoff.named, with: el.selectedOptions[0].textContent }; if (!handoff.reading) el.form.elements.text.value = handoff.text = handoffDraft(); },
   handoffTo: (d, el) => { handoff.to = el.value; handoff.as = HANDOFF_INPUT; handoff.named = { ...handoff.named, to: el.selectedOptions[0].textContent, as: '' }; },
-  handoffAs: (d, el) => { const box = el.form.elements.text; if (box) handoff.text = box.value; handoff.as = el.value; handoff.asLabel = wfLabel(handoffFlow()?.nodes.find(n => `node:${n.id}` === el.value)); handoff.named = { ...handoff.named, as: el.selectedOptions[0].textContent }; },
+  handoffAs: (d, el) => { const box = el.form.elements.text; if (box) handoff.text = box.value; handoff.as = el.value; handoff.asLabel = handoffFlow()?.nodes.find(n => `node:${n.id}` === el.value)?.label || ''; handoff.named = { ...handoff.named, as: el.selectedOptions[0].textContent }; },
   move: (d, el) => {
     if (!el.value) return false;
     const prev = state.moved[d.id];

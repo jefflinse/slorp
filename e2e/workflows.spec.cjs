@@ -64,7 +64,7 @@ const brief = r => {
    what Slorp refuses one for, and records every request made of them. A test can set the check's problems for a workflow, have the next save refused with a
    reason or held until it is let go, hold each read of the sessions with what it had when it was asked for until
    it is let go, and publish a snapshot. Given runs, it keeps them whole and lists them briefly in the snapshot,
-   starts one as asked, with a node bound to a session where it is asked for one, answers what one holds, stops one, and records each of those requests, and each reply sent to a session; o.next refuses the
+   starts one as asked, an ordinary one at /api/runs, which refuses a body that names from, and one with a node bound to a session at /api/runs/from, which answers 405 where runsFrom is not advertised and 409 where the node is gone, an end, or of another label, answers what one holds, stops one, and records each of those requests, and each reply sent to a session; o.next refuses the
    next of them with a status and a body. o.holdWhole holds the next read of a run whole until it is let go, and
    o.failRead fails it with a reason; each such read is recorded. It advertises what it takes of permissions and of a
    run begun from a session, each unless `off` names it ('claude', 'codex' or 'runsFrom'), and one that does not
@@ -104,13 +104,18 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
     const refuse = why => { res.writeHead(400, { 'content-type': 'text/plain' }); res.end(why) }
     const one = /^\/api\/workflows\/([^/]+)$/.exec(req.url)
     const ofRun = /^\/api\/runs\/([^/]+)(?:\/(held|nodes|stop)(?:\/([^/]+))?(?:\/latest)?)?$/.exec(req.url)
-    if (o.runs && (req.url === '/api/runs' || ofRun) && req.method === 'POST') {
+    if (o.runs && (req.url === '/api/runs' || req.url === '/api/runs/from' || ofRun) && req.method === 'POST') {
       const body = await read(req)
       o.runAsked.push({ url: req.url, body })
       if (o.next) { const { status, body: said } = o.next; o.next = null; res.writeHead(status, { 'content-type': typeof said === 'string' ? 'text/plain' : 'application/json' }); res.end(typeof said === 'string' ? said : JSON.stringify(said)); return }
-      if (req.url === '/api/runs') {
-        const w = kept().find(x => x.id === body.workflow), id = `r${++o.runSeq}`
-        const nodes = body.from && data.runsFrom ? { [body.from.node]: { state: 'resting', session: body.from.session, entered: 1, bound: true } } : { [w.entry]: { state: 'starting', entered: 0 } }
+      if (req.url === '/api/runs' || req.url === '/api/runs/from') {
+        const bound = req.url === '/api/runs/from', w = kept().find(x => x.id === body.workflow), id = `r${++o.runSeq}`
+        if (bound) o.allowed.push(m => /status of (405|409)/.test(m.text()))
+        if (bound && !data.runsFrom) { res.writeHead(405, { 'content-type': 'text/plain' }); res.end('Method Not Allowed'); return }
+        if (!bound && body.from) { refuse('a run from a session is begun at /api/runs/from'); return }
+        const at = bound && w?.nodes.find(x => x.id === body.from?.node)
+        if (bound && (!at || at.end || (at.label || '') !== body.from.label)) { res.writeHead(409, { 'content-type': 'text/plain' }); res.end('That node has changed since it was chosen.'); return }
+        const nodes = bound ? { [body.from.node]: { state: 'resting', session: body.from.session, entered: 1, bound: true } } : { [w.entry]: { state: 'starting', entered: 0 } }
         o.runs.unshift(RUN(id, { graph: structuredClone(w), dir: body.dir, effort: body.effort, input: body.input, startedAt: ago(0), nodes }))
         json(202, { id }); return
       }
@@ -629,7 +634,7 @@ const rect = async locator => (await locator.boundingBox())
 test('an end is added, named, made a failure and drawn to with the pointer, and saved with no profile', async t => {
   const o = await world(t, { workflows: [LOOP] })
   await o.panel.getByRole('button', { name: 'Add End' }).click()
-  await o.page.waitForFunction(() => document.activeElement?.dataset?.keep?.endsWith('-n3-label') && document.activeElement.selectionEnd === 4)
+  await o.page.waitForFunction(() => /-n[0-9a-f]{16}-label$/.test(document.activeElement?.dataset?.keep || '') && document.activeElement.selectionEnd === 4)
   assert.equal(await o.panel.locator('.label').first().textContent(), 'End')
   assert.equal(await o.panel.getByLabel('Label', { exact: true }).inputValue(), 'Done')
   const box = o.panel.getByLabel('Label', { exact: true })
@@ -663,9 +668,10 @@ test('an end is added, named, made a failure and drawn to with the pointer, and 
   await o.chip('work_approved').waitFor()
   await o.settled()
   const sent = o.sent(), at = sent.nodes[2]
-  assert.deepEqual(sent.nodes[2], { id: 'n3', label: 'Approved', end: 'failure', x: at.x, y: at.y })
+  assert.match(at.id, /^n[0-9a-f]{16}$/)
+  assert.deepEqual(sent.nodes[2], { id: at.id, label: 'Approved', end: 'failure', x: at.x, y: at.y })
   assert.ok(Number.isInteger(at.x) && Number.isInteger(at.y))
-  assert.deepEqual(sent.edges[2], { id: 'e3', from: 'n2', to: 'n3', handoff: '', when: 'ph2', limit: 1, then: 'ask' })
+  assert.deepEqual(sent.edges[2], { id: 'e3', from: 'n2', to: at.id, handoff: '', when: 'ph2', limit: 1, then: 'ask' })
   assert.equal(sent.entry, 'n1')
 
   await o.panel.getByLabel(/^Closing Handoff/).selectOption('h2')
@@ -699,9 +705,11 @@ test('an end is added and joined to with the keyboard alone, and a node added af
   await o.page.keyboard.press('Escape')
   await o.settled()
   const sent = o.sent(), [a, b] = sent.nodes
-  assert.deepEqual(sent.nodes, [{ id: 'n1', label: 'Approved', end: 'success', x: a.x, y: a.y }, { id: 'n2', label: 'Reviewer', profile: 'p2', gather: false, x: b.x, y: b.y }])
-  assert.deepEqual(sent.edges, [{ id: 'e1', from: 'n2', to: 'n1', handoff: 'h2', when: 'ph2', limit: 1, then: 'ask' }])
-  assert.equal(sent.entry, 'n2')
+  for (const id of [a.id, b.id]) assert.match(id, /^n[0-9a-f]{16}$/)
+  assert.notEqual(a.id, b.id)
+  assert.deepEqual(sent.nodes, [{ id: a.id, label: 'Approved', end: 'success', x: a.x, y: a.y }, { id: b.id, label: 'Reviewer', profile: 'p2', gather: false, x: b.x, y: b.y }])
+  assert.deepEqual(sent.edges, [{ id: 'e1', from: b.id, to: a.id, handoff: 'h2', when: 'ph2', limit: 1, then: 'ask' }])
+  assert.equal(sent.entry, b.id)
   assert.equal(await o.card('Reviewer').locator('.tag').textContent(), 'Entry')
   assert.equal(await o.page.locator('#wfcanvas .whandle').count(), 1)
 })
@@ -2002,7 +2010,7 @@ test('Arrange on the deep review built from nothing with the pointer leaves no c
   await arrange(o)
   const p = await placed(o)
   assertClear(p)
-  assert.ok(leftmost(p, 'wfn-n1'.slice(4)), 'the entry is leftmost')
+  assert.ok(leftmost(p, o.sent().entry), 'the entry is leftmost')
   assert.deepEqual(shape(o.sent()), before)
   const x = label => o.card(label).evaluate(c => c.offsetLeft)
   assert.ok(await x('Splitter') < await x('Correctness') && await x('Correctness') === await x('Tests') && await x('Tests') < await x('Aggregator'))
@@ -2615,7 +2623,7 @@ test('sent as a node, the run dialog names the session and the node with an opti
   assert.match(await dialog.locator('.mfoot span').first().textContent(), /^Each other node starts a session/)
   await dialog.getByRole('button', { name: 'Start Run' }).click()
   await dialog.waitFor({ state: 'detached' })
-  assert.deepEqual(posted(o), { url: '/api/runs', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: '', startRuntime: false, from: { node: 'n2', session: 'ses_you' } } })
+  assert.deepEqual(posted(o), { url: '/api/runs/from', body: { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: '', startRuntime: false, from: { node: 'n2', session: 'ses_you', label: 'Reviewer' } } })
   await o.page.locator('#wfcanvas.run').waitFor()
   assert.equal(await o.card('Reviewer').locator('.wm').textContent(), 'Your session · Cache work')
 
@@ -2627,7 +2635,8 @@ test('sent as a node, the run dialog names the session and the node with an opti
   await runDialog(o, 'Implement and Review').getByLabel(/^Input/).fill('Use the strict rules')
   await o.page.getByRole('button', { name: 'Start Run' }).click()
   await runDialog(o, 'Implement and Review').waitFor({ state: 'detached' })
-  assert.deepEqual(posted(o).body, { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: 'Use the strict rules', startRuntime: false, from: { node: 'n1', session: 'ses_you' } })
+  assert.deepEqual(posted(o).body, { workflow: 'w1', dir: '/work/mine', effort: 'e1', input: 'Use the strict rules', startRuntime: false, from: { node: 'n1', session: 'ses_you', label: 'Implementer' } })
+  assert.equal(posted(o).url, '/api/runs/from')
 })
 
 test('a refusal of a run begun from a session is listed in the run dialog, which stays open', async t => {
@@ -2642,7 +2651,7 @@ test('a refusal of a run begun from a session is listed in the run dialog, which
   await dialog.getByRole('button', { name: 'Start Run' }).click()
   await dialog.getByRole('alert').waitFor()
   assert.deepEqual(await dialog.locator('.wwhy li').allTextContents(), problems)
-  assert.deepEqual(posted(o).body.from, { node: 'n1', session: 'ses_you' })
+  assert.deepEqual([posted(o).url, posted(o).body.from], ['/api/runs/from', { node: 'n1', session: 'ses_you', label: 'Implementer' }])
   assert.equal(await dialog.locator('#run-from').count(), 1)
   await dialog.getByRole('button', { name: 'Start Run' }).click()
   await dialog.waitFor({ state: 'detached' })
@@ -3022,4 +3031,91 @@ test('a handoff remembered for a session that has since been removed is shown as
   await again.dialog.waitFor({ state: 'detached' })
   const none = await sendTo(o)
   assert.deepEqual([await none.handoff.inputValue(), await none.message.inputValue()], ['', 'I added the cache.\n\nDone.'])
+})
+
+/* A run begun from a session is asked for at /api/runs/from, with the label the node had when it was chosen, and never at /api/runs. */
+const runsAsked = o => o.runAsked.map(a => a.url)
+
+test('a run begun from a session whose node was renamed after the page last looked is refused by the service, the refusal is the dialog\'s own, and nothing else is posted', async t => {
+  const o = await fromWorld(t)
+  const dialog = await openAsNode(o)
+  flowOf(o).nodes = flowOf(o).nodes.map(n => n.id === 'n2' ? { ...n, label: 'Code Reviewer' } : n)
+  await dialog.getByRole('button', { name: 'Start Run' }).click()
+  await dialog.getByRole('alert').waitFor()
+  assert.deepEqual(runsAsked(o), ['/api/runs/from'])
+  assert.deepEqual(o.runAsked[0].body.from, { node: 'n2', session: 'ses_you', label: 'Reviewer' })
+  assert.deepEqual([await dialog.getByRole('alert').textContent(), await dialog.count(), await dialog.locator('#run-from').count()], [NODE_CHANGED, 1, 0])
+  await o.publish()
+  assert.deepEqual([await dialog.getByRole('alert').textContent(), runsAsked(o)], [NODE_CHANGED, ['/api/runs/from']])
+
+  const bare = await fromWorld(t)
+  const again = await openAsNode(bare)
+  bare.refuseNext(409, '')
+  await again.getByRole('button', { name: 'Start Run' }).click()
+  await again.getByRole('alert').waitFor()
+  assert.deepEqual([await again.getByRole('alert').textContent(), runsAsked(bare)], [NODE_CHANGED, ['/api/runs/from']])
+})
+
+test('a run begun from a session on a server that does not have /api/runs/from says so, starts no ordinary run even with the input filled, and posts nothing more', async t => {
+  for (const status of [404, 405]) {
+    const o = await fromWorld(t)
+    const dialog = await openAsNode(o)
+    await dialog.getByLabel(/^Input/).fill('Use the strict rules')
+    for (const press of [1, 2]) {
+      o.refuseNext(status, 'Not Here')
+      await dialog.getByRole('button', { name: 'Start Run' }).click()
+      await dialog.getByRole('alert').waitFor()
+      assert.deepEqual([runsAsked(o), await dialog.getByRole('alert').textContent(), await dialog.count()], [Array(press).fill('/api/runs/from'), OLDER_RUN_TEXT, 1], `${status} press ${press}`)
+    }
+    o.refuseNext(400, ['The session is at work.'])
+    await dialog.getByRole('button', { name: 'Start Run' }).click()
+    await dialog.locator('.wwhy').waitFor()
+    assert.deepEqual([await dialog.locator('#run-from').count(), await dialog.locator('.wwhy li').allTextContents(), await dialog.getByRole('alert').count()], [1, ['The session is at work.'], 1], `${status} then a refusal of its own`)
+    assert.equal(o.runs.length, 0, String(status))
+  }
+})
+
+/* Another tab of the page, on the workflows view, where the same workflow can be changed. */
+async function anotherTab(o) {
+  const tab = await o.page.context().browser().newPage()
+  tab.setDefaultTimeout(5000)
+  tab.on('pageerror', error => o.errors.push(error.message))
+  await tab.goto(new URL('/#workflows', o.page.url()).href)
+  await tab.waitForFunction(() => typeof live !== 'undefined' && live !== null)
+  return tab
+}
+const TWO_NODES = { ...LOOP, nodes: [node('n1', 'Node 1', 'p1', 80, 200), node('n2', 'Node 2', 'p2', 580, 200)] }
+
+test('a node deleted and made again with the same label in another tab is not the node an open Send To or run dialog was told to use', async t => {
+  const o = await fromWorld(t, { workflows: [TWO_NODES] })
+  const d = await sendTo(o)
+  await d.to.selectOption('workflow:w1')
+  await d.how.selectOption('node:n2')
+  const tab = await anotherTab(o)
+  await tab.evaluate(() => { state.wfSel = 'w1'; wfTakeOut('node', 'n2'); addNode() })
+  await until(() => o.asked.filter(a => a.method === 'POST').length >= 2)
+  assert.deepEqual(flowOf(o).nodes.map(n => n.label), ['Node 1', 'Node 2'])
+  await o.publish()
+  assert.equal(await d.dialog.getByRole('alert').textContent(), NODE_GONE)
+  assert.deepEqual([await d.go.isDisabled(), o.runAsked.length], [true, 0])
+
+  const second = await fromWorld(t, { workflows: [TWO_NODES] })
+  const dialog = await openAsNode(second)
+  const other = await anotherTab(second)
+  await other.evaluate(() => { state.wfSel = 'w1'; wfTakeOut('node', 'n2'); addNode() })
+  await until(() => second.asked.filter(a => a.method === 'POST').length >= 2)
+  await second.publish()
+  await startAndSettle(dialog)
+  assert.deepEqual([await dialog.getByRole('alert').textContent(), second.runAsked.length], [NODE_GONE, 0])
+})
+
+test('a node the page makes has an id the workflow has not had, none of the existing ids is changed, and one made after a delete is not the one deleted', async t => {
+  const o = await fromWorld(t, { workflows: [TWO_NODES] })
+  const tab = await anotherTab(o)
+  const ids = await tab.evaluate(() => { state.wfSel = 'w1'; const was = workflowOf('w1').nodes.map(n => n.id); wfTakeOut('node', 'n2'); addNode(); addNode(); return [was, workflowOf('w1').nodes.map(n => n.id)] })
+  assert.deepEqual(ids[0], ['n1', 'n2'])
+  assert.equal(ids[1][0], 'n1')
+  assert.equal(ids[1].length, 3)
+  for (const id of ids[1].slice(1)) assert.match(id, /^n[0-9a-f]{16}$/)
+  assert.equal(new Set([...ids[0], ...ids[1]]).size, 4)
 })
