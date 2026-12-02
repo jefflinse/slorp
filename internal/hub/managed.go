@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/jefflinse/slorp/internal/store"
 )
 
 type managedRun struct {
@@ -17,6 +19,11 @@ type managedRun struct {
 }
 
 // OpenManaged registers live ownership, never recovered from a persisted job or PID.
+// The session and every reply waiting for it are saved as the run's in one
+// write before the run is registered; when what was kept of the session
+// cannot be read, or that cannot be saved, nothing changes, and in the latter
+// case the error wraps ErrNotSaved. A session open, or reported open
+// elsewhere, is refused with ErrLifecycleConflict.
 func (h *Hub) OpenManaged(agent, id, job, token string, update func(*Session)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -26,25 +33,48 @@ func (h *Hub) OpenManaged(agent, id, job, token string, update func(*Session)) e
 	if h.sessions[id] != nil || h.runs[token] != nil || h.unmanagedAdmissions[id] != 0 {
 		return ErrLifecycleConflict
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	run := &managedRun{agent: agent, root: id, ctx: ctx, cancel: cancel}
-	if h.runs == nil {
-		h.runs = map[string]*managedRun{}
+	if _, held := h.unread[id]; held {
+		return fmt.Errorf("%w: session %s is reported open elsewhere", ErrLifecycleConflict, id)
 	}
-	h.runs[token] = run
 	now := time.Now()
 	s := &Session{ID: id, Agent: agent, Kind: "background", Status: Idle, StartedAt: now, ActiveAt: now, managed: true}
-	h.restore(s)
+	if _, err := h.recall(s); err != nil {
+		return fmt.Errorf("managed session %s could not be read: %w", id, err)
+	}
 	s.managed, s.run, s.Job, s.CanStop = true, token, job, true
 	if update != nil {
 		update(s)
 	}
-	h.sessions[id] = s
-	err := h.checkpoint(s)
-	h.changed()
+	doc := h.doc(s)
+	kept, err := fingerprint(doc)
 	if err != nil {
-		return fmt.Errorf("persisting managed session %s: %w", id, err)
+		return fmt.Errorf("managed session %s %w: %w", id, ErrNotSaved, err)
 	}
+	docs := []store.Doc{{Kind: "session", ID: id, Value: doc}}
+	var waiting []*Reply
+	for _, r := range h.replies {
+		if r.SessionID == id && (r.State == Queued || r.State == Claimed) && r.Owner != OwnerRun {
+			owned := *r
+			owned.Owner = OwnerRun
+			docs, waiting = append(docs, store.Doc{Kind: "reply", ID: r.ID, Value: owned}), append(waiting, r)
+		}
+	}
+	if err := h.cache.PutAll(docs...); err != nil {
+		return fmt.Errorf("managed session %s %w: %w", id, ErrNotSaved, err)
+	}
+	s.persisted = kept
+	for _, r := range waiting {
+		r.Owner = OwnerRun
+	}
+	delete(h.unsettled, id)
+	delete(h.archive, id)
+	ctx, cancel := context.WithCancel(context.Background())
+	if h.runs == nil {
+		h.runs = map[string]*managedRun{}
+	}
+	h.runs[token] = &managedRun{agent: agent, root: id, ctx: ctx, cancel: cancel}
+	h.sessions[id] = s
+	h.changed()
 	return nil
 }
 

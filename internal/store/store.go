@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -18,10 +19,15 @@ type Store struct {
 
 // Open opens the database at path, creating it and its directory if needed.
 func Open(path string) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	name := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", name.String())
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +57,41 @@ func (s *Store) Put(kind, id string, v any) error {
 	_, err = s.db.Exec(`INSERT INTO docs (kind, id, body) VALUES (?, ?, ?)
 		ON CONFLICT (kind, id) DO UPDATE SET body = excluded.body, updated_at = CURRENT_TIMESTAMP`, kind, id, string(b))
 	return err
+}
+
+// Doc is a document for PutAll: Value stored as the document of Kind and
+// ID, or with Delete the document of Kind and ID removed.
+type Doc struct {
+	Kind, ID string
+	Value    any
+	Delete   bool
+}
+
+// PutAll stores or deletes each of docs as Put or Delete would, all of them
+// or none.
+func (s *Store) PutAll(docs ...Doc) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, d := range docs {
+		if d.Delete {
+			if _, err := tx.Exec(`DELETE FROM docs WHERE kind = ? AND id = ?`, d.Kind, d.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		b, err := json.Marshal(d.Value)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO docs (kind, id, body) VALUES (?, ?, ?)
+			ON CONFLICT (kind, id) DO UPDATE SET body = excluded.body, updated_at = CURRENT_TIMESTAMP`, d.Kind, d.ID, string(b)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Get decodes the document into v and reports whether it exists.

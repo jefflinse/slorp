@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,15 +30,12 @@ const (
 	// background is the kind of a session Claude Code runs without a terminal.
 	background = "background"
 
-	// ReplyLimit is how much of a session's last message is kept, in runes.
-	ReplyLimit = 30000
-
 	maxFirstRead = 64 << 20
 	// originRead is how much of a transcript is read for where it began.
 	originRead  = 16 << 20
 	promptLimit = 8000
 	// exchangeReply is how much of an answer Exchanges keeps, in runes.
-	exchangeReply = ReplyLimit
+	exchangeReply = hub.ReplyLimit
 )
 
 type Adapter struct {
@@ -148,6 +146,7 @@ func (a *Adapter) poll(ctx context.Context) error {
 		if t := a.tail(r.SessionID); t != nil {
 			t.read()
 			s.Title, s.Branch, s.LastPrompt, s.LastReply, s.PromptAt, s.Compacted = t.title, t.branch, t.lastPrompt, t.lastReply, t.promptAt, t.compacted
+			s.Said, s.SaidEarlier = slices.Clone(t.said), t.saidEarlier
 			s.Model, s.Reasoning, s.ContextTokens, s.Used, s.Named = t.model, t.reasoning, t.contextTokens, t.used, t.named
 			if !t.modTime.IsZero() {
 				s.ActiveAt = t.modTime
@@ -254,6 +253,10 @@ type tail struct {
 	modTime time.Time
 
 	title, branch, lastPrompt, lastReply string
+	// said is what the agent has said since lastPrompt, as Kept keeps it,
+	// and saidEarlier how many more it said before those.
+	said        []string
+	saidEarlier int
 	// origin is the session the transcript's first entry was written by,
 	// which is another session when this one continues it.
 	origin string
@@ -395,10 +398,14 @@ func (t *tail) apply(line []byte) {
 		if text := e.said(); text != "" {
 			t.lastPrompt = head(text, promptLimit)
 			t.promptAt, _ = time.Parse(time.RFC3339, e.Timestamp)
+			t.said, t.saidEarlier = nil, 0
 		}
 	case "assistant":
 		if text := assistantText(e.Message.Content); text != "" {
-			t.lastReply = Tail(text, ReplyLimit)
+			t.lastReply = hub.Tail(text, hub.ReplyLimit)
+			var dropped int
+			t.said, dropped = hub.Kept(append(t.said, text))
+			t.saidEarlier += dropped
 		}
 		// A notice the harness wrote in the model's place reports no tokens.
 		if u := e.Message.Usage; u.Input+u.CacheWrite+u.CacheRead > 0 {
@@ -481,7 +488,7 @@ func (a *Adapter) Exchanges(sessionID string, limit int) ([]hub.Exchange, error)
 			asked = len(out) - 1
 		} else if e.Type == "assistant" && !e.IsSidechain && asked >= 0 {
 			if text := assistantText(e.Message.Content); text != "" {
-				out[asked].Reply = Tail(text, exchangeReply)
+				out[asked].Reply = hub.Tail(text, exchangeReply)
 			}
 		}
 	}
@@ -583,13 +590,4 @@ func head(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
-}
-
-// Tail returns the last n runes of s, marked when it was cut.
-func Tail(s string, n int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= n {
-		return string(r)
-	}
-	return "…" + string(r[len(r)-n:])
 }

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,10 @@ func TestConfigResolvedTemplatesAndRemoteOrigin(t *testing.T) {
 	}
 	for _, spec := range []any{"opencode-slorp@2.0.0", map[string]any{"package": "opencode-slorp", "options": map[string]any{}}} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/api/plugin" {
+				fmt.Fprint(w, `{"data":[{"id":"opencode.config.agent","state":{"status":"active"}}]}`)
+				return
+			}
 			if err := json.NewEncoder(w).Encode([]nativeConfigEntry{{Type: "document", Info: map[string]any{"plugins": []any{spec}}}}); err != nil {
 				t.Error(err)
 			}
@@ -115,6 +120,36 @@ func TestConfigResolvedTemplatesAndRemoteOrigin(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "remote-origin or inline Slorp") {
 			t.Fatalf("remote Slorp should fail explicitly: %v", err)
 		}
+	}
+}
+
+func TestConfigResolvedWaitsForLocation(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		asked = append(asked, req.URL.Path)
+		switch req.URL.Path {
+		case "/api/plugin":
+			if len(asked) < 3 {
+				fmt.Fprint(w, `{"data":[]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[{"id":"opencode.config.agent","state":{"status":"active"}}]}`)
+		case "/api/config":
+			fmt.Fprint(w, `[]`)
+		case "/api/agent":
+			fmt.Fprint(w, `{"data":[{"id":"review","mode":"primary"}]}`)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	r := &runtime{base: server.URL, dir: t.TempDir(), client: server.Client()}
+	config, err := r.resolvedConfig(context.Background())
+	if err != nil || config["default_agent"] != "review" {
+		t.Fatalf("config = %+v, %v", config, err)
+	}
+	if want := []string{"/api/plugin", "/api/plugin", "/api/plugin", "/api/config", "/api/agent"}; !slices.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
 	}
 }
 

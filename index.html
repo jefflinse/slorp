@@ -10,7 +10,7 @@
   --ink: #1b1c18; --ink2: #55574e; --ink3: #8b8d82; --line: #e1ded3;
   --accent: #4f6b00; --fill: #c8f05a; --fill-ink: #1c2700;
   --warn: #a85a09; --err: #b3261e; --toast-act: #c8f05a;
-  --k-claude: #d97757; --k-opencode: #8b949e; --k-slack: #8e5bb5;
+  --k-claude: #d97757; --k-opencode: #8b949e; --k-codex: #10a37f; --k-slack: #8e5bb5;
   --k-worker: #5f8a8b; --k-local: #6a9a23; --k-kb: #b8930f; --k-github: #1f6feb;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -62,7 +62,7 @@
 }
 :root[data-look="hotdog"] .top { --sel: #ff0000; }
 :root[data-look="hotdog"] .top :is(.seg, .icon) { border-color: #ffffff; }
-:root[data-look="hotdog"] :is(.pane.list, .pane.side, .modal) {
+:root[data-look="hotdog"] :is(.pane.list, .pane.side, .modal, .wpanel) {
   --bg: #ffffff; --panel: #ffff00; --raised: #ffffff; --sel: #ff0000;
   --ink: #000000; --ink2: #000000; --ink3: #800000;
   --accent: #ff0000; --fill: #ff0000; --fill-ink: #ffffff; --warn: #800000; --err: #ff0000;
@@ -91,6 +91,8 @@
 :root[data-look="hotdog"] .emark { background: var(--ec); color: #ffffff; text-shadow: 1px 1px 0 #000000; box-shadow: 0 0 0 1px #000000; }
 :root[data-look="hotdog"] :is(.modal, .menu .pop) { box-shadow: 6px 6px 0 #000000; }
 :root[data-look="hotdog"] :is(#toast, #news) { border: 1px solid #000000; }
+:root[data-look="hotdog"] .wmark { color: #000000; }
+:root[data-look="hotdog"] .wpanel .wmark.warn { color: #ffffff; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -333,7 +335,23 @@ h1 .pen:hover { color: var(--accent); background: var(--sel); }
 .said .tx { margin-top: 3px; color: var(--ink2); font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .said.open .tx { display: block; }
 .said .link { margin-top: 4px; font-size: 12px; }
+.said.you { margin-bottom: 16px; padding: 10px 14px 11px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px 10px 10px 4px; background: var(--sel); }
+.said.you .label { color: var(--accent); }
+.said.you .tx { color: var(--ink); font-size: 14px; }
+.fold { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.fold .n { font-weight: 500; letter-spacing: 0; }
+.fold:hover { color: var(--accent); }
 .tabbody { padding-top: 14px; }
+.out + .out { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.atwork { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; max-width: 760px; margin-top: 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow: hidden; font-size: 13.5px; }
+.atwork .t { font-weight: 600; }
+.atwork .st { color: var(--ink3); overflow-wrap: anywhere; }
+.atwork .dot { margin: 0; }
+.atwork .wave { display: inline-flex; align-items: center; gap: 3px; height: 16px; }
+.atwork .wave i { width: 3px; height: 100%; border-radius: 2px; background: var(--k-local); transform: scaleY(0.6); animation: wave 1.2s ease-in-out infinite; animation-delay: calc(var(--at, 0ms) + var(--i) * 120ms); }
+.atwork:not(.held)::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--k-local), transparent) no-repeat; background-size: 40% 100%; animation: sweep 1.6s ease-in-out infinite; animation-delay: var(--at, 0ms); }
+@keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
+@keyframes sweep { from { background-position: -70% 0; } to { background-position: 170% 0; } }
 /* A conversation's earlier exchanges: a card each, which opens onto all that was said in it */
 .earlier { margin-top: 20px; }
 .earlier > .label { margin-bottom: 8px; }
@@ -624,17 +642,17 @@ button.ecard.new:hover { border-color: var(--ink3); color: var(--ink); }
 .modal.start { width: min(620px, 100%); }
 .modal.start form { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; margin-top: 16px; }
 .modal.start .wide { grid-column: 1 / -1; }
-.modal.start label, .modal.start .field { display: grid; gap: 5px; min-width: 0; align-content: start; }
-.modal.start label > span, .modal.start .field > span { font-size: 12px; font-weight: 600; color: var(--ink2); }
-.modal.start label > span i { font-style: normal; font-weight: 400; color: var(--ink3); }
-.modal.start input, .modal.start textarea, .modal.start select.btn { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background-color: var(--bg); color: var(--ink); font-size: 14px; }
-.modal.start select.btn { padding-right: 26px; }
+.modal.start label, .modal.start .field, .wpanel label, .wpanel .field { display: grid; gap: 5px; min-width: 0; align-content: start; }
+.modal.start label > span, .modal.start .field > span, .wpanel label > span, .wpanel .field > span { font-size: 12px; font-weight: 600; color: var(--ink2); }
+.modal.start label > span i, .wpanel :is(label, .field) > span i { font-style: normal; font-weight: 400; color: var(--ink3); }
+.modal.start input, .modal.start textarea, .modal.start select.btn, .wpanel input, .wpanel select.btn { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background-color: var(--bg); color: var(--ink); font-size: 14px; }
+.modal.start select.btn, .wpanel select.btn { padding-right: 26px; }
 .modal.start textarea { display: block; min-height: 110px; resize: vertical; line-height: 1.45; }
-.modal.start .seg { justify-self: start; }
+.modal.start .seg, .wpanel .seg { justify-self: start; }
 .modal.start label.tick { display: flex; align-items: center; gap: 8px; }
 .modal.start label.tick input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); flex: none; }
 .modal.start label.tick > span { font-size: 13.5px; font-weight: 400; color: var(--ink); }
-.modal.start .seg button { padding: 6px 14px; font-size: 13px; }
+.modal.start .seg button, .wpanel .seg button { padding: 6px 14px; font-size: 13px; }
 .modal.start .seg button:disabled { color: var(--ink3); opacity: 0.6; cursor: not-allowed; }
 .modal.start .mfoot { margin-top: 6px; }
 .modal.start .mfoot > span:first-child { flex: 1; min-width: 200px; }
@@ -730,6 +748,103 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 .add input, .add select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); }
 .add input { flex: 1; min-width: 180px; }
 
+/* Workflows: a canvas of node cards over the curves between them, each curve's chip at its middle, and the panel
+   that edits what is selected */
+.wf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); min-width: 0; min-height: 0; overflow: hidden; }
+.wscroll { overflow: auto; min-height: 0; }
+.wcanvas { position: relative; user-select: none; -webkit-user-select: none; background-image: radial-gradient(circle, var(--line) 1.2px, transparent 1.6px); background-size: 22px 22px; }
+.wcanvas > svg { position: absolute; inset: 0; overflow: visible; }
+.wedge { fill: none; stroke: var(--ink3); stroke-width: 1.5; }
+.wedge.warn { stroke: var(--warn); stroke-dasharray: 6 4; }
+.wedge.err { stroke: var(--err); }
+.wedge.sel { stroke: var(--ink); stroke-width: 2.25; stroke-dasharray: none; }
+.wcanvas marker path { fill: var(--ink3); }
+.wcanvas marker.warn path { fill: var(--warn); }
+.wcanvas marker.err path { fill: var(--err); }
+.wcanvas marker.sel path { fill: var(--ink); }
+#wfband { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+.wnode { position: absolute; width: 196px; height: 72px; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 6px 14px 6px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); box-shadow: 0 1px 4px rgb(0 0 0 / 0.08); touch-action: none; cursor: grab; }
+.wnode:hover { border-color: var(--ink3); }
+.wnode.sel, .wchip.sel { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); color: var(--ink); }
+.wnode.drop { box-shadow: 0 0 0 2px var(--accent); }
+:is(.wnode, .wchip).err { border: 1.5px solid var(--err); }
+:is(.wnode, .wchip).warn { border: 1.5px dashed var(--warn); }
+.wnode .wl { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; line-height: 1.3; }
+.wnode .wl b, .wnode .wm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wnode .wl b { flex: 1; font-weight: inherit; }
+.wnode .wm { color: var(--ink2); font-size: 12px; }
+.wnode .wm.off { color: var(--ink3); font-style: italic; }
+.wnode .wt { display: flex; gap: 4px; margin-top: 3px; }
+.wnode .wt .tag { padding: 0 5px; font-size: 9.5px; line-height: 1.5; }
+.wnode .wt .entry { color: var(--accent); border: 1px solid currentColor; }
+/* An end: a smaller card with a tick or a cross in its kind's colour, and in a run its border too once it is reached. */
+.wnode.wend { width: 168px; height: 52px; padding: 5px 12px; }
+:is(.wend, .wout, .wres).success { --kc: var(--k-local); }
+:is(.wend, .wout, .wres).failure { --kc: var(--err); }
+.wk { display: inline-grid; place-items: center; flex: none; width: 15px; height: 15px; border: 1.5px solid currentColor; border-radius: 50%; color: var(--kc, var(--ink3)); font-size: 9px; font-style: normal; font-weight: 800; line-height: 1; }
+.wcanvas.run .wend:not(.reached) .wk { color: var(--ink3); }
+.wnode.wend.reached { border-color: var(--kc); box-shadow: 0 0 0 1px var(--kc); }
+.wend.reached .wm { color: var(--ink); font-weight: 600; }
+.whandle { position: absolute; top: 50%; right: -7px; width: 13px; height: 13px; margin-top: -7px; border: 2px solid var(--raised); border-radius: 50%; background: var(--ink3); cursor: crosshair; touch-action: none; }
+.wnode:hover .whandle, .wnode.sel .whandle { background: var(--accent); }
+.wchip { position: absolute; transform: translate(-50%, -50%); max-width: 380px; height: 22px; padding: 0 9px; border: 1px solid var(--line); border-radius: 99px; background: var(--raised);
+  color: var(--ink2); font-size: 11.5px; font-weight: 500; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wchip:hover { border-color: var(--ink3); color: var(--ink); }
+/* A problem the check has with a node or an edge: a circle for an error, a triangle for a warning. */
+.wmark { display: inline-grid; place-items: center; flex: none; width: 15px; height: 15px; border-radius: 50%; background: var(--err); color: var(--raised); font-size: 10px; font-style: normal; font-weight: 800; line-height: 1; text-shadow: none; }
+.wmark.warn { width: 16px; padding-top: 4px; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); background: var(--warn); }
+.wchip .wmark { display: inline-grid; margin: 0 5px 0 -4px; vertical-align: -3px; }
+.wpanel { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; padding: 18px 20px 40px; border-left: 1px solid var(--line); background: var(--panel); }
+.wpanel .back { align-self: flex-start; color: var(--ink2); font-size: 12.5px; font-weight: 600; }
+.wpanel .back:hover { color: var(--accent); }
+.wpanel h2 { font-size: 16px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.wpanel .bar { margin: 0; }
+.wpanel .btn { display: inline-flex; align-items: center; gap: 6px; }
+.wprob { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13px; line-height: 1.45; text-align: left; }
+.wprob .wmark { position: relative; top: 2px; }
+button.wprob:hover { color: var(--accent); }
+.wnew { padding: 12px 18px; }
+:is(.wnew, .wempty) .btn { display: inline-flex; align-items: center; gap: 6px; }
+.kbnav button .wmark { margin-right: 6px; vertical-align: -2px; }
+/* A run on the canvas: what it holds marked in the accent, each card's status beneath its profile, and the panel's
+   facts and the things that wait on the user. */
+.wcanvas.run .wnode { cursor: pointer; }
+.wedge.held { stroke: var(--accent); stroke-dasharray: 6 4; }
+.wcanvas marker.held path { fill: var(--accent); }
+:is(.wnode, .wchip).held { border: 1.5px solid var(--accent); }
+/* A node at work pulses as its dot does, and the edge its message came along, or that reached an end, is marked
+   more quietly: in the error's colour where the end is a failure. */
+.wnode.live { border-color: var(--k-local); box-shadow: 0 0 0 1px var(--k-local); animation: wlive 1.8s ease-in-out infinite; }
+@keyframes wlive { 50% { border-color: color-mix(in srgb, var(--k-local) 30%, var(--line)); box-shadow: 0 0 0 1px transparent; } }
+.wedge.via { stroke: color-mix(in srgb, var(--k-local) 65%, var(--ink3)); stroke-width: 1.75; }
+.wcanvas marker.via path { fill: color-mix(in srgb, var(--k-local) 65%, var(--ink3)); }
+.wchip.via { border-color: color-mix(in srgb, var(--k-local) 55%, var(--line)); color: var(--ink); }
+.wedge.bad { stroke: color-mix(in srgb, var(--err) 65%, var(--ink3)); stroke-width: 1.75; }
+.wcanvas marker.bad path { fill: color-mix(in srgb, var(--err) 65%, var(--ink3)); }
+.wchip.bad { border-color: color-mix(in srgb, var(--err) 55%, var(--line)); color: var(--ink); }
+.wmark.held { background: var(--accent); color: var(--bg); }
+.wnode .wn { flex: none; margin-left: auto; color: var(--ink3); font-size: 11px; font-weight: 600; }
+.wnode .wr { display: flex; align-items: center; min-width: 0; margin-top: 1px; color: var(--ink2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wnode .wr.stuck { color: var(--err); font-weight: 600; }
+.kbnav .wrun { padding: 6px 18px 6px 34px; font-size: 12.5px; }
+.kbnav .wmore { color: var(--ink3); }
+.wgone { display: flex; justify-content: space-between; padding: 9px 18px; color: var(--ink3); }
+.wgo { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--ink3); font-size: 12.5px; }
+.wfacts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; margin: 0; font-size: 13px; }
+.wfacts dt { color: var(--ink3); }
+.wfacts dd { margin: 0; overflow-wrap: anywhere; }
+:is(.wheld, .wres) { display: grid; gap: 7px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); font-size: 13px; line-height: 1.45; }
+:is(.wheld, .wres) .wht { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+:is(.wheld, .wres) .wht span { color: var(--ink3); }
+:is(.wheld, .wres) .bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.wwhy { margin: 6px 0 0 18px; }
+/* How a run ended, its result, and what it lost. */
+.wout { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.wout.failure { color: var(--err); }
+.wres .wtext { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wlost { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.45; }
+
 /* Toast */
 #toast, #news { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 80px); background: var(--ink); color: var(--bg); padding: 9px 14px; border-radius: 9px; display: flex; gap: 14px; align-items: center; transition: transform 0.18s; z-index: 20; max-width: calc(100vw - 32px); }
 #toast.show, #news.show { transform: translate(-50%, 0); }
@@ -737,10 +852,13 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 #news { bottom: 70px; transform: translate(-50%, 140px); }
 #news span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+@media (max-width: 1600px) { .top { gap: 14px; } .nav button { padding: 6px 8px; } }
 @media (max-width: 1320px) { .worked { display: none; } }
 @media (max-width: 1140px) { .lim .meter { display: none; } }
 @media (max-width: 1020px) { .used, .tbl .hide { display: none; } }
 @media (max-width: 1180px) {
+  .wf { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 42%); }
+  .wpanel { border-left: 0; border-top: 1px solid var(--line); }
   .split.sided, .split.sided.shut { grid-template-columns: minmax(320px, 410px) 1fr; }
   .home { grid-template-columns: minmax(0, 740px); }
   .home aside .sec { margin-top: 30px; }
@@ -760,6 +878,8 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
   h1 { font-size: 24px; }
   .rawblock .ln { grid-template-columns: 1fr; gap: 0; }
   .tbl .hide { display: none; }
+  .wf { grid-template-rows: none; overflow: visible; }
+  .wscroll { height: 62vh; }
 }
 </style>
 </head>
@@ -784,7 +904,7 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
    stand in for what a local model would write; `raw` and `lines` stand in for
    what the source actually said. */
 
-const KINDS = { claude: 'Claude Code', opencode: 'OpenCode', slack: 'Slack', worker: 'Worker', local: 'Local LLM', kb: 'Knowledge Base', github: 'GitHub' };
+const KINDS = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex', slack: 'Slack', worker: 'Worker', local: 'Local LLM', kb: 'Knowledge Base', github: 'GitHub', workflow: 'Workflow' };
 /* Blocking: you are holding up another person. Awaiting: something of your own is stopped until you act. */
 const URGENCY = { blocking: 'Blocking Other People', awaiting: 'Awaiting You', whenever: 'Whenever' };
 const STATUS = { waiting: 'awaiting you', error: 'failed', running: 'running', done: 'finished', idle: 'idle' };
@@ -1019,15 +1139,15 @@ const KB_SECTIONS = {
 /* ───────────────────────── State ───────────────────────── */
 
 const KEY = 'slorp.proto.v1';
-const VIEWS = ['home', 'attention', 'efforts', 'sessions', 'pulls', 'journal', 'knowledge', 'settings', 'log'];
+const VIEWS = ['home', 'attention', 'efforts', 'sessions', 'workflows', 'pulls', 'journal', 'knowledge', 'settings', 'log'];
 /* Whether a view is there to go to: Attention, the view Home took the place of, is only while the user keeps it. */
 const viewOn = v => VIEWS.includes(v) && (v !== 'attention' || state.legacyAttention);
 /* The views the top bar names, in its order; Settings is reached by its own button, and what the local model has done from the model's name. Pull requests are named only while GitHub is turned on to list them. */
 const nav = () => VIEWS.filter(v => viewOn(v) && v !== 'settings' && v !== 'log' && !(v === 'pulls' && pullsOff()));
 const VIEW_NAMES = { pulls: 'PRs' };
-const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
+const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, phraseSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
   handled: {}, moved: {}, sessMoved: {}, extra: [], arrived: {}, collapsed: {}, left: {}, showHandled: false, variant: {}, rawOpen: {},
-  actSel: null, pullSel: null, journalSel: null, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
+  actSel: null, pullSel: null, journalSel: null, wfSel: null, wfRun: null, wfPick: null, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
 let state = fresh();
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* storage unavailable: run in memory */ }
 /* The view a name leads to, whether it is one or what one used to be called. */
@@ -1159,7 +1279,7 @@ function resolve(id, how, note, opts = {}) {
 }
 
 /* What is selected in each view, kept with a history entry so Back restores it. */
-const place = () => ({ sel: state.sel, effortSel: state.effortSel, kbSel: state.kbSel, actSel: state.actSel, setSel: state.setSel, pullSel: state.pullSel, journalSel: state.journalSel });
+const place = () => ({ sel: state.sel, effortSel: state.effortSel, kbSel: state.kbSel, actSel: state.actSel, setSel: state.setSel, pullSel: state.pullSel, journalSel: state.journalSel, wfSel: state.wfSel, wfRun: state.wfRun });
 
 function go(view) {
   if (view === state.view) return;
@@ -1259,7 +1379,7 @@ function viewAttention() {
   const seg = ['effort', 'urgency', 'source'].map(b => `<button class="${state.groupBy === b ? 'on' : ''}" data-act="group" data-by="${b}">${cap(b)}</button>`).join('');
   const rows = ['long', 'short'].map(as => `<button class="${(state.rows || 'long') === as ? 'on' : ''}" data-act="rows" data-as="${as}">${cap(as)}</button>`).join('');
   const sel = state.sel && itemById(state.sel);
-  const sided = sel && sel.live && !sel.feed;
+  const sided = sel && sel.live && !sel.feed && !sel.run;
   const side = sided ? sessionSide(sel.session, sel.summary, false, 'att-side') : '';
   return `<div class="split ${sided ? 'sided' : ''} ${sided && state.sideShut ? 'shut' : ''}">
     <section class="pane list" data-scroll="att-list">
@@ -1327,6 +1447,9 @@ function queueItem(it, open) {
     answer = answerBox(s, it);
     menu = sessionMenu(s, it);
     where = `<button class="btn quiet" data-act="openItem" data-id="${it.id}">Open Session ›</button>`;
+  } else if (it.run) {
+    answer = runItemAnswer(it);
+    menu = itemMenu(it, '');
   } else if (it.feed) {
     answer = `<div class="replies">${!point && /^https:\/\//.test(it.url || '') ? `<a class="btn go" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(it.src)} ↗</a>` : ''}</div>`;
     menu = itemMenu(it, `<button data-act="livePark" data-id="${it.id}">Park as Open Question</button>
@@ -1645,11 +1768,12 @@ function captureStart() {
   if (form.elements.terminal) startDraft.terminal = form.elements.terminal.checked;
   const opts = startDraft[form.dataset.engine] ||= {};
   for (const key of ['model', 'effortLevel', 'temperature', 'agentName', 'variant']) if (key in f) opts[key] = f[key];
+  if (form.elements.startRuntime) opts.startRuntime = form.elements.startRuntime.checked;
 }
-/* What OpenCode offers a session started in a directory: its agents, its models with their variants, and
-   which of them it takes when none is chosen. */
-async function launchOptions(dir) {
-  const res = await fetch(`/api/agents/opencode/launch-options?dir=${encodeURIComponent(dir)}`);
+/* What an agent offers a session started in a directory: its agents, its models with their variants, and
+   which of them it takes when none is chosen. Codex offers the same wherever a session starts. */
+async function launchOptions(dir, agent = 'opencode') {
+  const res = await fetch(`/api/agents/${agent}/launch-options?dir=${encodeURIComponent(dir)}`);
   if (!res.ok) throw new Error(`Launch options (${res.status}): ${(await res.text()).trim() || res.statusText}`);
   const data = await res.json();
   if (!Array.isArray(data.agents) || !Array.isArray(data.models) || !data.defaults) throw new Error('Invalid launch options response');
@@ -1657,27 +1781,28 @@ async function launchOptions(dir) {
 }
 const launchOptionsError = err => err instanceof TypeError ? 'Could not load launch options. Check the Slorp service.' : err.message;
 function loadStartCatalog(retry = false) {
-  if (startWith !== 'opencode' || !lifecycleCap('opencode', 'launchOptions')) return;
-  const dir = startDraft.dir.trim();
-  if (!retry && startCatalog.dir === dir) return;
+  const agent = startWith;
+  if (!['opencode', 'codex'].includes(agent) || !lifecycleCap(agent, 'launchOptions')) return;
+  const dir = agent === 'codex' ? '~' : startDraft.dir.trim();
+  if (!retry && startCatalog.dir === dir && startCatalog.agent === agent) return;
   clearTimeout(catalogTimer);
   const version = ++catalogVersion;
-  startCatalog = { dir, loading: !!dir };
+  startCatalog = { agent, dir, loading: !!dir };
   if (!dir) return;
   catalogTimer = setTimeout(async () => {
     try {
-      const data = await launchOptions(dir);
+      const data = await launchOptions(dir, agent);
       if (version !== catalogVersion) return;
-      startCatalog = { dir, data };
+      startCatalog = { agent, dir, data };
     } catch (err) {
       if (version !== catalogVersion) return;
-      startCatalog = { dir, error: launchOptionsError(err) };
+      startCatalog = { agent, dir, error: launchOptionsError(err) };
     }
     render();
   }, retry ? 0 : 250);
 }
 function startVariants() {
-  const data = startCatalog.data, model = startDraft.opencode.model || data?.defaults.model;
+  const data = startCatalog.agent === startWith ? startCatalog.data : null, model = startDraft[startWith]?.model || data?.defaults.model;
   return data?.models.find(m => m.id === model)?.variants || [];
 }
 function startProblem() {
@@ -1692,6 +1817,13 @@ function startProblem() {
     if (opts.agentName && !data.agents.some(a => a.name === opts.agentName)) return 'Choose an available OpenCode agent or Native Default.';
     if (opts.model && !data.models.some(m => m.id === opts.model)) return 'Choose an available OpenCode model or Native Default.';
     if (opts.variant && !startVariants().includes(opts.variant)) return 'Choose an available variant or Native Default.';
+  }
+  if (startWith === 'codex') {
+    const data = startCatalog.agent === 'codex' ? startCatalog.data : null, opts = startDraft.codex;
+    if (startCatalog.loading) return 'Loading Codex models…';
+    if (data && opts.model && !data.models.some(m => m.id === opts.model)) return 'Choose an available Codex model or Default.';
+    if (data && opts.variant && !startVariants().includes(opts.variant)) return 'Choose an available reasoning effort or Default.';
+    if (!codexRunning() && !opts.startRuntime) return 'Codex is not running. Choose to start it, or open Codex in a terminal first.';
   }
   if (!startDraft.dir.trim() || !startDraft.prompt.trim()) return 'Choose a directory and write a prompt.';
   if (startWith === 'local' && startDraft.local.temperature !== '' && (!Number.isFinite(+startDraft.local.temperature) || +startDraft.local.temperature < 0 || +startDraft.local.temperature > 2)) return 'Temperature must be between 0 and 2.';
@@ -1728,7 +1860,21 @@ function openCodeOptions() {
   return pick('agentName', 'OpenCode Agent') + pick('model', 'OpenCode Model') + pick('variant', 'OpenCode Variant')
     + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Launch Options</button>' : ''}</div>`;
 }
-const START_ENGINES = ['claude', 'opencode', 'local'];
+/* The lists a Codex session's model and reasoning effort are chosen from, and the choice to start Codex's
+   app server when it is not running. */
+const codexRunning = () => !!plugins.codex?.running;
+function codexOptions(pick) {
+  const data = startCatalog.agent === 'codex' ? startCatalog.data : null, opts = startDraft.codex;
+  const models = [['', `Default${data?.defaults.model ? ` (${esc(data.defaults.model)})` : ''}`], ...(data?.models || []).map(m => [m.id, esc(m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id)])];
+  if (opts.model && !models.some(([id]) => id === opts.model)) models.push([opts.model, `${esc(opts.model)} (unavailable)`]);
+  const efforts = [['', 'Default'], ...startVariants().map(v => [v, esc(v)])];
+  if (opts.variant && !efforts.some(([id]) => id === opts.variant)) efforts.push([opts.variant, `${esc(opts.variant)} (unavailable)`]);
+  return pick('model', 'Codex Model', models, opts.model) + pick('variant', 'Reasoning Effort', efforts, opts.variant)
+    + (codexRunning() ? '' : `<label class="wide tick"><input type="checkbox" name="startRuntime" ${opts.startRuntime ? 'checked' : ''}><span>Start Codex's app server. Codex is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>`)
+    + `<div class="none wide" role="status"><span id="start-status">${esc(startProblem())}</span>${startCatalog.agent === 'codex' && startCatalog.error ? ' <button type="button" class="btn" data-act="startCatalogRetry">Retry Models</button>' : ''}</div>`;
+}
+const START_ENGINES = ['claude', 'opencode', 'codex', 'local'];
+const CODEX_EFFORTS = [['', 'Default'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High']];
 const START_MODELS = [['', 'Default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 const START_EFFORTS = [['', 'Default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra High'], ['max', 'Max']];
 const localName = () => summarizer.model ? summarizer.model.split('/').pop() : '';
@@ -1751,7 +1897,8 @@ function draftStart(effort, profile) {
   startDraft = { profile: d.id || '', dir: (effort ? startDirs()[0] || dir : dir || (starting && startDirs()[0])) || '', name: '', prompt: '',
     role: knowledge.roles.some(r => r.id === d.role) ? d.role : '', terminal: !!d.terminal, typing: false,
     claude: { model: d.model || '', effortLevel: d.effortLevel || '' }, local: { temperature: d.temperature ?? '' },
-    opencode: { agentName: d.opencodeAgent || '', model: d.opencodeModel || '', variant: d.opencodeVariant || '' } };
+    opencode: { agentName: d.opencodeAgent || '', model: d.opencodeModel || '', variant: d.opencodeVariant || '' },
+    codex: { model: d.codexModel || '', variant: d.codexEffort || '', startRuntime: false } };
   startCatalog = {}; ++catalogVersion; clearTimeout(catalogTimer);
   loadStartCatalog();
   startThinking = d.thinking !== false;
@@ -1836,7 +1983,7 @@ function startModal() {
     <h2>New Session</h2>
     <form data-form="start" data-id="${e.id}" data-engine="${on}">
       ${knowledge.profiles.length ? `<label class="wide"><span>Profile</span><select class="btn" name="profile" data-keep="start-profile"><option value="">No Profile</option>${knowledge.profiles.map(x => `<option value="${esc(x.id)}" ${x.id === startDraft.profile ? 'selected' : ''}>${esc(x.name)}${x.default ? ' (default)' : ''}</option>`).join('')}</select></label>` : ''}
-      <div class="seg wide" role="group" aria-label="What it runs on">${way('claude', 'Claude Code', lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}${way('opencode', 'OpenCode', lifecycleCap('opencode', 'start') && lifecycleCap('opencode', 'launchOptions') ? '' : 'Starting OpenCode is not supported')}${way('local', local || 'Local Model', !local ? 'No local model is running' : lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}</div>
+      <div class="seg wide" role="group" aria-label="What it runs on">${way('claude', 'Claude Code', lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}${way('opencode', 'OpenCode', lifecycleCap('opencode', 'start') && lifecycleCap('opencode', 'launchOptions') ? '' : 'Starting OpenCode is not supported')}${capabilities.codex ? way('codex', 'Codex', lifecycleCap('codex', 'start') ? '' : 'Starting Codex is not supported') : ''}${way('local', local || 'Local Model', !local ? 'No local model is running' : lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}</div>
       <label class="wide"><span>Prompt</span><textarea name="prompt" data-keep="start-prompt" placeholder="What should it do?" required ${first ? 'data-first' : ''}>${esc(startDraft.prompt)}</textarea></label>
       ${spaces ? `<label class="${typed ? '' : 'wide'}"><span>Workspace</span><select class="btn" name="workspace" data-keep="start-workspace" ${choice ? '' : 'data-first'}>${workspaceChoices(choice, choice ? '' : '<option value="" selected disabled>Choose a Workspace…</option>')}</select></label>` : ''}
       ${typed ? `<label class="${spaces ? '' : 'wide'}"><span>Directory</span><input name="dir" class="mono" data-keep="start-dir" list="start-dirs" value="${esc(first || '')}" placeholder="~/dev/project" required spellcheck="false" autocomplete="off" ${first ? '' : 'data-first'}>
@@ -1845,11 +1992,11 @@ function startModal() {
       ${roles ? pick('role', 'Slorp Role', [['', 'No Role']].concat(knowledge.roles.map(r => [r.id, esc(r.name)])), startDraft.role) : ''}
       <label class="${roles ? 'wide' : ''}"><span>Name <i>optional</i></span><input name="name" data-keep="start-name" value="${esc(startDraft.name)}" maxlength="80" autocomplete="off"></label>
       ${on === 'claude' ? pick('model', 'Model', START_MODELS, last.model) + pick('effortLevel', 'Effort Level', START_EFFORTS, last.effortLevel)
-        : on === 'opencode' ? openCodeOptions() : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
+        : on === 'opencode' ? openCodeOptions() : on === 'codex' ? codexOptions(pick) : `<div class="field"><span>Thinking</span><div class="seg" role="group" aria-label="Thinking"><button type="button" class="${startThinking ? 'on' : ''}" data-act="startThinking" data-to="1" aria-pressed="${startThinking}">On</button><button type="button" class="${startThinking ? '' : 'on'}" data-act="startThinking" data-to="" aria-pressed="${!startThinking}">Off</button></div></div>
           <label><span>Temperature <i>optional</i></span><input name="temperature" type="number" min="0" max="2" step="0.05" data-keep="start-temperature" value="${esc(last.temperature ?? '')}" placeholder="The model's own"></label>`}
       ${terminalApp() && lifecycleCap(on === 'local' ? 'claude' : on, 'attach') ? `<label class="wide tick"><input type="checkbox" name="terminal" ${startDraft.terminal ? 'checked' : ''}><span>Open it in ${esc(terminalApp().name)} once it has started</span></label>` : ''}
-      ${on === 'opencode' && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
-      <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
+      ${(on === 'opencode' || on === 'codex') && startAttempt && !launching ? '<div class="none wide">Retrying unchanged options reuses the same request ID. <button type="button" class="btn" data-act="startReset">Prepare a New Session</button> to intentionally create a separate conversation.</div>' : ''}
+      <div class="mfoot wide"><span>${on === 'local' ? `Starts a Claude Code session in the background that runs on ${esc(local)}` : `Starts a ${on === 'opencode' ? 'OpenCode' : on === 'codex' ? 'Codex' : 'Claude Code'} session in the background`}${real ? `, filed under ${esc(e.name)}` : ''}.</span>
         <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${launching || startProblem() ? 'disabled' : ''} title="${esc(startProblem())}">${launching ? 'Starting…' : 'Start Session'}</button></span></div>
     </form>
   </div></div>`;
@@ -2334,7 +2481,7 @@ let capabilities = {};
 let platform = '', terminal = { apps: [], default: '' };
 const onMac = () => platform ? platform === 'darwin' : /Mac/.test(navigator.platform);
 const historyReading = new Set();
-let knowledge = { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
+let knowledge = { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
 let providerLimits = [];
 /* Fetches a closed session's timeline, once per time it closes. */
 const archiveAsked = {};
@@ -2371,6 +2518,10 @@ async function refresh(force) {
     const data = await res.json();
     if (read <= staleReads || writing) return;
     staleReads = read;
+    for (const s of data.sessions) for (const b of s.saying || []) {
+      const held = sayingBlock(s.id, b.key);
+      if (held?.rev > b.rev) { b.rev = held.rev; b.text = held.text; }
+    }
     live = data.sessions;
     liveEfforts = (data.efforts || []).map(e => ({ ...e, raw: e.dirs.length ? e.dirs.map(tilde).join(', ') : `effort ${e.id}` }));
     liveItems = toItems(data);
@@ -2380,7 +2531,11 @@ async function refresh(force) {
     capabilities = data.capabilities || {};
     platform = data.platform || '';
     terminal = { apps: [], default: '', ...data.terminal };
-    knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], ...(data.knowledge || knowledge) };
+    knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
+    problems = data.problems || {};
+    runs = Array.isArray(data.runs) ? data.runs : [];
+    if (runOf(runAwait)) { Object.assign(state, { wfRun: runAwait, wfSel: runOf(runAwait).graph.id, wfPick: null }); runAwait = null; }
+    settleWorkflows(read);
     adoptStartDefaults();
     integrations = data.integrations || [];
     lookups = data.lookups || [];
@@ -2406,11 +2561,29 @@ async function refresh(force) {
   render();
 }
 
+/* What a session's agent is saying that it has not finished saying, as blocks the service keys and stamps with a
+   revision at every write. A read brings each whole; between reads the service's say events bring one block's
+   text as it grows, which is put into the page's state and into that block of the page alone. An event for a
+   block no read has brought, or at no later a revision than the page holds, is passed over, and a read keeps
+   the text of a block the page holds at a later revision. */
+const sayingBlock = (id, key) => live?.find(s => s.id === id)?.saying?.find(b => b.key === key);
+const sayingAttr = (id, key) => `${id}:${key}`;
+function heardSay(d) {
+  const b = sayingBlock(d.id, d.key);
+  if (!b || !(d.rev > b.rev)) return;
+  b.rev = d.rev; b.text = d.text;
+  for (const el of document.querySelectorAll('[data-saying]')) if (el.dataset.saying === sayingAttr(d.id, d.key)) {
+    el.hidden = !b.text;
+    el.innerHTML = answered(b.text);
+  }
+}
+
 /* Server items take the mock items' shape so Home draws both.
    An item with a source came from an integration's feed and has no session. */
 function toItems(data) {
   const byId = Object.fromEntries(data.sessions.map(s => [s.id, s]));
-  return (data.items || []).filter(i => i.source || byId[i.sessionId]).map(i => {
+  return (data.items || []).filter(i => i.source || i.run || byId[i.sessionId]).map(i => {
+    if (i.run) return { ...i, live: true, effort: i.effort || 'unsorted', kind: 'workflow', itemKind: i.kind, src: 'Workflow', raw: `workflow run · ${i.title}` };
     if (i.source) return { ...i, live: true, feed: true, effort: i.effort || 'unsorted', kind: i.source, itemKind: i.kind,
       src: KINDS[i.source] || i.source, raw: `${i.source} · ${i.repo} · ${i.kind}` };
     const s = byId[i.sessionId];
@@ -2466,7 +2639,8 @@ function upgradeModal() {
     <h2>Upgrade Slorp to ${esc(release.latest)}?</h2>
     <ul><li>It is installed with <span class="mono">go install</span>, in place of the ${esc(release.version)} that is running.</li>
       <li>Slorp then restarts, and this page loads again once it is back.</li>
-      <li>Any OpenCode sessions Slorp started are stopped.</li></ul>
+      <li>Any OpenCode sessions Slorp started are stopped.</li>
+      <li>Codex sessions keep their turn. One Slorp started, with no terminal attached, closes about a minute after it goes idle.</li></ul>
     <div class="mfoot"><button class="btn" data-act="modalClose">Cancel</button>
       <span class="bar"><button class="btn go" data-act="upgradeYes">Upgrade and Restart</button></span></div>
   </div></div>`;
@@ -2518,6 +2692,22 @@ function ask(path, body, done, always) {
     .finally(() => { if (always) always(); refresh(true); });
 }
 
+/* Stops a background session, and says what came of it: a Codex session Slorp let go of without its turn
+   being confirmed stopped is said to be so. */
+function stopSession(id, agent) {
+  fetch(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    .then(async res => {
+      const text = await res.text();
+      if (!res.ok) throw new Error(text.trim() || res.status);
+      let result = {};
+      try { result = text ? JSON.parse(text) : {}; } catch { /* nothing to read */ }
+      if (result.outcome === 'released' && result.interrupted === false) toast('Slorp has let go of the session but could not confirm Codex stopped its turn. If it is still working it will appear as an open session, and can be stopped from a terminal.');
+      else toast(agent === 'codex' ? 'Stopped. If a terminal has it open it stays open there; otherwise reopen it from the closed sessions under Sessions.' : 'Stopped. Reopen it from the closed sessions under Sessions.');
+    })
+    .catch(err => toast(err instanceof TypeError ? 'Could not reach the Slorp service' : `That did not work: ${err.message}`))
+    .finally(() => refresh(true));
+}
+
 function sendReply(sessionId, text, done) {
   fetch(`/api/sessions/${sessionId}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })
     .then(res => { if (!res.ok) throw new Error(res.status); done(); })
@@ -2556,7 +2746,7 @@ function sessionMenu(s, it) {
     ${s.agent === 'claude' && s.job ? `<button data-act="copyText" data-text="${esc(attachCommand(s))}" title="Copies the command that opens this background session in Claude Code, in a terminal. It keeps running when you leave it.">Copy Attach Command</button>` : ''}
     ${terminalButton(s)}
     ${lifecycleCap(s.agent, 'resumeCommand') ? `<button data-act="copyResume" data-id="${esc(s.id)}" ${commandReading.has(s.id) ? 'disabled' : ''}>${commandReading.has(s.id) ? 'Fetching Command…' : 'Copy Resume Command'}</button>` : ''}
-    ${canStop(s) ? `<button data-act="stop" data-id="${esc(s.id)}" title="Stops this background session. Its conversation is kept, and it can be reopened from the closed sessions under Sessions.">Stop Session</button>` : ''}`;
+    ${canStop(s) ? `<button data-act="stop" data-id="${esc(s.id)}" title="${s.agent === 'codex' ? 'Interrupts its turn and lets go of it. A terminal attached to it keeps it open; otherwise it closes and can be reopened from the closed sessions under Sessions.' : 'Stops this background session. Its conversation is kept, and it can be reopened from the closed sessions under Sessions.'}">Stop Session</button>` : ''}`;
   return it ? itemMenu(it, `${s.pending ? '' : `<button data-act="livePark" data-id="${it.id}">Park as Open Question</button>`}${rows}`)
     : actsMenu(s.id, 'Move, give a role and more', rows);
 }
@@ -2802,9 +2992,23 @@ function aboutSession(s) {
 
 /* What the user said in an exchange, cut short until asked for in full, and what the agent answered, rendered
    or as it was written. */
-const saidBlock = (key, text) => `<div class="said ${state.expanded['said:' + key] ? 'open' : ''}"><div class="label">You Said</div><div class="tx">${esc(text)}</div>
+const saidBlock = (key, text) => `<div class="said you ${state.expanded['said:' + key] ? 'open' : ''}"><div class="label">You Said</div><div class="tx">${esc(text)}</div>
     <button class="link" data-act="expand" data-id="said:${esc(key)}" hidden>${state.expanded['said:' + key] ? 'Show Less' : 'Show All of It'}</button></div>`;
 const answered = text => state.sourceRaw ? `<div class="rawblock"><div class="tx">${esc(text)}</div></div>` : md(text);
+/* Whether a session is part-way through answering what the user last said. */
+const inTurn = s => s.status === 'working' || s.status === 'waiting';
+/* What a session's agent has said in answer to what the user last said, oldest first. While it is still at
+   work on that, something it said before is an answer to something earlier and is left out. */
+const saidOf = s => s.said?.length ? s.said : inTurn(s) ? [] : s.lastReply ? [s.lastReply] : [];
+/* Says under what a session has said so far that more is coming, or that it has stopped for the user. The
+   animation is begun where it would have got to, so drawing the page again does not start it over. */
+function atWork(s) {
+  if (s.status === 'waiting') return `<div class="atwork held" role="status"><span class="dot waiting"></span><span class="t">Paused</span><span class="st">It is waiting for your answer below.</span></div>`;
+  const going = (s.subagents || []).filter(subRunning).length;
+  const more = [s.waitingFor, going ? `${plural(going, 'subagent')} running` : ''].filter(Boolean).join(' · ');
+  return `<div class="atwork" role="status" style="--at:-${Date.now() % 4800}ms"><span class="wave" aria-hidden="true">${[0, 1, 2, 3, 4].map(i => `<i style="--i:${i}"></i>`).join('')}</span>
+    <span class="t">Working</span>${more ? `<span class="st">${esc(more)}</span>` : ''}</div>`;
+}
 
 /* What was said in a session before its latest exchange, read from its agent's own record only when asked
    for, EARLIER_STEP exchanges at a time. By session: those read so far, the latest first, when the latest of
@@ -2859,11 +3063,16 @@ function detailTabs(s) {
   const effort = s.effort || 'unsorted', others = alsoRows(effort, s.id), subs = s.subagents || [];
   const on = ['also'].concat(subs.length ? 'subs' : []).includes(state.detailTab) ? state.detailTab : 'source';
   const tab = (key, name) => `<button class="label ${on === key ? 'on' : ''}" data-act="detailTab" data-t="${key}">${name}</button>`;
+  const outs = saidOf(s), turn = inTurn(s), fold = `outs:${s.id}:${lastSaid(s)}`, before = turn ? 0 : outs.length - 1, all = turn || !!state.expanded[fold];
   const source = () => `${s.lastPrompt ? saidBlock(s.id, s.lastPrompt) : ''}
-    ${s.lastReply ? answered(s.lastReply) : '<div class="none">No response found for this session.</div>'}
+    ${before > 0 ? `<button class="label fold" data-act="expand" data-id="${esc(fold)}" aria-expanded="${all}" title="What it said on the way to its answer"><span class="chev ${all ? '' : 'shut'}" aria-hidden="true">▼</span>Earlier in This Response<span class="n">${before}</span></button>` : ''}
+    ${all && s.saidEarlier && s.said?.length ? `<div class="none">This response began with ${plural(s.saidEarlier, 'earlier message')} that ${s.saidEarlier === 1 ? 'is' : 'are'} not kept here.</div>` : ''}
+    ${(all ? outs : outs.slice(-1)).map(text => `<div class="out">${answered(text)}</div>`).join('')}
+    ${turn ? (s.saying || []).map(b => `<div class="out" data-saying="${esc(sayingAttr(s.id, b.key))}" ${b.text ? '' : 'hidden'}>${answered(b.text)}</div>`).join('') : ''}
+    ${turn ? atWork(s) : outs.length ? '' : '<div class="none">No response found for this session.</div>'}
     <div class="none mono" style="margin-top:12px">${esc(rawOf(s))}</div>${earlierBody(s)}`;
   return `<div class="tabs" role="tablist">${tab('source', 'Conversation')}${subs.length ? tab('subs', `Subagents<span class="n">${subs.length}</span>`) : ''}${tab('also', `Also In ${esc(effortById(effort).name)}<span class="n">${others.count}</span>`)}
-      ${on !== 'source' ? '' : `<span class="tools">${s.lastReply ? `<button class="btn" data-act="copyReply" data-id="${s.id}" title="Copy the response as it was written">Copy</button><button class="btn" data-act="handoffOpen" data-id="${s.id}" title="Send this response to another session, wrapped in a handoff of yours">Send To…</button>` : ''}
+      ${on !== 'source' ? '' : `<span class="tools">${s.lastReply && outs.length ? `<button class="btn" data-act="copyReply" data-id="${s.id}" title="Copy the ${outs.length > 1 ? 'last of the response' : 'response'} as it was written" ${replyCopying.has(s.id) ? 'disabled' : ''}>${replyCopying.has(s.id) ? 'Copying…' : 'Copy'}</button><button class="btn" data-act="handoffOpen" data-id="${s.id}" title="Send ${outs.length > 1 ? 'the last of this response' : 'this response'} to another session, wrapped in a handoff of yours">Send To…</button>` : ''}
         <span class="seg" role="group" aria-label="How the response is shown"><button class="${state.sourceRaw ? '' : 'on'}" data-act="sourceRaw" data-on="0">Rendered</button><button class="${state.sourceRaw ? 'on' : ''}" data-act="sourceRaw" data-on="1">Raw</button></span></span>`}</div>
     <div class="tabbody">${on === 'also' ? others.html : on === 'subs' ? subsBody(s.id, subs, false, s.used) : source()}</div>`;
 }
@@ -2900,13 +3109,13 @@ function answerBox(s, it) {
   const terminal = `<span class="mono">${esc(shortPath(s.cwd))}</span>`;
   if (s.pending) return pendingBox(s);
   if (s.waitingFor === 'permission prompt') return `<div class="none">Slorp was not shown this permission prompt, so answer it in the session's terminal: ${terminal}</div>`;
-  if (!s.canReply) return `<div class="none">This session isn't running the Slorp mod, so ${it ? `answer it in its terminal: ${terminal}` : 'it can be watched but not replied to.'}</div>`;
+  if (!s.canReply) return `<div class="none">${s.agent === 'codex' ? 'Slorp is not connected to Codex just now' : 'This session isn\'t running the Slorp mod'}, so ${it ? `answer it in its terminal: ${terminal}` : 'it can be watched but not replied to.'}</div>`;
   const box = it ? `item-${it.id}` : `live-${s.id}`;
   const quick = (it ? it.replies : []).map(r => `<button class="btn" data-act="liveSuggest" data-id="${it.id}" data-text="${esc(r)}">${esc(r)}</button>`).join('');
   const asks = pullAsks(pullOf(s), box);
   return `${quick || asks ? `<div class="replies">${quick}${asks}</div>` : ''}
     <textarea data-keep="${box}" placeholder="${it ? 'Reply to this session…' : 'Say something to this session…'}"></textarea>
-    <div class="send"><span>${quick || asks ? `${quick ? spark : ''}Suggestions fill the box; nothing is sent until you press Send.` : 'Arrives as your next message once the session is idle.'}</span>
+    <div class="send"><span>${quick || asks ? `${quick ? spark : ''}Suggestions fill the box; nothing is sent until you press Send.` : (s.agent === 'codex' ? 'Sent as soon as you press Send; if the session is working, it joins what it is doing.' : 'Arrives as your next message once the session is idle.')}</span>
     <button class="btn go" data-act="${it ? 'liveItemSend' : 'liveSend'}" data-id="${it ? it.id : s.id}">Send</button></div>`;
 }
 
@@ -2925,7 +3134,7 @@ function sessionPage(s, it, stands) {
     : s.pending ? `<div class="label" style="margin-bottom:10px">${s.pending.question || askedQuestions(s.pending) ? 'Waiting for Your Answer' : 'Waiting for Your Permission'}</div>`
     : s.canReply ? '<div class="label">Say Something to It</div>' : '';
   return `<div class="inner">
-    ${pageHead(s.effort, s.label, `${s.effortVia === 'guess' ? `<span>${spark}filed by the model</span>` : ''}`, `${kindBadge(s.agent)}${roleChip(s)}${pullChip(s, true)}`, `${s.model ? `<span>${runsOn(s)}</span>` : ''}${contextUse(s)}${stands}`)}
+    ${pageHead(s.effort, s.label, `${s.effortVia === 'guess' ? `<span>${spark}filed by the model</span>` : ''}`, `${kindBadge(s.agent)}${roleChip(s)}${pullChip(s, true)}${runChip(s)}`, `${s.model ? `<span>${runsOn(s)}</span>` : ''}${contextUse(s)}${stands}`)}
     <div class="titled">${renaming === s.id
       ? `<form class="rename" data-form="name" data-id="${s.id}"><input name="name" data-keep="name-${s.id}" value="${esc(s.label)}" maxlength="80" placeholder="Leave empty to go back to its own title" aria-label="Name for this session">
           <button class="btn go">Save</button><button type="button" class="btn" data-act="renameCancel">Cancel</button></form>`
@@ -2948,7 +3157,7 @@ function sessionSide(s, summary, stale, key) {
 }
 
 function liveItemDetail(it) {
-  return it.feed ? feedItemDetail(it) : sessionPage(it.session, it, `<span>${ago(ageOf(it))}</span><span class="tag ${it.urgency}">${it.urgency}</span>`);
+  return it.run ? runItemDetail(it) : it.feed ? feedItemDetail(it) : sessionPage(it.session, it, `<span>${ago(ageOf(it))}</span><span class="tag ${it.urgency}">${it.urgency}</span>`);
 }
 
 function connect() {
@@ -2956,6 +3165,7 @@ function connect() {
   refresh(true);
   const events = new EventSource('/api/events');
   events.onmessage = () => refresh(false);
+  events.addEventListener('say', e => heardSay(JSON.parse(e.data)));
   events.onerror = () => { if (live && !isOffline) { isOffline = true; render(); } };
 }
 
@@ -3009,7 +3219,7 @@ function promptBox(s) {
     const ready = selectionsFor(p, qs).every(a => a.length);
     return `${questionBox(qs, p)}<div class="replies" style="margin-top:12px">
       <button class="btn go" data-act="liveAnswer" data-id="${p.id}" ${ready ? '' : 'disabled'}>Send Answer</button>
-      ${p.ordered ? `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Dismiss</button>` : ''}
+      ${p.ordered && !p.noDismiss ? `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Dismiss</button>` : ''}
       <span class="none" style="align-self:center">${ready ? 'The terminal is asking too; whichever you answer first decides.' : `Answer ${qs.length === 1 ? 'the question' : 'each question'}${p.ordered && qs.some(q => q.custom) ? ' using the options or your own text.' : '. To type something else, answer in the terminal.'}`}</span></div>`;
   }
   if (qs) return questionBox(qs) + inTerminal;
@@ -3018,9 +3228,9 @@ function promptBox(s) {
   if (!p.answerable) return `${what}<div class="none">Answer this one in the session's terminal.</div>`;
   return `${what}<div class="replies">
       <button class="btn go" data-act="livePermit" data-id="${p.id}" data-behavior="allow">Allow Once</button>
-      <button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Deny</button>
-      <span class="none" style="align-self:center">The terminal is asking too; whichever you answer first decides.</span></div>
-    <textarea data-keep="deny-${p.id}" placeholder="If you deny, you can tell it why…" style="display:block;width:100%;min-height:44px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);resize:vertical"></textarea>`;
+      ${p.noDeny ? '' : `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">${esc(p.denyLabel || 'Deny')}</button>`}
+      <span class="none" style="align-self:center">${p.noDeny ? 'To deny it, answer in the terminal. ' : ''}The terminal is asking too; whichever you answer first decides.</span></div>
+    ${p.noDenyNote ? '' : `<textarea data-keep="deny-${p.id}" placeholder="If you deny, you can tell it why…" style="display:block;width:100%;min-height:44px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);resize:vertical"></textarea>`}`;
 }
 
 /* What a session's row says under its name: what it waits on, else the model's line on it, else what the user last said. */
@@ -3121,6 +3331,7 @@ async function launchSession(path, body, done) {
     const err = new Error(`Request failed (${res.status}): ${message}`);
     if (typeof result?.sessionId === 'string' && result.sessionId.trim()) err.sessionId = result.sessionId;
     if (['pending', 'unknown'].includes(result?.outcome)) err.outcome = result.outcome;
+    if (typeof result?.code === 'string') err.code = result.code;
     throw err;
   }
   const result = text ? JSON.parse(text) : {};
@@ -3128,14 +3339,14 @@ async function launchSession(path, body, done) {
   await refresh(true);
   if (result.sessionId) { state.actSel = result.sessionId; go('sessions'); save(); render(); }
 }
-async function reopenSession(id) {
+async function reopenSession(id, startRuntime = false) {
   const s = archive.find(s => s.id === id);
   if (!s || !lifecycleCap(s.agent, 'resume') || reopening.has(id)) return;
-  const prompt = document.querySelector(`[data-keep="resume-${CSS.escape(id)}"]`)?.value.trim();
+  const prompt = document.querySelector(`[data-keep="resume-${CSS.escape(id)}"]`)?.value.trim() ?? resumeAttempts.get(id)?.body.prompt;
   reopening.add(id); render();
   try {
-    let body = prompt ? { prompt } : {};
-    if (s.agent === 'opencode') {
+    let body = { ...(prompt ? { prompt } : {}), ...(startRuntime ? { startRuntime: true } : {}) };
+    if (s.agent !== 'claude') {
       const previous = resumeAttempts.get(id);
       const attempt = { ...identifiedLaunch(previous, body), endedAt: s.endedAt, liveObserved: previous?.liveObserved || false };
       resumeAttempts.set(id, attempt); body = attempt.body;
@@ -3145,7 +3356,10 @@ async function reopenSession(id) {
       toast('Reopened in the background');
     });
   } catch (err) {
-    if (s.agent === 'opencode' && err.sessionId) {
+    if (err.code === 'runtime_absent') {
+      resumeAttempts.delete(id);
+      toast('Codex is not running. Started from here, Slorp is the first to connect to its app server, so every session on it carries Slorp\'s name until it restarts.', () => reopenSession(id, true), 'Start Codex and Reopen');
+    } else if (s.agent !== 'claude' && err.sessionId) {
       partialResume = { sessionId: err.sessionId, message: err.message, outcome: err.outcome, resume: true, prompt };
       modal = 'resumeError'; modalFocus = true;
     } else toast(`Could not reopen session: ${err.message}. Try again.`);
@@ -3156,7 +3370,7 @@ function closedPage(a) {
   const doc = archiveDocs[a.id], cmd = a.agent === 'claude' && capabilities.claude?.resumeCommand === undefined ? resumeCommand(a) : '';
   const ran = a.startedAt ? `<span>open for ${span((new Date(a.endedAt) - new Date(a.startedAt)) / 60000)}</span>` : '';
   return `<div class="inner">
-    ${pageHead(a.effort, a.label, '', a.agent ? kindBadge(a.agent) : '', `${stat('done', `closed ${ago(minsSince(a.endedAt))}`)}${ran}${a.cwd ? `<span class="mono" title="${esc(a.cwd)}">${esc(shortPath(a.cwd))}</span>` : ''}`)}
+    ${pageHead(a.effort, a.label, '', `${a.agent ? kindBadge(a.agent) : ''}${runChip(a)}`, `${stat('done', `closed ${ago(minsSince(a.endedAt))}`)}${ran}${a.cwd ? `<span class="mono" title="${esc(a.cwd)}">${esc(shortPath(a.cwd))}</span>` : ''}`)}
     <h1>${esc(a.label)}</h1>
     ${a.title && state.fluent ? `<p class="subt">${spark}${esc(a.title)}</p>` : ''}
     ${lifecycleCap(a.agent, 'resume') || lifecycleCap(a.agent, 'resumeCommand') ? `<div class="need"><div class="label">Pick It Back Up</div>
@@ -3939,7 +4153,8 @@ function profileSays(p) {
   const named = (list, v) => v && list.find(([id]) => id === v)?.[1];
   const e = openEfforts().find(x => x.id === p.effort), r = knowledge.roles.find(x => x.id === p.role), w = p.dir && workspaceAt(p.dir);
   const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`]
-    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant] : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`];
+    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant]
+    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`] : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`];
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -3955,7 +4170,7 @@ function profileEdit(p) {
   return `<div class="pedit">
     ${setting('Name', 'What the profile is called where it is chosen.', `<input data-change="profileSet" ${at} data-key="name" data-keep="profile-${p.id}-name" value="${esc(p.name)}" maxlength="60" required autocomplete="off" aria-label="Profile name">`)}
     ${setting('Default', 'Whether the New Session dialog opens with this profile. Only one profile is the default.', onOff('default', 'Default profile'))}
-    ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['local', local || 'Local Model']], 'What a session runs on'))}
+    ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ...(capabilities.codex ? [['codex', 'Codex']] : []), ['local', local || 'Local Model']], 'What a session runs on'))}
     ${setting('Directory', 'Where a session starts, unless it is started from an effort that has a directory of its own. Left open, it is chosen when the session is started.', knowledge.workspaces.length
       ? `<span class="pick"><select class="btn" data-change="profileSpace" ${at} aria-label="Profile workspace">${workspaceChoices(choice, `<option value="" ${choice ? '' : 'selected'}>Left Open</option>`)}</select>${choice === OTHER_DIR ? typed : ''}</span>` : typed)}
     ${setting('Effort', 'The effort a session is filed under, unless it is started from another.', pick('effort', 'Profile effort', [['', 'No Effort']].concat(openEfforts().map(e => [e.id, e.name]))))}
@@ -3965,6 +4180,8 @@ function profileEdit(p) {
         + setting('Effort Level', 'How hard it thinks. Default leaves it to Claude Code.', pick('effortLevel', 'Profile effort level', START_EFFORTS))
       : p.engine === 'local' ? setting('Thinking', 'Whether the local model thinks before it answers.', onOff('thinking', 'Thinking'))
         + setting('Temperature', 'From 0 to 2. Left empty, it is the model\'s own.', `<input type="number" min="0" max="2" step="0.05" data-change="profileSet" ${at} data-key="temperature" data-keep="profile-${p.id}-temperature" value="${esc(p.temperature ?? '')}" placeholder="The model's own" aria-label="Profile temperature">`)
+      : p.engine === 'codex' ? setting('Codex Model', 'The model the session runs on, as Codex names it. Left empty, Codex chooses.', `<input class="mono" data-change="profileSet" ${at} data-key="codexModel" data-keep="profile-${p.id}-codexModel" value="${esc(p.codexModel || '')}" placeholder="Codex's own" spellcheck="false" autocomplete="off" aria-label="Profile Codex model">`)
+        + setting('Reasoning Effort', 'How hard it thinks. Default leaves it to Codex.', pick('codexEffort', 'Profile reasoning effort', CODEX_EFFORTS))
       : profileOpenCode(p, at)}
   </div>`;
 }
@@ -4005,7 +4222,8 @@ function profilesBody() {
 }
 
 /* The handoffs: messages that carry what one session last said to another. What a handoff's text names between
-   double braces is filled in from the session it is sent from; anything else in braces is left as written. */
+   double braces is filled in from the session it is sent from, and a phrase it names as phrases.name with that
+   phrase's text; anything else in braces is left as written, and nothing filled in is filled in again. */
 const HANDOFF_VARS = [
   ['response', 'what the session last said', s => s.lastReply || ''],
   ['prompt', 'what you last said to it', s => s.lastPrompt || ''],
@@ -4015,7 +4233,10 @@ const HANDOFF_VARS = [
 ];
 const HANDOFF_STARTER = 'Another session has finished its work. Please review it and report what you find:\n\n---\n{{response}}\n---';
 const handoffById = id => knowledge.handoffs.find(h => h.id === id);
-const handoffText = (text, s) => text.replace(/\{\{\s*(\w+)\s*\}\}/g, (all, name) => { const v = HANDOFF_VARS.find(([k]) => k === name); return v ? v[2](s) : all; });
+const handoffText = (text, s) => text.replace(/\{\{\s*(\w+(?:\.\w+)?)\s*\}\}/g, (all, name) => {
+  const p = knowledge.phrases.find(x => `phrases.${x.name}` === name), v = HANDOFF_VARS.find(([k]) => k === name);
+  return p ? p.text : v ? v[2](s) : all;
+});
 /* Adds a handoff with a message to start from, and opens it to be edited. */
 function addHandoff(name, done) {
   return fetch('/api/handoffs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, text: HANDOFF_STARTER }) })
@@ -4031,7 +4252,8 @@ function handoffForm(h) {
   return `<form class="prompt handoff" data-form="handoff" data-id="${h.id}">
       <input name="name" data-keep="handoff-${h.id}-name" value="${esc(h.name)}" maxlength="60" required autocomplete="off" aria-label="Handoff name">
       <textarea name="text" class="mono" data-keep="handoff-${h.id}-text" maxlength="20000" spellcheck="false" required aria-label="Handoff message">${esc(h.text)}</textarea>
-      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}.</span><span><button class="btn go">Save</button></span></div>
+      <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}. In a workflow, <code class="mono">{{input}}</code> is what its run was started with, as is <code class="mono">{{prompt}}</code> in its opening handoff.${knowledge.phrases.length
+        ? ` ${listOf(knowledge.phrases.map(p => `<code class="mono">{{phrases.${esc(p.name)}}}</code>`))} ${knowledge.phrases.length === 1 ? 'is the phrase' : 'are the phrases'} above.` : ''}</span><span><button class="btn go">Save</button></span></div>
     </form>`;
 }
 function handoffsBody() {
@@ -4047,6 +4269,708 @@ function handoffsBody() {
     <form class="add" data-form="handoffs"><input name="name" data-keep="handoffs-name" placeholder="Name, such as Review Request" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Handoff</button></form>`;
 }
 
+/* The phrases: lines of text a handoff asks a session to end its response with, each named in a handoff's text
+   as {{phrases.name}}. */
+const phraseById = id => knowledge.phrases.find(p => p.id === id);
+/* Adds a phrase, and says why when the service would not have it. */
+function addPhrase(name, text, done) {
+  return fetch('/api/phrases', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, text }) })
+    .then(async res => {
+      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+      if (done) done();
+      refresh(true);
+    }).catch(serviceSaid);
+}
+/* Removes a phrase, and says why when the service would not. */
+function removePhrase(id) {
+  fetch(`/api/phrases/${id}`, { method: 'DELETE' })
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); toast('Removed'); })
+    .catch(serviceSaid)
+    .finally(() => refresh(true));
+}
+/* The boxes a phrase is edited in, kept when Save is pressed. */
+function phraseForm(p) {
+  return `<form class="prompt handoff" data-form="phrase" data-id="${p.id}">
+      <input name="name" class="mono" data-keep="phrase-${p.id}-name" value="${esc(p.name)}" maxlength="40" required spellcheck="false" autocomplete="off" aria-label="Phrase name">
+      <input name="text" data-keep="phrase-${p.id}-text" value="${esc(p.text)}" required spellcheck="false" autocomplete="off" aria-label="Phrase text">
+      <div class="send"><span>A name is lower-case letters, digits and underscores, starting with a letter. The text is one line.</span><span><button class="btn go">Save</button></span></div>
+    </form>`;
+}
+function phrasesBody() {
+  if (!phraseById(state.phraseSel)) state.phraseSel = null;
+  const cards = knowledge.phrases.map(p => {
+    const open = state.phraseSel === p.id;
+    return `<div class="card profile" data-phrase="${p.id}"><span class="glyph">${esc(p.name[0].toUpperCase())}</span>
+      <div class="body"><div class="nm mono">{{phrases.${esc(p.name)}}}</div><div class="why">${esc(p.text)}</div></div>
+      <span class="does"><button class="btn" data-act="phraseSel" data-id="${p.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button></span>
+      <button class="x" data-act="phraseRemove" data-id="${p.id}" title="Remove" aria-label="Remove">×</button></div>${open ? phraseForm(p) : ''}`;
+  }).join('');
+  return `${cards || '<div class="none">No phrases yet. Add one with a name and the line it stands for.</div>'}
+    <form class="add" data-form="phrases"><input name="name" class="mono" data-keep="phrases-name" placeholder="Name, such as changes_required" maxlength="40" required spellcheck="false" autocomplete="off" aria-label="New phrase name">
+    <input name="text" data-keep="phrases-text" placeholder="Text, such as CHANGES REQUIRED" required spellcheck="false" autocomplete="off" aria-label="New phrase text"><button class="btn go">Add Phrase</button></form>`;
+}
+
+/* ───────────────────────── Workflows ───────────────────────── */
+
+/* The canvas a workflow is drawn on, a node's card, an end's and an edge's chip, in pixels. */
+const WF_W = 1800, WF_H = 1100, NODE_W = 196, NODE_H = 72, END_W = 168, END_H = 52, CHIP_H = 22, CHIP_MAX = 380;
+const WF_LEDE = 'A workflow is sessions joined by handoffs. Each node starts a session from a profile, and each edge carries what one session last said on to another, wrapped in a handoff, always or only when the response ends with a phrase. An edge goes on its own so many times, and then asks you or stops.';
+/* What the check says of each workflow, by its id, as the service last said. */
+let problems = {};
+/* The workflows changed here, by id, each drawn in place of the service's copy until a read of the service begun
+   after its last save was answered is in: the latest whole, whether a save of it is under way and another is to
+   follow, the problems the last save was answered with, and the read after which the service's copy is drawn. */
+const wfLocal = {};
+/* What the pointer holds on the canvas, which the canvas is drawn from so that a redraw in the middle draws the
+   same: a node being moved and where to, or an edge being drawn from a node, with where the pointer is and the card
+   it is over. wfPress is a card pressed and not yet moved. */
+let wfDrag = null, wfPress = null;
+/* What has the keyboard once the page is drawn: a selector, and whether the text in it is selected. */
+let wfFocus = null;
+
+const workflows = () => (knowledge.workflows || []).map(w => wfLocal[w.id]?.w || w);
+const workflowOf = id => workflows().find(w => w.id === id);
+const wfProblems = w => wfLocal[w.id]?.problems || problems[w.id] || [];
+const wfNewId = (prefix, list) => { let i = list.length + 1; while (list.some(x => x.id === prefix + i)) i++; return prefix + i; };
+const wfInt = (v, most) => Math.max(0, Math.min(most, Math.round(+v) || 0));
+/* The size of a node's card, which is smaller for an end. */
+const wfSize = n => n?.end ? { w: END_W, h: END_H } : { w: NODE_W, h: NODE_H };
+const wfClamp = (x, y, n) => { const s = wfSize(n); return { x: Math.max(0, Math.min(WF_W - s.w, Math.round(x))), y: Math.max(0, Math.min(WF_H - s.h, Math.round(y))) }; };
+/* Where a node's card is: where it is being dragged to, or where it is kept. */
+const wfAt = n => wfDrag?.node === n.id ? wfClamp(wfDrag.x, wfDrag.y, n) : wfClamp(n.x, n.y, n);
+const wfCentre = n => { const p = wfAt(n), s = wfSize(n); return { x: p.x + s.w / 2, y: p.y + s.h / 2, w: s.w, h: s.h }; };
+const wfLabel = n => n?.label || 'Unnamed Node';
+/* What an end is, in a word, and its mark: a tick for success and a cross for failure. */
+const wfEndKind = n => n.end === 'failure' ? 'Failure' : 'Success';
+const wfEndMark = n => `<i class="wk" aria-hidden="true">${n.end === 'failure' ? '✕' : '✓'}</i>`;
+const wfThing = pick => `#wf${pick.kind === 'node' ? 'n' : 'c'}-${CSS.escape(pick.id)}`;
+/* What a profile runs on, and the model where it names one. */
+const profileOn = p => p.engine === 'local' ? [localName() || 'Local model'] : [KINDS[p.engine] || KINDS.claude,
+  p.engine === 'opencode' ? p.opencodeModel : p.engine === 'codex' ? p.codexModel : START_MODELS.find(([v]) => v && v === p.model)?.[1]].filter(Boolean);
+/* What an edge's chip says: its handoff, the phrase it waits on, and how often it goes on its own before it asks or
+   stops; in a run, from the run's own copies, and how often it has gone against that. An edge into an end says
+   its closing handoff where it has one, and its phrase or Always. */
+const wfChipText = (e, run, w) => {
+  const k = run || knowledge, h = k.handoffs.find(x => x.id === e.handoff), p = k.phrases.find(x => x.id === e.when);
+  if (w.nodes.find(n => n.id === e.to)?.end) return [h?.name || (e.handoff ? 'Handoff gone' : ''), p?.name || (e.when ? 'Phrase gone' : 'Always')].filter(Boolean).join(' · ');
+  return [h?.name || (e.handoff ? 'Handoff gone' : 'No handoff'), p?.name || (e.when ? 'Phrase gone' : ''),
+    run ? `${run.sent?.[e.id] || 0} / ${e.limit}` : `${e.limit}× then ${e.then === 'stop' ? 'stop' : 'ask'}`].filter(Boolean).join(' · ');
+};
+let wfMeasure = null;
+const wfN = v => Math.round(v * 10) / 10;
+/* Where a line from the centre of a card towards a point leaves the card, just outside its border. */
+function wfBorder(c, tx, ty) {
+  const l = Math.hypot(tx - c.x, ty - c.y), dx = l < 1 ? 1 : (tx - c.x) / l, dy = l < 1 ? 0 : (ty - c.y) / l;
+  const t = Math.min((c.w / 2 + 3) / Math.max(Math.abs(dx), 1e-9), (c.h / 2 + 3) / Math.max(Math.abs(dy), 1e-9));
+  return { x: c.x + dx * t, y: c.y + dy * t };
+}
+/* Where each edge of a workflow is drawn, by its id: its curve and the centre of its chip. An edge between two cards
+   runs from border to border, and the edges between the same two nodes, either way, bow apart just far enough that
+   their chips do not meet. An edge from a node to itself is a loop above its card, and the loops stack. Chips of
+   other edges that would meet are then moved apart, up and down, and every chip is kept on the canvas. */
+function wfGeometry(w, run) {
+  const byId = Object.fromEntries(w.nodes.map(n => [n.id, n])), probs = run ? wfHeldAt(run).edge : wfProblems(w), groups = {}, out = {}, wide = {};
+  wfMeasure ||= document.createElement('canvas').getContext('2d');
+  wfMeasure.font = `500 11.5px ${getComputedStyle(document.body).fontFamily}`;
+  for (const e of w.edges) if (byId[e.from] && byId[e.to]) {
+    (groups[[e.from, e.to].sort().join('\n')] ||= []).push(e);
+    wide[e.id] = Math.min(CHIP_MAX, Math.ceil(wfMeasure.measureText(wfChipText(e, run, w)).width) + 22 + (probs.some(p => p.edge === e.id) ? 16 : 0));
+  }
+  for (const [key, list] of Object.entries(groups)) {
+    const [a, b] = key.split('\n');
+    if (a === b) {
+      const p = wfAt(byId[a]), cx = p.x + wfSize(byId[a]).w / 2, top = p.y - 2;
+      list.forEach((e, i) => {
+        const h = 34 + i * (CHIP_H + 8), spread = 24 + i * 10, rise = wfN(top - h * 4 / 3);
+        out[e.id] = { d: `M${cx - 18} ${top}C${cx - 18 - spread} ${rise} ${cx + 18 + spread} ${rise} ${cx + 18} ${top}`, x: cx, y: top - h };
+      });
+      continue;
+    }
+    const ca = wfCentre(byId[a]), cb = wfCentre(byId[b]), l = Math.hypot(cb.x - ca.x, cb.y - ca.y) || 1, nx = (ca.y - cb.y) / l, ny = (cb.x - ca.x) / l;
+    const most = Math.max(...list.map(e => wide[e.id]));
+    const apart = Math.min(Math.abs(nx) > 0.01 ? (most + 10) / Math.abs(nx) : Infinity, Math.abs(ny) > 0.01 ? (CHIP_H + 16) / Math.abs(ny) : Infinity);
+    list.forEach((e, i) => {
+      const o = (i - (list.length - 1) / 2) * apart, qx = (ca.x + cb.x) / 2 + 2 * o * nx, qy = (ca.y + cb.y) / 2 + 2 * o * ny;
+      const s = wfBorder(wfCentre(byId[e.from]), qx, qy), t = wfBorder(wfCentre(byId[e.to]), qx, qy);
+      out[e.id] = { d: `M${wfN(s.x)} ${wfN(s.y)}Q${wfN(qx)} ${wfN(qy)} ${wfN(t.x)} ${wfN(t.y)}`, x: wfN((s.x + 2 * qx + t.x) / 4), y: (s.y + 2 * qy + t.y) / 4 };
+    });
+  }
+  const ids = Object.keys(out);
+  for (let pass = 0, moved = true; moved && pass < 8; pass++) {
+    moved = false;
+    ids.forEach((a, i) => ids.slice(i + 1).forEach(b => {
+      const dy = out[b].y - out[a].y, short = CHIP_H + 4 - Math.abs(dy);
+      if (short <= 0 || Math.abs(out[b].x - out[a].x) >= (wide[a] + wide[b]) / 2 + 4) return;
+      const push = (dy < 0 ? -short : short) / 2;
+      out[a].y -= push; out[b].y += push; moved = true;
+    }));
+  }
+  for (const id of ids) {
+    out[id].x = wfN(Math.max(wide[id] / 2, Math.min(WF_W - wide[id] / 2, out[id].x)));
+    out[id].y = wfN(Math.max(CHIP_H / 2, Math.min(WF_H - CHIP_H / 2, out[id].y)));
+  }
+  return out;
+}
+/* The line drawn while an edge is drawn from a card: to the border of another card the pointer is over, or to the pointer. */
+function wfBand(w) {
+  const from = wfDrag?.edge && w.nodes.find(n => n.id === wfDrag.edge);
+  if (!from || !wfDrag.moved) return '';
+  const c = wfCentre(from), over = wfDrag.over !== from.id && w.nodes.find(n => n.id === wfDrag.over);
+  const to = over ? wfBorder(wfCentre(over), c.x, c.y) : { x: wfDrag.x, y: wfDrag.y }, s = wfBorder(c, to.x, to.y);
+  return `M${wfN(s.x)} ${wfN(s.y)}L${wfN(to.x)} ${wfN(to.y)}`;
+}
+const wfLevel = list => list.some(p => p.level === 'error') ? 'err' : list.length ? 'warn' : '';
+const wfMark = (level, said = '') => level ? `<i class="wmark ${level}" role="img" aria-label="${level === 'err' ? 'Error' : 'Warning'}" ${said ? `title="${esc(said)}"` : ''}>!</i>` : '';
+/* The canvas: the curves beneath, and the cards and chips over them. A run is drawn from its own graph, and
+   cannot be changed there: each card opens its node's session, and a chip opens what is held on its edge. An end
+   has no handle to draw an edge from. */
+function wfCanvas(w, run) {
+  const g = wfGeometry(w, run), probs = run ? [] : wfProblems(w), pick = run ? null : state.wfPick, about = (key, id) => probs.filter(p => p[key] === id);
+  const held = run && wfHeldAt(run), heldOn = (key, id) => held ? held[key].filter(h => h[key] === id) : [];
+  const via = new Set(run ? wfAtWork(run).flatMap(id => run.nodes[id].message?.via || []).concat((run.reached || []).map(x => x.edge).filter(Boolean)) : []);
+  const tint = e => !via.has(e.id) ? '' : w.nodes.find(n => n.id === e.to)?.end === 'failure' ? 'bad' : 'via';
+  const picked = (kind, id) => pick?.kind === kind && pick.id === id;
+  const drawn = w.edges.filter(e => g[e.id]), named = id => wfLabel(w.nodes.find(n => n.id === id));
+  const markers = ['none', 'warn', 'err', 'sel', 'band', 'held', 'via', 'bad'].map(k => `<marker id="wfm-${k}" class="${k}" viewBox="0 0 10 8" refX="9.5" refY="4" markerWidth="11" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 4L0 8z"/></marker>`).join('');
+  const paths = drawn.map(e => {
+    const level = heldOn('edge', e.id).length ? 'held' : tint(e) || wfLevel(about('edge', e.id)), sel = picked('edge', e.id);
+    return `<path id="wfe-${esc(e.id)}" class="wedge ${level} ${sel ? 'sel' : ''}" d="${g[e.id].d}" marker-end="url(#wfm-${sel ? 'sel' : level || 'none'})"/>`;
+  }).join('');
+  const cards = w.nodes.map(n => {
+    if (run) return wfRunCard(run, n, heldOn('node', n.id));
+    const p = wfAt(n), mine = about('node', n.id), level = wfLevel(mine), sel = picked('node', n.id), prof = profileById(n.profile);
+    if (n.end) return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm">${wfEndKind(n)}</span></button>`;
+    const runs = prof ? profileOn(prof).join(' · ') : n.profile ? 'Its profile is gone' : 'No profile';
+    const tags = (n.id === w.entry ? '<span class="tag entry">Entry</span>' : '') + (n.gather ? '<span class="tag whenever">Gathers</span>' : '');
+    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
+  }).join('');
+  const chips = drawn.map(e => {
+    const mine = about('edge', e.id), sel = picked('edge', e.id), text = wfChipText(e, run, w), where = `left:${g[e.id].x}px;top:${g[e.id].y}px`, title = `${named(e.from)} to ${named(e.to)}: ${text}`;
+    if (run) {
+      const h = heldOn('edge', e.id)[0];
+      return h ? `<button id="wfc-${esc(e.id)}" class="wchip held" data-act="wfHeld" data-run="${esc(run.id)}" data-held="${esc(h.id)}" style="${where}" title="${esc(`${title}. ${HELD[h.kind]?.[0] || 'Held'}`)}">${wfHeldMark(h)}${esc(text)}</button>`
+        : `<span id="wfc-${esc(e.id)}" class="wchip ${tint(e)}" style="${where}" title="${esc(title)}">${esc(text)}</span>`;
+    }
+    return `<button id="wfc-${esc(e.id)}" class="wchip ${wfLevel(mine)} ${sel ? 'sel' : ''}" data-act="wfEdge" data-id="${esc(e.id)}" style="${where}" title="${esc(title)}" aria-pressed="${sel}">${wfMark(wfLevel(mine), mine.map(x => x.text).join(' '))}${esc(text)}</button>`;
+  }).join('');
+  return `<div class="wcanvas ${run ? 'run' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px"><svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div>`;
+}
+/* Sets where the cards, curves and chips of the workflow shown are, as the canvas would draw them, without drawing the page. */
+function wfPlace() {
+  const w = workflowOf(state.wfSel), g = w && wfGeometry(w), at = id => document.getElementById(id);
+  if (!g) return;
+  for (const n of w.nodes) {
+    const el = at(`wfn-${n.id}`), p = wfAt(n);
+    if (el) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; el.classList.toggle('drop', wfDrag?.over === n.id && !!wfDrag.moved); }
+  }
+  for (const [id, e] of Object.entries(g)) {
+    at(`wfe-${id}`)?.setAttribute('d', e.d);
+    const chip = at(`wfc-${id}`);
+    if (chip) { chip.style.left = `${e.x}px`; chip.style.top = `${e.y}px`; }
+  }
+  at('wfband')?.setAttribute('d', wfBand(w));
+}
+/* The options for choosing one of a list by id: none first, then the list with the one chosen selected, and that
+   one still offered, as gone, when the list no longer has it. */
+const wfOptions = (none, list, chosen, name = x => x.name) => `<option value="" ${chosen ? '' : 'selected'}>${none}</option>`
+  + list.map(x => `<option value="${esc(x.id)}" ${x.id === chosen ? 'selected' : ''}>${esc(name(x))}</option>`).join('')
+  + (chosen && !list.some(x => x.id === chosen) ? `<option value="${esc(chosen)}" selected>Gone</option>` : '');
+const wfSeg = (act, id, key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button class="${to === cur ? 'on' : ''}" data-act="${act}" data-id="${esc(id)}" data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${name}</button>`).join('')}</span>`;
+/* The check's problems with a workflow, or with one node or edge of it. Each about a node or an edge of the
+   workflow's is a way to it. */
+function wfProblemList(w, only) {
+  const list = wfProblems(w).filter(p => !only || p[only.kind] === only.id);
+  if (!list.length) return only ? '' : '<div class="none">Nothing keeps it from running.</div>';
+  return `<div>${list.map(p => {
+    const kind = p.node ? 'node' : p.edge ? 'edge' : '', said = `${wfMark(p.level === 'error' ? 'err' : 'warn')}<span>${esc(p.text)}</span>`;
+    return kind && !only ? `<button class="wprob" data-act="wfProblem" data-kind="${kind}" data-id="${esc(p[kind])}">${said}</button>` : `<div class="wprob">${said}</div>`;
+  }).join('')}</div>`;
+}
+function wfPanel(w) {
+  const pick = state.wfPick, back = `<button class="back" data-act="wfPick" data-back="1" title="Back to the workflow (Esc)">‹ ${esc(w.name)}</button>`;
+  const n = pick?.kind === 'node' && w.nodes.find(x => x.id === pick.id), e = pick?.kind === 'edge' && w.edges.find(x => x.id === pick.id);
+  if (n?.end) {
+    const at = `data-id="${esc(n.id)}"`;
+    return `${back}<div class="label">End</div>
+      <label><span>Label</span><input data-change="wfNodeSet" ${at} data-key="label" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-label" value="${esc(n.label)}" maxlength="80" placeholder="Such as Approved" autocomplete="off"></label>
+      <div class="field"><span>Kind <i>how a run that reaches it ends</i></span>${wfSeg('wfNodeTo', n.id, 'end', n.end, [['success', 'Success'], ['failure', 'Failure']], 'Kind')}</div>
+      ${wfProblemList(w, { kind: 'node', id: n.id })}
+      <span><button class="btn" data-act="wfNodeRemove" ${at}>Remove End</button></span>`;
+  }
+  if (n) {
+    const at = `data-id="${esc(n.id)}"`;
+    return `${back}<div class="label">Node</div>
+      <label><span>Label</span><input data-change="wfNodeSet" ${at} data-key="label" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-label" value="${esc(n.label)}" maxlength="80" placeholder="Such as Reviewer" autocomplete="off"></label>
+      <label><span>Profile <i>what its session starts on</i></span><select class="btn" data-change="wfNodeSet" ${at} data-key="profile">${wfOptions('No Profile', knowledge.profiles, n.profile, p => `${p.name}${p.default ? ' (default)' : ''}`)}</select></label>
+      <div class="field"><span>Entry <i>where a run's input goes; a workflow has one</i></span>${wfSeg('wfNodeTo', n.id, 'entry', w.entry === n.id ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Entry')}</div>
+      <div class="field"><span>Gathers <i>waits for all that is on its way to it, and takes it as one message</i></span>${wfSeg('wfNodeTo', n.id, 'gather', n.gather ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Gathers')}</div>
+      <select class="btn" data-change="wfLink" ${at} aria-label="Add Handoff To"><option value="" selected disabled>Add Handoff To…</option>${w.nodes.map(x => `<option value="${esc(x.id)}">${esc(wfLabel(x))}${x.id === n.id ? ' (itself)' : ''}</option>`).join('')}</select>
+      ${wfProblemList(w, { kind: 'node', id: n.id })}
+      <span><button class="btn" data-act="wfNodeRemove" ${at}>Remove Node</button></span>`;
+  }
+  if (e) {
+    const at = `data-id="${esc(e.id)}"`, h = handoffById(e.handoff), from = wfLabel(w.nodes.find(x => x.id === e.from)), closing = w.nodes.find(x => x.id === e.to)?.end;
+    return `${back}<div class="label">Edge</div><h2>${esc(from)} to ${e.from === e.to ? 'itself' : esc(wfLabel(w.nodes.find(x => x.id === e.to)))}</h2>
+      <label><span>${closing ? 'Closing Handoff <i>what the response is wrapped in to make the run\'s result</i>' : 'Handoff <i>the message it sends</i>'}</span><select class="btn" data-change="wfEdgeSet" ${at} data-key="handoff">${wfOptions(closing ? 'None, the Response as Written' : 'No Handoff', knowledge.handoffs, e.handoff)}</select></label>
+      ${h ? `<span><button class="link" data-act="wfHandoffText" data-id="${esc(h.id)}">Edit Its Text in Settings</button></span>` : ''}
+      <label><span>When <i>always, or when the response ends with a phrase</i></span><select class="btn" data-change="wfEdgeSet" ${at} data-key="when">${wfOptions('Always', knowledge.phrases, e.when)}</select></label>
+      ${closing ? '' : `<label><span>Goes on Its Own <i>times, from 0 to 20</i></span><input type="number" min="0" max="20" step="1" data-change="wfEdgeSet" ${at} data-key="limit" data-keep="wf-${esc(w.id)}-e-${esc(e.id)}-limit" value="${e.limit}"></label>
+      <div class="field"><span>Then <i>once it has gone that many times</i></span>${wfSeg('wfEdgeTo', e.id, 'then', e.then === 'stop' ? 'stop' : 'ask', [['ask', 'Ask Me'], ['stop', 'Stop']], 'Then')}</div>`}
+      ${wfProblemList(w, { kind: 'edge', id: e.id })}
+      <span><button class="btn" data-act="wfEdgeRemove" ${at}>Remove Edge</button></span>`;
+  }
+  const set = `data-change="wfSet" data-id="${esc(w.id)}"`, errs = wfProblems(w).some(p => p.level === 'error');
+  return `<span class="wgo"><button class="btn go" data-act="wfRunOpen" ${errs ? 'disabled title="Its errors, listed under Problems, keep it from running."' : ''}>Run…</button>${errs ? '<span>Its errors keep it from running.</span>' : ''}</span>
+    <div class="label">Workflow</div>
+    <label><span>Name</span><input ${set} data-key="name" data-keep="wf-${esc(w.id)}-name" value="${esc(w.name)}" maxlength="80" required autocomplete="off"></label>
+    <label><span>What It Is For</span><input ${set} data-key="about" data-keep="wf-${esc(w.id)}-about" value="${esc(w.about || '')}" maxlength="300" placeholder="One line on what it does" autocomplete="off"></label>
+    <label><span>Opening Handoff <i>what a run's input is wrapped in</i></span><select class="btn" ${set} data-key="opening">${wfOptions('None, the Input as Written', knowledge.handoffs, w.opening)}</select></label>
+    <label><span>Ceiling <i>handoffs a run sends before it asks; empty is 50</i></span><input type="number" min="0" max="500" step="1" ${set} data-key="ceiling" data-keep="wf-${esc(w.id)}-ceiling" value="${w.ceiling || ''}" placeholder="50"></label>
+    <span class="bar"><button class="btn" data-act="wfAddNode">${ICONS.plus}Add Node</button><button class="btn" data-act="wfAddEnd">${ICONS.plus}Add End</button></span>
+    <div class="label">Problems</div>${wfProblemList(w)}
+    <span><button class="btn" data-act="wfRemove">Remove Workflow</button></span>`;
+}
+/* What the left of the view lists, top to bottom: each workflow and under it its runs, the latest first and the
+   first few unless all are asked for, then the runs of workflows since removed under the name each had. */
+const RUNS_SHOWN = 5;
+function wfEntries() {
+  const all = workflows(), out = [], of = {};
+  for (const r of runs) (of[r.graph?.id] ||= []).push(r);
+  const add = (id, list) => {
+    const all = state.expanded['wfruns:' + id], cut = list.length > RUNS_SHOWN;
+    list.forEach((r, i) => { if (all || i < RUNS_SHOWN || r.id === state.wfRun) out.push(['r', r.id, r]); });
+    if (cut) out.push(['more', id, list.length]);
+  };
+  for (const w of all) { out.push(['w', w.id, w]); add(w.id, of[w.id] || []); }
+  for (const [id, list] of Object.entries(of)) if (!all.some(w => w.id === id)) { out.push(['gone', id, list[0].graph]); add(id, list); }
+  return out;
+}
+function viewWorkflows() {
+  if (!live) return `<div class="full"><div class="pane detail"><div class="inner"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p>
+    <div class="none">Workflows are run by the Slorp service, which this demo is not connected to.</div></div></div></div>`;
+  const all = workflows(), run = runOf(state.wfRun);
+  if (!run) state.wfRun = null;
+  if (!run && !all.some(w => w.id === state.wfSel)) { state.wfSel = all[0]?.id || null; state.wfPick = null; }
+  const w = run ? run.graph : workflowOf(state.wfSel), pick = state.wfPick;
+  if (pick && (run || !w?.[pick.kind === 'node' ? 'nodes' : 'edges'].some(x => x.id === pick.id))) state.wfPick = null;
+  const rows = wfEntries().map(([kind, id, x]) => kind === 'w'
+    ? `<button class="${id === state.wfSel && !run ? 'on' : ''}" data-act="wfSel" data-id="${esc(id)}">${esc(x.name)}<span title="${plural(x.nodes.length, 'node')}">${wfMark(wfProblems(x).some(p => p.level === 'error') ? 'err' : '', 'It has errors')}${x.nodes.length}</span></button>`
+    : kind === 'r' ? `<button class="wrun ${id === state.wfRun ? 'on' : ''}" data-act="wfRun" data-id="${esc(id)}" title="Began ${esc(wfWhen(x.startedAt, true))}">${esc(wfWhen(x.startedAt))}<span>${wfRunMark(x)}${esc(wfHow(x))}</span></button>`
+    : kind === 'more' ? `<button class="wrun wmore" data-act="expand" data-id="wfruns:${esc(id)}" aria-expanded="${!!state.expanded['wfruns:' + id]}">${state.expanded['wfruns:' + id] ? 'Show Fewer Runs' : `Show All ${x} Runs`}</button>`
+    : `<div class="wgone">${esc(x.name)}<span>removed</span></div>`).join('');
+  const list = `<section class="pane list" data-scroll="wf-list"><div class="kbnav"><div class="label">Workflows</div>${rows || '<p class="gline">No workflows yet.</p>'}</div>${w ? `<div class="wnew"><button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button></div>` : ''}</section>`;
+  if (!w) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner wempty"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p><button class="btn go" data-act="wfNew">${ICONS.plus}New Workflow</button></div></section></div>`;
+  if (run) return `<div class="split narrow">${list}<section class="wf"><div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
+  const on = state.wfPick ? `-${state.wfPick.kind}-${state.wfPick.id}` : '';
+  return `<div class="split narrow">${list}<section class="wf"><div class="wscroll" data-scroll="wf-canvas-${esc(w.id)}">${wfCanvas(w)}</div><aside class="wpanel" data-scroll="wf-panel-${esc(w.id + on)}">${wfPanel(w)}</aside></section></div>`;
+}
+
+/* The runs the service keeps, the latest begun first, each without its texts, and the run just asked for, which is
+   opened once the service lists it. */
+let runs = [], runAwait = null;
+const runOf = id => id ? runs.find(r => r.id === id) : null;
+const wfWhen = (iso, full) => new Date(iso).toLocaleString([], full ? { dateStyle: 'medium', timeStyle: 'short' } : isToday(iso) ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+/* Why a node of a run is stuck, by the reason the service gives: as a card says it, and as the panel does. */
+const STUCK = { interrupted: ['interrupted', 'Its turn was interrupted.'], refused: ['refused', 'Its model refused the turn.'], failed: ['turn failed', 'Its turn failed.'],
+  joined: ['joined', 'Another message joined its turn, so its answer may be to that.'], 'no answer': ['no answer', 'Its turn ended without an answer.'],
+  'waiting on the user': ['waiting on you', 'Its session is waiting on you, with a permission prompt or a question.'], 'session failed': ['session failed', 'Its session failed.'], 'session closed': ['session closed', 'Its session closed.'] };
+/* What each kind of thing a run holds is called, and what the user may do with it. */
+const HELD = { limit: ['Held at Its Limit', 'Send…'], ceiling: ['Held at the Ceiling', 'Send…'], cut: ['Only the End of the Response', 'Send…'], failed: ['Not Sent', 'Try Again…'], phrase: ['Which Phrase?', ''], nowhere: ['Nowhere to Go', ''] };
+/* Whether something a run holds is answered on the run, in place, rather than in the Send To dialog. */
+const wfInPlace = h => h?.kind === 'phrase' || h?.kind === 'nowhere';
+/* Where what a run holds is drawn: on its edge, or on its node when it is a phrase, a response with nowhere to go
+   or a first message that failed. */
+const wfHeldAt = run => ({ edge: run.held.filter(h => h.kind !== 'phrase' && h.edge), node: run.held.filter(h => h.kind === 'phrase' || !h.edge) });
+const wfHeldMark = h => `<i class="wmark held" role="img" aria-label="Held" title="${esc(HELD[h.kind]?.[0] || 'Held')}">${wfInPlace(h) ? '?' : '‖'}</i>`;
+const wfStuckOf = run => run.graph.nodes.filter(n => run.nodes?.[n.id]?.stuck);
+const wfRunMark = r => r.held.length ? wfMark('warn', 'It holds something for you') : wfStuckOf(r).length ? wfMark('err', 'A node is stuck')
+  : r.outcome === 'failure' ? wfMark('err', 'It ended in failure') : r.outcome === 'incomplete' ? wfMark('err', 'It reached no end') : '';
+/* A run's state as the list of runs says it: for a finished run that has an outcome, the end it reached, or incomplete. */
+const wfHow = r => r.state !== 'finished' || !r.outcome ? r.state : r.outcome === 'incomplete' ? 'incomplete' : wfLabel(r.graph.nodes.find(n => n.id === r.end));
+/* The nodes of a running run that are at work: starting, taking a message or in a turn, and not stuck. */
+const wfAtWork = run => run.state !== 'running' ? [] : run.graph.nodes.map(n => n.id).filter(id => ['starting', 'sending', 'working'].includes(run.nodes?.[id]?.state) && !run.nodes[id].stuck);
+/* A node's card in a run: its session's status dot as the session list draws it, how many messages have reached it,
+   what it is doing where its session's status does not say, and why it is stuck when it is. A node at work is marked live.
+   An end's card says whether the run has reached it, and leads to the result. */
+function wfRunCard(run, n, held) {
+  const p = wfClamp(n.x, n.y, n);
+  if (n.end) {
+    const got = !!run.reached?.some(x => x.end === n.id), said = got ? 'reached' : 'not reached';
+    return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${got ? 'reached' : ''}" data-act="wfResult" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${wfEndKind(n)}, ${said}.`)}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b></span><span class="wm">${wfEndKind(n)} · ${said}</span></button>`;
+  }
+  const nr = run.nodes?.[n.id] || { state: 'fresh', entered: 0 }, prof = run.profiles.find(x => x.id === n.profile);
+  const s = nr.session && live.find(x => x.id === nr.session), gone = !s && nr.session && archive.some(a => a.id === nr.session);
+  const [dot, word] = s ? statusOf(s) : gone ? LIVE_STATUS.done : ['', { fresh: 'not started', starting: 'starting', sending: 'sending' }[nr.state] || nr.state];
+  const doing = [nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
+  const stuck = nr.stuck && (STUCK[nr.stuck] || [nr.stuck, nr.stuck]), line = stuck ? `Stuck: ${stuck[0]}` : doing;
+  const entered = `${nr.entered || 0}×`;
+  return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : wfAtWork(run).includes(n.id) ? 'live' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} Entered ${plural(nr.entered || 0, 'time')}.`)}">
+    <span class="wl"><b>${esc(wfLabel(n))}</b>${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
+    <span class="wm ${prof ? '' : 'off'}">${esc(prof ? profileOn(prof).join(' · ') : 'No profile')}</span><span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
+}
+/* The nodes a held thing is from and to: for a message that failed, the node it was going to is the second. */
+function heldEnds(r, h) {
+  const label = id => wfLabel(r.graph.nodes.find(n => n.id === id)), e = h.edge && r.graph.edges.find(x => x.id === h.edge);
+  return h.kind === 'failed' ? [e ? label(e.from) : "the run's input", label(h.node)] : [label(h.node), e ? label(e.to) : ''];
+}
+/* Why something is held, in a sentence. */
+function heldWhy(r, h) {
+  const [from, to] = heldEnds(r, h), why = (h.why || '').replace(/\.$/, ''), e = r.graph.edges.find(x => x.id === h.edge);
+  const times = e?.limit ?? r.sent?.[h.edge] ?? 0;
+  return { limit: `The handoff from ${from} to ${to} has gone ${times} ${times === 1 ? 'time' : 'times'} on its own, as many as it may.`,
+    ceiling: `The run has sent ${r.delivered} ${r.delivered === 1 ? 'handoff' : 'handoffs'}, as many as it may before it asks. Sending this lets it send as many again.`,
+    cut: `The whole of ${from}'s response could not be read${why ? ` (${why})` : ''}, so what would go to ${to} is only the end of it.`,
+    failed: `The message to ${to} could not be sent${why ? `: ${why}` : ''}.`,
+    phrase: `${from}'s response ends with none of the phrases it was asked for. Which was it?`,
+    nowhere: `${from}'s response goes along no edge of the workflow. Where should it go?` }[h.kind] || why;
+}
+/* What a run lost, in a sentence: a handoff that stopped at its limit, or what the user dropped. */
+function wfLost(r, x) {
+  const label = id => wfLabel(r.graph.nodes.find(n => n.id === id)), e = x.edge && r.graph.edges.find(y => y.id === x.edge);
+  if (x.kind === 'limit') return e ? `The handoff from ${label(e.from)} to ${label(e.to)} stopped at its limit.` : '';
+  if (x.kind === 'dropped') return e ? `You dropped what ${label(e.from)} had for ${label(e.to)}.` : `You dropped what was held for ${label(x.node)}.`;
+  return '';
+}
+/* One thing a run holds, in its panel, with what may be done with it: a phrase is answered in place, as is a
+   response with nowhere to go, by an edge out of its node to another, an end, or Drop; the rest open in the Send To
+   dialog or are dropped. An end is reached along the node's edge into it when it has one. */
+function wfHeldRow(r, h) {
+  const at = `data-run="${esc(r.id)}" data-held="${esc(h.id)}"`, [from, to] = heldEnds(r, h), label = id => wfLabel(r.graph.nodes.find(n => n.id === id));
+  const phrases = (h.turn?.asked || []).map(id => r.phrases.find(p => p.id === id)).filter(Boolean);
+  const out = r.graph.edges.filter(e => e.from === h.node), isEnd = id => !!r.graph.nodes.find(n => n.id === id)?.end;
+  const does = h.kind === 'phrase'
+    ? `<span class="bar" role="group" aria-label="Which phrase it ended with" id="wfp-${esc(h.id)}">${phrases.map(p => `<button class="btn" data-act="heldPhrase" ${at} data-phrase="${esc(p.id)}" title="${esc(p.text)}">${esc(p.name)}</button>`).join('')}<button class="btn" data-act="heldPhrase" ${at} data-phrase="">None of These</button></span>`
+    : h.kind === 'nowhere'
+    ? `<span class="bar" role="group" aria-label="Where it goes" id="wfp-${esc(h.id)}">${out.filter(e => !isEnd(e.to)).map(e => `<button class="btn" data-act="heldRoute" ${at} data-edge="${esc(e.id)}">${esc([`To ${e.to === e.from ? 'itself' : label(e.to)}`, r.handoffs.find(x => x.id === e.handoff)?.name].filter(Boolean).join(' · '))}</button>`).join('')}${r.graph.nodes.filter(n => n.end).map(n => { const e = out.find(x => x.to === n.id); return `<button class="btn" data-act="heldRoute" ${at} ${e ? `data-edge="${esc(e.id)}"` : `data-end="${esc(n.id)}"`}>End as ${esc(wfLabel(n))}</button>`; }).join('')}<button class="btn" data-act="heldDrop" ${at}>Drop</button></span>`
+    : `<span class="bar"><button class="btn go" data-act="wfHeld" ${at}>${HELD[h.kind]?.[1] || 'Send…'}</button><button class="btn" data-act="heldDrop" ${at}>Drop</button></span>`;
+  return `<div class="wheld" id="wfh-${esc(h.id)}"><div class="wht">${wfHeldMark(h)}<b>${esc(HELD[h.kind]?.[0] || 'Held')}</b><span>${esc(wfInPlace(h) ? from : `${cap(from)} to ${to}`)}</span></div><p>${esc(heldWhy(r, h))}</p>${does}</div>`;
+}
+/* The texts of the ends each run has reached, by run, read whole from the service as more are reached: the texts,
+   how many ends had been reached when they were read, and why they could not be. */
+const runResults = {}, resultAsked = {};
+function wfResults(r) {
+  const n = r.reached.length, had = runResults[r.id] || {};
+  if (had.n >= n || resultAsked[r.id]) return had;
+  const asked = resultAsked[r.id] = {};
+  fetch(`/api/runs/${encodeURIComponent(r.id)}`)
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
+    .then(whole => { runResults[r.id] = { n: Math.max(n, whole.reached?.length || 0), texts: (whole.reached || []).map(x => x.text) }; })
+    .catch(err => { runResults[r.id] = { n, texts: had.texts, why: err instanceof TypeError ? 'the Slorp service could not be reached' : err.message }; })
+    .finally(() => { if (resultAsked[r.id] === asked) delete resultAsked[r.id]; render(); });
+  return had;
+}
+/* An end a run reached, in its panel: whose response it is, and the result, with Copy. */
+function wfResultRow(r, x, i, read) {
+  const end = r.graph.nodes.find(n => n.id === x.end) || { end: 'success' }, text = read.texts?.[i];
+  return `<div class="wres ${esc(end.end)}" id="wfr-${i}"><div class="wht">${wfEndMark(end)}<b>${esc(wfLabel(end))}</b><span>${esc(`${wfLabel(r.graph.nodes.find(n => n.id === x.node))}'s response`)}</span></div>
+    ${text != null ? `<div class="rawblock wtext">${esc(text)}</div>` : `<div class="none" role="status">${read.why ? `The result could not be read: ${esc(read.why)}.` : 'Reading the result…'}</div>`}
+    <span class="bar"><button class="btn" data-act="copyText" data-text="${esc(text ?? '')}" ${text != null ? '' : 'disabled'}>Copy</button>${text == null && read.why ? `<button class="btn" data-act="wfResultRead" data-id="${esc(r.id)}">Read It Again</button>` : ''}</span></div>`;
+}
+function wfRunPanel(r) {
+  const w = r.graph, saved = workflowOf(w.id), label = id => wfLabel(w.nodes.find(n => n.id === id)), ended = r.state === 'finished' || r.state === 'stopped';
+  const back = saved ? `<button class="back" data-act="wfSel" data-id="${esc(w.id)}" title="Back to the workflow">‹ ${esc(saved.name)}</button>` : '';
+  const out = r.outcome === 'incomplete' ? '<span class="wout">Incomplete</span>' : r.outcome && `<span class="wout ${esc(r.outcome)}">${wfEndMark({ end: r.outcome })}${esc(label(r.end))}</span>`;
+  const read = r.reached?.length ? wfResults(r) : null, lost = r.outcome && r.outcome !== 'success' ? (r.lost || []).map(x => wfLost(r, x)).filter(Boolean) : [];
+  const facts = [['State', `<span class="tag ${r.state === 'running' ? 'awaiting' : 'whenever'}">${esc(r.state)}</span>`], ['Began', esc(wfWhen(r.startedAt, true))],
+    ended && r.endedAt && ['Ended', esc(wfWhen(r.endedAt, true))], out && ['Outcome', out], ['Directory', `<span class="mono">${esc(tilde(r.dir || ''))}</span>`],
+    r.effort && ['Filed Under', esc(effortById(r.effort).name)], ['Handoffs Sent', `${r.delivered} of ${r.ceiling}`]].filter(Boolean);
+  const may = w.nodes.filter(n => r.nodes?.[n.id]?.mayHaveBegun).map(wfLabel);
+  const paused = r.state === 'paused' ? `<div class="none" role="status">Slorp restarted while this run was going, so it was paused. It cannot be continued; its sessions are as their agents kept them.${may.length ? ` A message to ${esc(listOf(may))} may have begun a turn before it stopped.` : ''}</div>` : '';
+  const stuck = w.nodes.filter(n => r.nodes?.[n.id]?.stuck || r.nodes?.[n.id]?.latest).map(n => {
+    const nr = r.nodes[n.id], why = nr.stuck ? (STUCK[nr.stuck]?.[1] || `It is stuck: ${nr.stuck}.`) : "A turn of its session's own has ended since the run's message reached it.";
+    return `<div class="wheld" id="wfs-${esc(n.id)}"><div class="wht">${nr.stuck ? wfMark('err', why) : ''}<b>${esc(wfLabel(n))}</b><span>${nr.stuck ? 'Stuck' : 'Has said more'}</span></div><p>${esc(why)}</p>
+      <span class="bar">${nr.latest ? `<button class="btn go" data-act="wfLatest" data-run="${esc(r.id)}" data-node="${esc(n.id)}" title="Takes what its session last said as the response of its turn, and hands it on">Use Latest Response</button>` : ''}${nr.session ? `<button class="btn" data-act="wfRunNode" data-id="${esc(n.id)}">Open Session</button>` : ''}</span></div>`;
+  }).join('');
+  return `${back}<div class="label">Run</div><h2>${esc(w.name)}</h2>
+    <dl class="wfacts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${paused}
+    ${read ? `<div class="label">Result</div>${r.reached.map((x, i) => wfResultRow(r, x, i, read)).join('')}` : ''}
+    ${lost.length ? `<div class="label">Lost</div><ul class="wlost">${lost.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}
+    <div class="label">Held for You</div>${r.held.length ? r.held.map(h => wfHeldRow(r, h)).join('') : '<div class="none">Nothing is held.</div>'}
+    ${stuck ? `<div class="label">Stuck</div>${stuck}` : ''}
+    ${r.state === 'running' || r.state === 'paused' ? `<span><button class="btn" data-act="wfStop" data-id="${esc(r.id)}">Stop Run</button></span>` : ''}`;
+}
+/* Shows a run on the canvas. */
+function selectRun(id) {
+  const r = runOf(id);
+  if (!r) return;
+  state.wfRun = id; state.wfSel = r.graph.id; state.wfPick = null;
+  go('workflows');
+}
+/* Goes to what a run's item under Attention is about: a held message opens in the Send To dialog over its run, a
+   held phrase or a response with nowhere to go is answered on the run, and a finished run is shown. */
+function openRunItem(it) {
+  const r = runOf(it.run), h = r && it.held && r.held.find(x => x.id === it.held);
+  if (!r) { toast('That run is no longer kept'); return; }
+  selectRun(r.id);
+  if (wfInPlace(h)) wfFocus = [`#wfp-${CSS.escape(h.id)} button`];
+  else if (h) openHeld(r.id, h.id);
+}
+const runItemAnswer = it => `${it.summary ? `<p class="none">${esc(it.summary)}</p>` : ''}<div class="replies"><button class="btn go" data-act="openItem" data-id="${esc(it.id)}">${it.itemKind === 'review' ? 'Open the Run ›' : wfInPlace(runOf(it.run)?.held.find(h => h.id === it.held)) ? 'Answer It on the Run ›' : 'Open It…'}</button></div>`;
+function runItemDetail(it) {
+  const real = it.effort !== 'unsorted';
+  return `<div class="inner">
+    <div class="crumb">${real ? `<button class="eff" data-act="effort" data-id="${esc(it.effort)}">${effortMark(effortById(it.effort), 's')}${esc(effortById(it.effort).name)} ›</button>` : '<span class="eff">Unsorted</span>'}${kindBadge(it.kind, it.src)}<span>${ago(ageOf(it))}</span><span class="tag ${it.urgency}">${it.urgency}</span></div>
+    <div class="titled"><h1>${esc(it.title)}</h1>${itemMenu(it, '')}</div>
+    <div class="need"><div class="label">What's Needed From You</div><p class="ask">${esc(it.ask)}</p>${runItemAnswer(it)}</div>
+  </div>`;
+}
+/* The run and node a session is the session of, leading to the run. */
+function runChip(s) {
+  for (const r of runs) for (const [id, n] of Object.entries(r.nodes || {})) if (n.session === s.id)
+    return `<button class="link" data-act="wfRun" data-id="${esc(r.id)}" title="The run this session is a node of">${esc(wfLabel(r.graph.nodes.find(x => x.id === id)))} in a run of ${esc(r.graph.name)} ›</button>`;
+  return '';
+}
+/* Asks the service to do something to a run, and says what was done or why it was not. */
+function runAsk(path, said, body) {
+  written(true);
+  return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); toast(said); return true; })
+    .catch(err => { serviceSaid(err); return false; })
+    .finally(() => { written(false); refresh(true); });
+}
+/* Answers something a run holds. Answered from the dialog, the dialog closes once the service has taken it. */
+function heldAnswer(run, held, body, said) {
+  const h = handoff?.run === run && handoff.held === held ? handoff : null;
+  if (h?.sending) return;
+  if (h) { h.sending = true; render(); }
+  runAsk(`/api/runs/${encodeURIComponent(run)}/held/${encodeURIComponent(held)}`, said, body).then(done => {
+    if (h) h.sending = false;
+    if (done && h && handoff === h) { handoff = null; if (modal === 'handoff') modal = null; }
+  });
+}
+const sendHeld = text => { if (handoff?.run) heldAnswer(handoff.run, handoff.held, { do: 'send', text }, handoff.kind === 'failed' ? 'Sent again' : 'Sent'); };
+/* Opens a held message in the Send To dialog, with the run's message, read whole, in place of a draft. */
+function openHeld(runId, heldId) {
+  const h = runOf(runId)?.held.find(x => x.id === heldId);
+  if (!h || wfInPlace(h)) return;
+  const mine = handoff = { run: runId, held: heldId, kind: h.kind, reading: true, text: '' };
+  modal = 'handoff';
+  fetch(`/api/runs/${encodeURIComponent(runId)}`)
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
+    .then(whole => {
+      if (handoff !== mine) return;
+      mine.text = whole.held?.find(x => x.id === heldId)?.text || '';
+      mine.reading = false; modalFocus = true;
+      render();
+    })
+    .catch(err => { if (handoff === mine) { handoff = null; if (modal === 'handoff') modal = null; } serviceSaid(err); render(); });
+}
+/* The dialog a run is started from: the workflow, the directory chosen as New Session chooses one, the effort its
+   sessions are filed under, its input, whether to start Codex's app server, and what kept the last try from starting. */
+let runDraft = null;
+const wfOnCodex = w => w.nodes.some(n => profileById(n.profile)?.engine === 'codex');
+function openRun(w) {
+  if (!w) return;
+  if (runDraft?.workflow !== w.id) runDraft = { workflow: w.id, dir: '', typing: false, effort: '', input: '', startRuntime: false, problems: [], sending: false };
+  else runDraft.problems = [];
+  modal = 'run'; modalFocus = true;
+}
+function captureRun() {
+  const form = $('[data-form="run"]');
+  if (!form || !runDraft) return;
+  const f = form.elements;
+  runDraft.input = f.input.value; runDraft.dir = f.dir.value;
+  runDraft.effort = f.effort.value;
+  if (f.startRuntime) runDraft.startRuntime = f.startRuntime.checked;
+}
+function runModal() {
+  const d = runDraft, w = d && workflowOf(d.workflow);
+  if (!w || !live) { modal = null; return ''; }
+  const spaces = knowledge.workspaces.length, choice = spaces ? dirChoice(d.dir, d.typing) : OTHER_DIR, typed = choice === OTHER_DIR, opening = handoffById(w.opening);
+  const efforts = [['', 'No Effort'], ...openEfforts().map(e => [e.id, e.name])];
+  return `<div class="veil"><div class="modal start" data-act="noop" role="dialog" aria-label="Run ${esc(w.name)}">
+    <h2>Run ${esc(w.name)}</h2>
+    <form data-form="run">
+      <label class="wide"><span>Input <i>${opening ? `optional; wrapped in ${esc(opening.name)}` : 'what the entry node is told first'}</i></span><textarea name="input" data-keep="run-input-${esc(w.id)}" placeholder="What should it do?" ${opening ? '' : 'required'} data-first>${esc(d.input)}</textarea></label>
+      ${spaces ? `<label class="${typed ? '' : 'wide'}"><span>Workspace</span><select class="btn" name="workspace">${workspaceChoices(choice, choice ? '' : '<option value="" selected disabled>Choose a Workspace…</option>')}</select></label>` : ''}
+      ${typed ? `<label class="${spaces ? '' : 'wide'}"><span>Directory</span><input name="dir" class="mono" data-keep="run-dir" list="run-dirs" value="${esc(d.dir)}" placeholder="~/dev/project" required spellcheck="false" autocomplete="off">
+        <datalist id="run-dirs">${dirOptions([...new Set(live.map(s => s.cwd).concat(openEfforts().flatMap(e => e.dirs)).filter(Boolean).map(tilde))])}</datalist></label>` : `<input type="hidden" name="dir" value="${esc(d.dir)}">`}
+      <label><span>File Under <i>its sessions</i></span><select class="btn" name="effort">${efforts.map(([id, name]) => `<option value="${esc(id)}" ${id === d.effort ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
+      ${wfOnCodex(w) && !codexRunning() ? `<label class="wide tick"><input type="checkbox" name="startRuntime" ${d.startRuntime ? 'checked' : ''}><span>Start Codex's app server. A node of this workflow runs on Codex, which is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>` : ''}
+      ${d.problems.length ? `<div class="none wide" role="alert"><b>It did not start:</b><ul class="wwhy">${d.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
+      <div class="mfoot wide"><span>Each node starts a session in this directory when a message first reaches it.</span>
+        <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${d.sending ? 'disabled' : ''}>${d.sending ? 'Starting…' : 'Start Run'}</button></span></div>
+    </form>
+  </div></div>`;
+}
+/* Asks the service to start the run drafted. What keeps it from starting is listed in the dialog, which stays open;
+   once it has begun the dialog closes, and the run is shown as soon as the service lists it. */
+function startRun() {
+  const d = runDraft, w = d && workflowOf(d.workflow);
+  if (!w || d.sending) return;
+  captureRun();
+  d.sending = true; render();
+  const body = { workflow: d.workflow, dir: d.dir.trim(), effort: d.effort, input: d.input, startRuntime: !!(d.startRuntime && wfOnCodex(w) && !codexRunning()) };
+  fetch('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(async res => {
+      if (res.status === 400) {
+        const text = (await res.text()).trim();
+        let list; try { list = JSON.parse(text); } catch { list = [text]; }
+        d.problems = Array.isArray(list) ? list.map(String) : [String(list)];
+        return;
+      }
+      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+      runAwait = (await res.json()).id;
+      if (runDraft === d) runDraft = null;
+      if (modal === 'run') modal = null;
+      toast('The run has begun');
+      refresh(true);
+    })
+    .catch(serviceSaid)
+    .finally(() => { d.sending = false; render(); });
+}
+
+/* Changes a workflow here at once, and then in the service, which is sent it whole. A change that changes nothing
+   is not sent. */
+function wfChange(id, change) {
+  const w = workflowOf(id), next = w && structuredClone(w);
+  if (!w) return;
+  change(next);
+  if (JSON.stringify(next) === JSON.stringify(w)) return;
+  const s = wfLocal[id] ||= {};
+  s.w = next;
+  s.settle = null;
+  wfSave(id, s);
+}
+/* A workflow as it is sent: an end without the profile and gather the service gives every node. */
+const wfSent = w => ({ ...w, nodes: w.nodes.map(n => { if (!n.end) return n; const { profile, gather, ...end } = n; return end; }) });
+const wfUnkeep = id => { for (const el of document.querySelectorAll(`[data-keep^="wf-${CSS.escape(id)}-"]`)) unkept.add(el.dataset.keep); };
+/* Sends a workflow's latest whole to the service, one save at a time. Where the service will not have it, says why
+   and draws the service's copy again. */
+function wfSave(id, s) {
+  if (s.busy) { s.again = true; return; }
+  s.busy = true; s.again = false;
+  fetch(`/api/workflows/${encodeURIComponent(id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(wfSent(s.w)) })
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
+    .then(answer => {
+      s.busy = false;
+      if (wfLocal[id] !== s) return;
+      s.problems = answer.problems || [];
+      if (s.again) wfSave(id, s); else { s.settle = reads; refresh(true); }
+      render();
+    }, err => {
+      s.busy = false;
+      if (wfLocal[id] !== s) return;
+      delete wfLocal[id];
+      serviceSaid(err);
+      render();
+      for (const el of document.querySelectorAll(`[data-keep^="wf-${CSS.escape(id)}-"]`)) el.value = el.defaultValue;
+      refresh(true);
+    });
+}
+/* Draws the service's copy of each workflow again once a read begun after its last save was answered is in. */
+function settleWorkflows(read) {
+  for (const [id, s] of Object.entries(wfLocal)) if (s.settle != null && read > s.settle) { delete wfLocal[id]; wfUnkeep(id); }
+}
+/* Adds a workflow under a name no other has, and opens it with its name ready to be typed over. */
+function addWorkflow() {
+  const taken = new Set(workflows().map(w => w.name.toLowerCase())), w = { name: 'New Workflow', about: '', nodes: [], edges: [], entry: '', opening: '', ceiling: 0 };
+  for (let i = 2; taken.has(w.name.toLowerCase()); i++) w.name = `New Workflow ${i}`;
+  written(true);
+  fetch('/api/workflows', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(w) })
+    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
+    .then(made => {
+      knowledge.workflows = [...(knowledge.workflows || []), { ...w, id: made.id }];
+      problems[made.id] = made.problems || [];
+      state.wfSel = made.id; state.wfPick = null; save();
+      wfFocus = [`[data-keep="wf-${CSS.escape(made.id)}-name"]`, true];
+      render();
+    })
+    .catch(serviceSaid)
+    .finally(() => { written(false); refresh(true); });
+}
+function removeWorkflow(id) {
+  delete wfLocal[id];
+  written(true);
+  fetch(`/api/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    .then(async res => {
+      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+      knowledge.workflows = (knowledge.workflows || []).filter(w => w.id !== id);
+      toast('Removed'); render();
+    })
+    .catch(serviceSaid)
+    .finally(() => { written(false); refresh(true); });
+}
+/* Where a new node's card goes: the first place in sight with room around it for the edges and chips between, or
+   failing that the first in sight that is clear of every other card. */
+function wfSpot(w, n) {
+  const box = $('.wscroll'), x0 = box?.scrollLeft || 0, y0 = box?.scrollTop || 0, s = wfSize(n);
+  const x1 = Math.min(WF_W, x0 + (box?.clientWidth || 900)), y1 = Math.min(WF_H, y0 + (box?.clientHeight || 600));
+  const clear = (x, y, gx, gy) => w.nodes.every(o => { const t = wfSize(o); return x + s.w + gx <= o.x || o.x + t.w + gx <= x || y + s.h + gy <= o.y || o.y + t.h + gy <= y; });
+  for (const [gx, gy] of [[360, 110], [24, 24]])
+    for (let y = y0 + 40; y + s.h <= y1; y += 20) for (let x = x0 + 40; x + s.w <= x1; x += 20) if (clear(x, y, gx, gy)) return { x, y };
+  return wfClamp(x0 + 40, y0 + 40, n);
+}
+/* Adds a node to the workflow shown, on the default profile, or an end, a success, and opens it with its label
+   ready to be typed over. The first node of a workflow that is not an end is its entry. */
+function addNode(end) {
+  const w = workflowOf(state.wfSel), id = w && wfNewId('n', w.nodes), at = w && wfSpot(w, end && { end: 'success' });
+  if (!w) return;
+  wfChange(w.id, x => {
+    if (end) { x.nodes.push({ id, label: 'Done', end: 'success', ...at }); return; }
+    if (!x.nodes.some(n => !n.end)) x.entry = id;
+    x.nodes.push({ id, label: `Node ${x.nodes.length + 1}`, profile: defaultProfile()?.id || '', gather: false, ...at });
+  });
+  state.wfPick = { kind: 'node', id };
+  wfFocus = [`[data-keep="wf-${CSS.escape(w.id)}-n-${CSS.escape(id)}-label"]`, true];
+}
+/* Adds an edge from one node of the workflow shown to another, or to itself, as a new edge is, and selects it. */
+function wfLinkNodes(from, to) {
+  const w = workflowOf(state.wfSel), id = w && wfNewId('e', w.edges);
+  if (!w) return;
+  wfChange(w.id, x => { x.edges.push({ id, from, to, handoff: '', when: '', limit: 1, then: 'ask' }); });
+  state.wfPick = { kind: 'edge', id };
+}
+/* Takes a node, with the edges to and from it, or an edge out of the workflow shown, and offers to put it back. */
+function wfTakeOut(kind, id) {
+  const w = workflowOf(state.wfSel), was = w && structuredClone(w);
+  if (!w) return;
+  wfChange(w.id, x => {
+    if (kind === 'edge') { x.edges = x.edges.filter(e => e.id !== id); return; }
+    x.nodes = x.nodes.filter(n => n.id !== id);
+    x.edges = x.edges.filter(e => e.from !== id && e.to !== id);
+    if (x.entry === id) x.entry = '';
+  });
+  state.wfPick = null;
+  toast(kind === 'node' ? `Removed ${wfLabel(w.nodes.find(n => n.id === id))}` : 'Removed the edge', () => wfChange(was.id, x => Object.assign(x, was)));
+}
+
+/* A card is moved by pressing on it and dragging, and an edge drawn by dragging from the handle on a card's side to
+   another card, or back onto the same one for a loop. A press let go without moving is a click. */
+const wfPoint = e => { const r = $('#wfcanvas').getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const wfOver = e => document.elementsFromPoint(e.clientX, e.clientY).find(el => el.matches('#wfcanvas .wnode'))?.dataset.id || null;
+document.addEventListener('pointerdown', e => {
+  const card = e.target.closest?.('#wfcanvas .wnode'), n = card && workflowOf(state.wfSel)?.nodes.find(x => x.id === card.dataset.id);
+  if (!n || e.button !== 0 || wfDrag || card.closest('.run')) return;
+  const at = wfPoint(e), p = wfAt(n);
+  if (e.target.closest('.whandle')) {
+    e.preventDefault();
+    wfDrag = { edge: n.id, ...at, from: at, over: n.id, moved: false };
+    $('#wfcanvas').setPointerCapture(e.pointerId);
+  } else wfPress = { id: n.id, cx: e.clientX, cy: e.clientY, dx: at.x - p.x, dy: at.y - p.y, pointer: e.pointerId };
+});
+document.addEventListener('pointermove', e => {
+  if (wfPress && Math.hypot(e.clientX - wfPress.cx, e.clientY - wfPress.cy) > 4 && $('#wfcanvas')) {
+    wfDrag = { node: wfPress.id, dx: wfPress.dx, dy: wfPress.dy };
+    $('#wfcanvas').setPointerCapture(wfPress.pointer);
+    wfPress = null;
+  }
+  if (!wfDrag || !$('#wfcanvas')) return;
+  const at = wfPoint(e);
+  if (wfDrag.node) Object.assign(wfDrag, { x: at.x - wfDrag.dx, y: at.y - wfDrag.dy });
+  else Object.assign(wfDrag, at, { over: wfOver(e), moved: wfDrag.moved || Math.hypot(at.x - wfDrag.from.x, at.y - wfDrag.from.y) > 4 });
+  wfPlace();
+});
+document.addEventListener('pointerup', e => {
+  const held = wfDrag;
+  wfPress = wfDrag = null;
+  if (!held) return;
+  if (held.node) wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === held.node); Object.assign(n || {}, wfClamp(held.x, held.y, n)); });
+  else if (held.moved && wfOver(e)) wfLinkNodes(held.edge, wfOver(e));
+  save(); render();
+});
+document.addEventListener('pointercancel', () => { wfPress = null; if (wfDrag) { wfDrag = null; render(); } });
+
 /* The response being sent on: the session it is from, all of what that session last said, the handoff it is
    wrapped in, where it is going, and the message as first drawn. HANDOFF_NEW in place of a session sends it as the
    first prompt of a new one. */
@@ -4055,15 +4979,36 @@ const HANDOFF_NEW = '__new';
 /* As much of a session's last message as the service keeps. One this long may be only the end of what was said,
    and all of it is then read from the session's own record. */
 const REPLY_KEPT = 30000;
+/* All of what a session last said, read from its own record: its text, whether that is whole and, where it is
+   not, why. The text is the end that is kept wherever the record could not give the rest. */
+const wholeReply = (id, kept) => fetch(`/api/sessions/${encodeURIComponent(id)}/response`)
+  .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
+  .then(data => ({ text: data.text, whole: !!data.whole, why: data.why || '' }))
+  .catch(err => ({ text: kept, whole: false, why: err instanceof TypeError ? 'the Slorp service could not be reached' : err.message }));
 /* Reads all of what the session a handoff is from last said, and draws the message from it. Where the record
    could not give it, the message is drawn from the end that is kept and the dialog says why. */
 function readWhole(h) {
   h.reading = true; h.whole = true; h.why = '';
-  fetch(`/api/sessions/${encodeURIComponent(h.from)}/response`)
-    .then(async res => { if (!res.ok) throw new Error((await res.text()).trim() || res.status); return res.json(); })
-    .then(data => { h.said = data.text; h.whole = !!data.whole; h.why = data.why || ''; })
-    .catch(err => { h.whole = false; h.why = err instanceof TypeError ? 'the Slorp service could not be reached' : err.message; })
-    .finally(() => { h.reading = false; if (handoff === h) { h.text = handoffDraft(); render(); } });
+  wholeReply(h.from, h.said).then(read => {
+    h.said = read.text; h.whole = read.whole; h.why = read.why; h.reading = false;
+    if (handoff === h) { h.text = handoffDraft(); render(); }
+  });
+}
+/* Copies what a session last said as it was written, all of it where the service keeps only its end. */
+const replyCopying = new Set();
+async function copyReply(id) {
+  const s = live.find(x => x.id === id);
+  if (!s?.lastReply || replyCopying.has(id)) return;
+  let read = { text: s.lastReply, whole: true };
+  try {
+    if (s.lastReply.length >= REPLY_KEPT) {
+      replyCopying.add(id); render();
+      read = await wholeReply(id, s.lastReply);
+    }
+    await navigator.clipboard.writeText(read.text);
+    toast(read.whole ? 'Copied' : `Copied. It was longer than Slorp keeps and the rest could not be read (${read.why}), so it starts part-way`);
+  } catch { toast('The browser would not let Slorp copy that'); }
+  finally { if (replyCopying.delete(id)) render(); }
 }
 /* The sessions a response can be sent on to: the open ones that can be replied to, those of its own effort first. */
 function handoffTargets(from) {
@@ -4082,27 +5027,40 @@ function openHandoff(id) {
   else handoff.text = handoffDraft();
   modal = 'handoff'; modalFocus = true;
 }
+/* The Send To dialog: a session's response wrapped in a handoff, to be sent where the user chooses; or, for a
+   message a run holds, the run's message, to be sent where the run sends it or dropped. */
 function handoffModal() {
-  const s = handoff && live.find(x => x.id === handoff.from);
-  if (!s) { modal = handoff = null; return ''; }
+  const r = handoff?.run && runOf(handoff.run), h = r && r.held.find(x => x.id === handoff.held), s = handoff && !handoff.run && live.find(x => x.id === handoff.from);
+  if (!s && !h) { modal = handoff = null; return ''; }
+  const box = (said, keep, first) => `<label class="wide"><span>Message <i>${said}</i></span><textarea name="text" class="mono" data-keep="${keep}" spellcheck="false" required ${first ? 'data-first' : ''}>${esc(handoff.text)}</textarea></label>`;
+  const shell = (name, body, foot, buttons) => `<div class="veil"><div class="modal start handoff" data-act="noop" role="dialog" aria-label="${name}">
+    <h2>${name}</h2>
+    <form data-form="handoffSend">${body}
+      <div class="mfoot wide"><span>${foot}</span>
+        <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button>${buttons}</span></div>
+    </form>
+  </div></div>`;
+  if (h) {
+    const [from, to] = heldEnds(r, h), at = `data-run="${esc(r.id)}" data-held="${esc(h.id)}"`, busy = handoff.sending || handoff.reading ? 'disabled' : '';
+    return shell(esc(HELD[h.kind]?.[0] || 'Held Handoff'), `<div class="none wide">From ${esc(from)} to ${esc(to)}, in a run of ${esc(r.graph.name)}.</div>
+      ${handoff.reading ? '<div class="none wide" role="status">Reading the run\'s message…</div>' : box('as the run would send it; change anything before it goes', `held-${esc(r.id)}-${esc(h.id)}`, true)}
+      <div class="none wide" role="status">${esc(heldWhy(r, h))}</div>`,
+      h.kind === 'failed' ? `Sends it to ${esc(to)} again.` : `Goes to ${esc(to)} as the run's next message there.`,
+      `<button type="button" class="btn" data-act="heldDrop" ${at} ${handoff.sending ? 'disabled' : ''}>Drop</button><button class="btn go" ${busy}>${handoff.sending ? 'Sending…' : h.kind === 'failed' ? 'Try Again' : 'Send'}</button>`);
+  }
   const [near, far] = handoffTargets(s), to = handoff.to = handoff.to === HANDOFF_NEW || near.concat(far).some(x => x.id === handoff.to) ? handoff.to : '';
   const option = x => `<option value="${esc(x.id)}" ${x.id === to ? 'selected' : ''}>${esc(clip(x.label, 70))} · ${esc(KINDS[x.agent] || x.agent)} · ${statusOf(x)[1]}</option>`;
   const group = (name, list) => list.length ? `<optgroup label="${esc(name)}">${list.map(option).join('')}</optgroup>` : '';
   const notes = [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
     s.status === 'working' && 'This session is working again, so this is what it said before.'].filter(Boolean);
-  return `<div class="veil"><div class="modal start handoff" data-act="noop" role="dialog" aria-label="Send To Another Session">
-    <h2>Send To Another Session</h2>
-    <form data-form="handoffSend">
+  return shell('Send To Another Session', `
       <label><span>Handoff</span><select class="btn" data-change="handoffWith" aria-label="Handoff">${knowledge.handoffs.map(h => `<option value="${esc(h.id)}" ${h.id === handoff.with ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}<option value="" ${handoffById(handoff.with) ? '' : 'selected'}>None, Just the Response</option></select></label>
       <label><span>Send To</span><select class="btn" data-change="handoffTo" aria-label="Send to" ${to ? '' : 'data-first'}>${to ? '' : '<option value="" selected disabled>Choose a Session…</option>'}${group(`In ${effortById(s.effort || 'unsorted').name}`, near)}${group(near.length ? 'Elsewhere' : 'Open Sessions', far)}<option value="${HANDOFF_NEW}" ${to === HANDOFF_NEW ? 'selected' : ''}>A New Session…</option></select></label>
-      ${handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>'
-        : `<label class="wide"><span>Message <i>from ${esc(clip(s.label, 60))}; change anything before it goes</i></span><textarea name="text" class="mono" data-keep="handoff-text" spellcheck="false" required ${to ? 'data-first' : ''}>${esc(handoff.text)}</textarea></label>`}
+      ${handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>' : box(`from ${esc(clip(s.label, 60))}; change anything before it goes`, 'handoff-text', to)}
       ${notes.length ? `<div class="none wide" role="status">${notes.join(' ')}</div>` : ''}
-      ${knowledge.handoffs.length ? '' : '<div class="none wide">You have no handoffs yet. One wraps the response in words of yours. <button type="button" class="btn" data-act="handoffEdit">Write One</button></div>'}
-      <div class="mfoot wide"><span>${to === HANDOFF_NEW ? 'Opens the New Session dialog with this as its prompt, in the same directory.' : 'Arrives as your next message once that session is idle.'}</span>
-        <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${handoff.sending || handoff.reading ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW ? 'Continue…' : 'Send'}</button></span></div>
-    </form>
-  </div></div>`;
+      ${knowledge.handoffs.length ? '' : '<div class="none wide">You have no handoffs yet. One wraps the response in words of yours. <button type="button" class="btn" data-act="handoffEdit">Write One</button></div>'}`,
+    to === HANDOFF_NEW ? 'Opens the New Session dialog with this as its prompt, in the same directory.' : 'Arrives as your next message once that session is idle.',
+    `<button class="btn go" ${handoff.sending || handoff.reading ? 'disabled' : to ? '' : 'disabled title="Choose where to send it."'}>${handoff.sending ? 'Sending…' : to === HANDOFF_NEW ? 'Continue…' : 'Send'}</button>`);
 }
 /* Sends the message in the dialog on: to an open session as the user's next message there, or into the New
    Session dialog as its prompt. The handoff and the session chosen are remembered for the session it came from,
@@ -4158,7 +5116,16 @@ function agentsBody() {
       ${oc?.path ? `<div class="seen mono">${esc(oc.path)}</div>` : ''}
       <div class="seen">${oc?.error ? esc(oc.error) : oc?.source === 'file' ? 'Remove the old single-file plugin from OpenCode before installing this package.' : 'Requires OpenCode 2.x. Configuration reloads automatically; use /reload if needed. No Slorp checkout required.'}</div></div>
       <span class="does">${oc && !oc.error ? `${!oc.installed || oc.needsSetup && oc.source !== 'file' ? ocButton('install', oc.installed ? 'Finish Setup' : 'Install') : ''}${oc.source === 'managed' && oc.updateAvailable ? ocButton('update', 'Update') : ''}${oc.source === 'managed' && oc.installed ? ocButton('uninstall', 'Uninstall') : ''}` : ''}</span></div>`;
-  return claude + opencode;
+  const cx = plugins.codex, cxOpen = open('codex').length;
+  const cxWord = !cx ? 'checking' : !cx.installed ? (cx.error ? 'off' : 'not installed') : !cx.enabled ? 'off' : cx.running ? 'connected' : 'not running';
+  const codex = `<div class="card" data-plugin="codex"><span class="glyph" style="${kindColor('codex')};color:var(--k)">X</span>
+      <div class="body"><div class="nm">Codex <span class="tag ${cx?.running ? 'blocking' : cx?.error ? 'awaiting' : 'whenever'}">${cxWord}</span></div>
+      <div class="why">Slorp connects to the app server Codex's terminal runs on, as one more client of it. Nothing needs installing: sessions are listed, and you can reply to them and answer their permission prompts from here.</div>
+      <div class="meta">${cx?.version ? `<span>Codex ${esc(cx.version)}</span>` : ''}<span>${plural(cxOpen, 'open session')}</span>${cx?.daemon ? `<span>the app server goes by <span class="mono">${esc(cx.daemon)}</span></span>` : ''}</div>
+      ${cx?.daemon === 'slorp' ? '<div class="seen">Slorp was the first to connect to this app server, so every session on it, terminals included, carries Slorp\'s name until it restarts.</div>' : ''}
+      <div class="seen">${cx?.error ? `${esc(cx.error)} ` : ''}Sessions started with <span class="mono">--no-daemon</span> or <span class="mono">codex exec</span> do not run on the app server and are not shown.</div></div>
+      <span class="does">${cx?.installed ? `<button class="btn ${cx.enabled ? '' : 'go'}" data-act="codexSwitch" data-to="${cx.enabled ? 'off' : 'on'}">${cx.enabled ? 'Turn Off' : 'Turn On'}</button>` : ''}</span></div>`;
+  return claude + opencode + codex;
 }
 
 /* How the last health check of the local model went, and whether one is under way. tried is what was typed, when it was that and not what is in use. */
@@ -4316,13 +5283,13 @@ function promptsBody() {
     ${tasks}`;
 }
 
-const keys = () => [[`1 – ${nav().length}`, nav().map(v => VIEW_NAMES[v] || cap(v)).join(', ')], [',', 'Settings'], ['j  k', `Next and previous in the ${listOf(['Home', 'Sessions'].concat(pullsOff() ? [] : 'PRs', 'Journal'))} lists`], ['e', 'Dismiss the selected item'], ['s', 'Snooze the selected item for an hour'],
+const keys = () => [[`1 – ${nav().length}`, nav().map(v => VIEW_NAMES[v] || cap(v)).join(', ')], [',', 'Settings'], ['j  k', `Next and previous in the ${listOf(['Home', 'Sessions'].concat(live ? 'Workflows' : [], pullsOff() ? [] : 'PRs', 'Journal'))} lists`], ['e', 'Dismiss the selected item'], ['s', 'Snooze the selected item for an hour'],
   ['r', 'Fluent or raw'], [onMac() ? '/  ⌘K' : '/  Ctrl+K', 'Search sessions'], [onMac() ? 'n  ⌃N' : 'n', 'Start a session'], ['w', "Today's page of the journal"], [onMac() ? '⌘↵' : 'Ctrl+↵', 'Send what is in a message box'], ['Esc', 'Close a menu, a dialog, or a rename']];
 
 const SETTINGS_LEDE = {
   general: 'How this page looks and behaves.',
   start: 'A profile is a named set of what a new session starts with: what it runs on, where, and how. The New Session dialog offers them and opens with the default one, when there is one. Whatever a profile sets can still be changed there before a session is started.',
-  handoffs: 'A handoff is a message that carries what one session last said to another, wrapped however you like. Send To, beside a session\'s latest response, offers them. Nothing is sent until you have read it over and pressed Send.',
+  handoffs: 'A handoff is a message that carries what one session last said to another, wrapped however you like. Send To, beside a session\'s latest response, offers them. Nothing is sent until you have read it over and pressed Send. A phrase is a line of text a handoff asks a session to end its response with: a handoff names one as <code class="mono">{{phrases.name}}</code>, and the phrase\'s text is sent in its place.',
   integrations: 'What Slorp is connected to: the agents whose sessions it watches, and the tools it reads.',
   model: 'Summaries, suggested replies, automatic filing and wrap-ups are written by a model on a server you choose, usually one running on this machine. What your sessions say is sent to that server and nowhere else.',
   prompts: 'What the local model is told before each piece of work it does for Slorp. A change takes effect with the next thing the model writes.',
@@ -4331,7 +5298,8 @@ const SETTINGS_LEDE = {
 function settingsBody(sec) {
   if (sec === 'general') return generalBody();
   if (sec === 'start') return live ? profilesBody() : '<div class="none">Sessions are started through the Slorp service, which this demo is not connected to.</div>';
-  if (sec === 'handoffs') return live ? handoffsBody() : '<div class="none">Handoffs are kept by the Slorp service, which this demo is not connected to.</div>';
+  if (sec === 'handoffs') return live ? `<div class="label">Phrases</div>${phrasesBody()}<div class="label" style="margin-top:34px">Handoffs</div>${handoffsBody()}`
+    : '<div class="none">Handoffs are kept by the Slorp service, which this demo is not connected to.</div>';
   if (sec === 'model') return live ? modelBody() : '<div class="none">The demo has no local model to report on.</div>';
   if (sec === 'prompts') return live ? promptsBody() : '<div class="none">The demo has no local model to instruct.</div>';
   if (sec === 'keys') return `<dl class="facts keys">${keys().map(([k, what]) => `<dt class="mono">${k}</dt><dd>${what}</dd>`).join('')}</dl>`;
@@ -4395,7 +5363,7 @@ const ICONS = {
   settings: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 
-const RENDER = { home: viewHome, attention: viewAttention, efforts: viewEfforts, sessions: viewSessions, pulls: viewPulls, journal: viewJournal, knowledge: viewKnowledge, settings: viewSettings, log: viewLog };
+const RENDER = { home: viewHome, attention: viewAttention, efforts: viewEfforts, sessions: viewSessions, workflows: viewWorkflows, pulls: viewPulls, journal: viewJournal, knowledge: viewKnowledge, settings: viewSettings, log: viewLog };
 
 /* Draws the page. Taking a box that is being typed in off the page makes the browser say the box has lost the
    user, which can ask for the page to be drawn while it is being drawn: it is then drawn once more afterwards. */
@@ -4408,6 +5376,53 @@ function render() {
   try { draw(); } finally { drawing = false; }
   if (drawAgain) { drawAgain = false; render(); }
 }
+/* Makes region hold html by changing only the nodes that differ, so that what stays the same keeps its focus,
+   scroll, open list and caret. A child is matched by its id, data-keep, data-scroll or data-id before its place;
+   a box being typed in keeps what is typed, and every other box, list and check takes what it is drawn with. */
+function redraw(region, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  patchChildren(region, t.content);
+}
+const keyOf = n => {
+  if (n.nodeType !== 1) return '';
+  const k = n.id || n.dataset.keep || n.dataset.scroll || (n.dataset.id != null ? `${n.dataset.act || ''}|${n.dataset.id}` : '');
+  return k && `${n.tagName}#${k}`;
+};
+function patchChildren(from, to) {
+  const keyed = new Map();
+  for (const c of from.childNodes) { const k = keyOf(c); if (k) { if (!keyed.has(k)) keyed.set(k, []); keyed.get(k).push(c); } }
+  let cur = from.firstChild;
+  for (const n of [...to.childNodes]) {
+    const k = keyOf(n);
+    const match = k ? keyed.get(k)?.shift()
+      : cur && !keyOf(cur) && cur.nodeType === n.nodeType && cur.nodeName === n.nodeName ? cur : null;
+    if (!match) { from.insertBefore(n, cur); continue; }
+    if (match === cur) cur = cur.nextSibling; else from.insertBefore(match, cur);
+    patchNode(match, n);
+  }
+  while (cur) { const next = cur.nextSibling; from.removeChild(cur); cur = next; }
+}
+function patchNode(from, to) {
+  if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
+  for (const { name } of [...from.attributes]) if (!to.hasAttribute(name)) from.removeAttribute(name);
+  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  patchChildren(from, to);
+  const typing = from === document.activeElement;
+  if (from.tagName === 'INPUT' && from.type !== 'file') {
+    if (from.checked !== to.defaultChecked) from.checked = to.defaultChecked;
+    if (!typing && from.value !== to.defaultValue) from.value = to.defaultValue;
+  } else if (from.tagName === 'TEXTAREA') {
+    if (!typing && from.value !== from.defaultValue) from.value = from.defaultValue;
+  } else if (from.tagName === 'SELECT') {
+    const options = [...from.options];
+    if (from.multiple) options.forEach(o => { if (o.selected !== o.defaultSelected) o.selected = o.defaultSelected; });
+    else {
+      const at = options.findLastIndex(o => o.defaultSelected), want = at >= 0 ? at : options.findIndex(o => !o.disabled);
+      if (from.selectedIndex !== want) from.selectedIndex = want;
+    }
+  }
+}
 function draw() {
   if (dragged || filing) return;  // a card or a session's row is held: the page is drawn again when it is let go
   if (morph) {
@@ -4415,6 +5430,7 @@ function draw() {
     if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) { document.startViewTransition(render); return; }
   }
   if (!live) { const order = state.effortOrder || SEED_ORDER; EFFORTS.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); }
+  const had = document.activeElement;
   const card = document.activeElement?.matches?.('.ecard[data-id]') ? document.activeElement.dataset.id : null;
   const scrolls = {};
   document.querySelectorAll('[data-scroll]').forEach(el => { scrolls[el.dataset.scroll] = el.scrollTop; });
@@ -4433,9 +5449,9 @@ function draw() {
   if (state.view === 'pulls' && pullsOff()) { state.view = 'home'; history.replaceState(place(), '', '#home'); }
   const main = RENDER[state.view]();  // first: it may settle the selection
   const n = activeItems().length;
-  $('#nav').innerHTML = nav().map(v => `<button class="${state.view === v ? 'on' : ''}" data-act="view" data-view="${v}">${VIEW_NAMES[v] || cap(v)}${v === 'home' && n ? `<span class="count">${n}</span>` : ''}</button>`).join('');
+  redraw($('#nav'), nav().map(v => `<button class="${state.view === v ? 'on' : ''}" data-act="view" data-view="${v}">${VIEW_NAMES[v] || cap(v)}${v === 'home' && n ? `<span class="count">${n}</span>` : ''}</button>`).join(''));
   const limitsScroll = $('#provider-limits')?.scrollLeft || 0, busy = live && !isOffline && !modelless() && summarizer.doing || '';
-  $('#tools').innerHTML = `
+  redraw($('#tools'), `
     ${workedMenu(workedOpen, `<span class="dot ${live && isOffline ? 'error' : modelless() ? 'idle' : busy ? 'running' : 'ready'}"></span>${live ? (isOffline ? 'service offline' : `live · ${summarizer.model ? summarizer.model.split('/').pop() : 'no local model'}${busy ? ` · <span class="busy">${spark}${MODEL_DOING[busy.split(' ')[0]] || 'working'}</span>` : ''}`) : 'qwen3:14b · local · caught up'}`,
       modelless() ? modelWhy(true) : busy ? `The local model is at work: ${busy}` : '')}${live ? usageTotal() + limitMeters() + `<span id="provider-limits" class="provider-limits" role="group" aria-label="Provider usage limits">${providerLimitMeters()}</span>` : ''}
     <span class="seg" role="group" aria-label="Voice" title="Fluent shows what the model wrote. Raw shows what the sources said. (r)">
@@ -4447,13 +5463,14 @@ function draw() {
     ${live ? '' : `<details class="menu" id="menu" ${menuOpen ? 'open' : ''}><summary class="icon" title="Demo controls" aria-label="Demo controls">⋯</summary>
       <div class="pop"><p>Demo Controls</p>
         <button data-act="simulate">Simulate an Incoming Item</button>
-        <button data-act="reset">Reset the Demo</button></div></details>`}`;
+        <button data-act="reset">Reset the Demo</button></div></details>`}`);
   $('#provider-limits')?.scrollTo(limitsScroll, 0);
   const notices = [modNotice(), modelNotice(), releaseNotice()].filter(Boolean);
   document.documentElement.style.setProperty('--notice', `${44 * notices.length}px`);
-  $('#notice').innerHTML = notices.join('');
-  $('#main').innerHTML = main;
-  $('#modal').innerHTML = modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : '';
+  redraw($('#notice'), notices.join(''));
+  redraw($('#main'), main);
+  redraw($('#modal'), modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : modal === 'run' ? runModal() : '');
+  if (had !== document.activeElement && had?.isConnected && had !== document.body) had.focus({ preventScroll: true });
   if (modalFocus) { modalFocus = false; $('#q, #modal [data-first]')?.focus(); }
   // The toggle shows only where there is more of what the user said to see.
   document.querySelectorAll('.said').forEach(el => {
@@ -4461,10 +5478,10 @@ function draw() {
     el.querySelector('button').hidden = !el.classList.contains('open') && tx.scrollHeight <= tx.clientHeight + 1;
   });
 
-  document.querySelectorAll('[data-scroll]').forEach(el => { if (scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll]; });
+  document.querySelectorAll('[data-scroll]').forEach(el => { if (scrolls[el.dataset.scroll] && el.scrollTop !== scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll]; });
   document.querySelectorAll('[data-keep]').forEach(el => {
-    if (!el.closest('[data-form="start"]') && el.dataset.keep in drafts) el.value = drafts[el.dataset.keep];
-    if (el.dataset.keep === focused) { el.focus(); if (el.setSelectionRange && caret[0] != null) el.setSelectionRange(caret[0], caret[1]); }
+    if (!el.closest('[data-form="start"]') && el.dataset.keep in drafts && el.value !== drafts[el.dataset.keep]) el.value = drafts[el.dataset.keep];
+    if (el.dataset.keep === focused && el !== document.activeElement) { el.focus(); if (el.setSelectionRange && caret[0] != null) el.setSelectionRange(caret[0], caret[1]); }
   });
   if (modal === 'start') syncStartSubmit();
   if (renameFocus) { renameFocus = false; $('.rename input')?.focus(); $('.rename input')?.select(); }
@@ -4472,6 +5489,13 @@ function draw() {
   if (editFocus) { editFocus = false; $('.eedit input')?.focus(); $('.eedit input')?.select(); }
   if (addFocus) { addFocus = false; $('.ecard.mini.new input')?.focus(); }
   if (reveal) { reveal = false; $('.ecard.sel')?.scrollIntoView({ block: 'nearest' }); }
+  if (wfFocus) {
+    const [sel, all] = wfFocus, el = $(sel);
+    wfFocus = null;
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (all) el?.select?.();
+  }
   freshId = null;
 }
 
@@ -4523,6 +5547,56 @@ const actions = {
   profileRemove: d => { api('DELETE', `/api/profiles/${d.id}`, null, () => toast('Removed')); return false; },
   handoffSel: d => { state.handoffSel = state.handoffSel === d.id ? null : d.id; },
   handoffRemove: d => { api('DELETE', `/api/handoffs/${d.id}`, null, () => toast('Removed')); return false; },
+  phraseSel: d => { state.phraseSel = state.phraseSel === d.id ? null : d.id; },
+  phraseRemove: d => { removePhrase(d.id); return false; },
+  wfSel: d => { state.wfRun = null; if (state.wfSel !== d.id) { state.wfSel = d.id; state.wfPick = null; } },
+  wfRun: d => { selectRun(d.id); },
+  wfRunOpen: () => { openRun(workflowOf(state.wfSel)); },
+  wfRunNode: d => {
+    const n = runOf(state.wfRun)?.nodes?.[d.id];
+    if (n?.session && (live.some(s => s.id === n.session) || archive.some(s => s.id === n.session))) showSession(n.session);
+    else { toast('Its session has not started yet'); return false; }
+  },
+  wfHeld: d => { openHeld(d.run, d.held); },
+  wfResult: d => {
+    const i = runOf(state.wfRun)?.reached?.findLastIndex(x => x.end === d.id) ?? -1;
+    if (i < 0) { toast('The run has not reached it'); return false; }
+    wfFocus = [`#wfr-${i} button`];
+  },
+  wfResultRead: d => { delete runResults[d.id]; },
+  heldDrop: d => { heldAnswer(d.run, d.held, { do: 'drop' }, 'Dropped'); return false; },
+  heldPhrase: d => { heldAnswer(d.run, d.held, { do: 'phrase', phrase: d.phrase }, 'Answered'); return false; },
+  heldRoute: d => { heldAnswer(d.run, d.held, d.edge ? { do: 'route', edge: d.edge } : { do: 'route', end: d.end }, 'Sent'); return false; },
+  wfLatest: d => { runAsk(`/api/runs/${encodeURIComponent(d.run)}/nodes/${encodeURIComponent(d.node)}/latest`, 'Took its latest response'); return false; },
+  wfStop: d => {
+    const r = runOf(d.id);
+    if (r) toast(`Stop the run of "${clip(r.graph.name, 50)}"?`, () => runAsk(`/api/runs/${encodeURIComponent(r.id)}/stop`, 'Stopped the run'), 'Stop');
+    return false;
+  },
+  wfNew: () => { addWorkflow(); return false; },
+  wfNode: d => { state.wfPick = { kind: 'node', id: d.id }; },
+  wfEdge: d => { state.wfPick = { kind: 'edge', id: d.id }; },
+  wfPick: d => { const was = state.wfPick; state.wfPick = null; if (was && d.back) wfFocus = [wfThing(was)]; },
+  wfProblem: d => { state.wfPick = { kind: d.kind, id: d.id }; wfFocus = [wfThing(state.wfPick)]; },
+  wfAddNode: () => { addNode(); },
+  wfAddEnd: () => { addNode(true); },
+  wfNodeTo: d => {
+    wfChange(state.wfSel, w => {
+      const n = w.nodes.find(x => x.id === d.id);
+      if (n && d.key === 'gather') n.gather = d.to === 'on';
+      else if (n && d.key === 'end') n.end = d.to;
+      else if (n) w.entry = d.to === 'on' ? n.id : w.entry === n.id ? '' : w.entry;
+    });
+  },
+  wfEdgeTo: d => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e.then = d.to; }); },
+  wfNodeRemove: d => { wfTakeOut('node', d.id); },
+  wfEdgeRemove: d => { wfTakeOut('edge', d.id); },
+  wfRemove: () => {
+    const w = workflowOf(state.wfSel);
+    if (w) toast(`Remove the workflow "${clip(w.name, 50)}"?`, () => removeWorkflow(w.id), 'Remove');
+    return false;
+  },
+  wfHandoffText: d => { state.handoffSel = d.id; state.setSel = 'handoffs'; go('settings'); wfFocus = [`[data-keep="handoff-${CSS.escape(d.id)}-text"]`]; },
   handoffOpen: d => openHandoff(d.id),
   handoffRead: () => { if (handoff && !handoff.reading) readWhole(handoff); },
   handoffEdit: () => { modal = handoff = null; state.setSel = 'handoffs'; go('settings'); },
@@ -4587,6 +5661,7 @@ const actions = {
   openItem: d => {
     const it = itemById(d.id), p = it?.feed && pullOfItem(it);
     if (it?.live && it.session) showSession(it.session.id);
+    else if (it?.run) openRunItem(it);
     else if (p) { state.pullSel = pullKey(p); go('pulls'); }
     else { state.sel = d.id; go('home'); }
   },
@@ -4601,6 +5676,10 @@ const actions = {
     if (installing || updating) return false;
     installing = true;
     ask('/api/plugins/claude', {}, () => toast('Done. Sessions already open pick it up after /reload-plugins or a restart.'), () => { installing = false; });
+  },
+  codexSwitch: d => {
+    ask('/api/settings', { codexOff: d.to === 'off' }, () => toast(d.to === 'off' ? 'Slorp no longer connects to Codex.' : 'Slorp connects to Codex whenever it is running.'));
+    return false;
   },
   opencodePlugin: d => {
     if (opencodeBusy) return false;
@@ -4662,13 +5741,7 @@ const actions = {
   detailTab: d => { state.detailTab = d.t; },
   effortTab: d => { state.effortTab = d.t; },
   sourceRaw: d => { state.sourceRaw = d.on === '1'; },
-  copyReply: d => {
-    const text = (live.find(x => x.id === d.id) || {}).lastReply || '';
-    Promise.resolve().then(() => navigator.clipboard.writeText(text))
-      .then(() => toast(text.startsWith('…') ? 'Copied. It was longer than Slorp keeps, so it starts part-way' : 'Copied'))
-      .catch(() => toast('The browser would not let Slorp copy that'));
-    return false;
-  },
+  copyReply: d => { copyReply(d.id); return false; },
   pullFilter: d => { state.pullFilter = d.f; },
   kbSel: d => { state.kbSel = d.s; },
   kbGo: d => { state.kbSel = d.s; go('knowledge'); },
@@ -4745,7 +5818,7 @@ const actions = {
   stop: d => {
     const s = live.find(x => x.id === d.id);
     if (!s || !canStop(s)) return false;
-    toast(`Stop "${clip(s.label, 50)}"? Its conversation is kept.`, () => { ask(`/api/sessions/${encodeURIComponent(d.id)}/stop`, {}, () => toast('Stopped. Reopen it from the closed sessions under Sessions.')); }, 'Stop');
+    toast(s.agent === 'codex' ? `Stop "${clip(s.label, 50)}"? Its turn is interrupted and Slorp lets go of it; a terminal attached to it keeps it open.` : `Stop "${clip(s.label, 50)}"? Its conversation is kept.`, () => stopSession(d.id, s.agent), 'Stop');
     return false;
   },
   reopen: d => { reopenSession(d.id); return false; },
@@ -4848,6 +5921,10 @@ const changes = {
     if (profileDirTyping) queueMicrotask(() => $(`[data-keep="profile-${p.id}-dir"]`)?.focus());
   },
   roleAttention: (d, el) => { api('POST', `/api/roles/${d.id}`, { attention: el.value }); return false; },
+  wfSet: (d, el) => { wfChange(d.id, w => { w[d.key] = d.key === 'ceiling' ? wfInt(el.value, 500) : el.value.trim(); }); },
+  wfNodeSet: (d, el) => { wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === d.id); if (n) n[d.key] = el.value.trim(); }); },
+  wfEdgeSet: (d, el) => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e[d.key] = d.key === 'limit' ? wfInt(el.value, 20) : el.value; }); },
+  wfLink: (d, el) => { if (!el.value) return false; wfLinkNodes(d.id, el.value); wfFocus = ['.wpanel select[data-key="handoff"]']; },
   handoffWith: (d, el) => { handoff.with = el.value; if (!handoff.reading) el.form.elements.text.value = handoff.text = handoffDraft(); },
   handoffTo: (d, el) => { handoff.to = el.value; },
   move: (d, el) => {
@@ -4876,6 +5953,7 @@ document.addEventListener('click', e => {
   if (actions[el.dataset.act](el.dataset, el) !== false) { save(); render(); }
 });
 document.addEventListener('input', e => {
+  if (e.target.closest('[data-form="run"]')) { captureRun(); if (e.target.name === 'dir') runDraft.typing = true; return; }
   if (e.target.closest('[data-form="start"]')) {
     captureStart();
     if (e.target.name === 'dir') startDraft.typing = true;
@@ -4902,6 +5980,18 @@ document.addEventListener('input', e => {
   searchTimer = setTimeout(runSearch, 120);
 });
 document.addEventListener('change', e => {
+  if (e.target.closest('[data-form="run"]')) {
+    captureRun();
+    /* A workspace starts the run in its directory, filed under the effort that directory belongs to; choosing to
+       type one empties the box for it. */
+    if (e.target.name === 'workspace') {
+      const w = knowledge.workspaces.find(x => x.id === e.target.value), to = w && effortOfDir(w.dir);
+      Object.assign(runDraft, { dir: w ? tilde(w.dir) : '', typing: !w }, to ? { effort: to.id } : {});
+      if (!w) wfFocus = ['[data-keep="run-dir"]'];
+      render();
+    }
+    return;
+  }
   if (e.target.closest('[data-form="start"]')) {
     captureStart();
     /* Choosing an effort files the session there and offers the effort's first directory, written into the
@@ -4979,17 +6069,19 @@ document.addEventListener('submit', e => {
     captureStart();
     if (launching || partialStart || startProblem() || !form.reportValidity()) return;
     const effort = form.dataset.id === 'unsorted' ? '' : form.dataset.id;
-    const local = startWith === 'local', oc = startWith === 'opencode';
-    const opts = local ? { engine: 'local', thinking: startThinking, temperature: f.temperature ?? '' } : oc ? { engine: 'opencode' } : { engine: 'claude', model: f.model || '', effortLevel: f.effortLevel || '' };
-    const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode } : { model: opts.model, effortLevel: opts.effortLevel };
+    const local = startWith === 'local', oc = startWith === 'opencode', cx = startWith === 'codex';
+    const opts = local ? { engine: 'local', thinking: startThinking, temperature: f.temperature ?? '' } : oc ? { engine: 'opencode' } : cx ? { engine: 'codex' } : { engine: 'claude', model: f.model || '', effortLevel: f.effortLevel || '' };
+    const consent = cx && startDraft.codex.startRuntime && !codexRunning();
+    const runs = local ? { local: { thinking: opts.thinking, temperature: opts.temperature === '' ? null : +opts.temperature } } : oc ? { agent: 'opencode', ...startDraft.opencode }
+      : cx ? { agent: 'codex', model: startDraft.codex.model, variant: startDraft.codex.variant, ...(consent ? { startRuntime: true } : {}) } : { model: opts.model, effortLevel: opts.effortLevel };
     let body = { dir: f.dir, name: f.name, prompt: f.prompt, role: f.role || '', effort, ...runs };
-    if (oc) {
+    if (oc || cx) {
       try { startAttempt = identifiedLaunch(startAttempt, body); body = startAttempt.body; }
       catch (err) { toast(`Could not prepare a safe launch request: ${err.message}`); return; }
     }
     launching = true;
     const from = startDraft.from;
-    const inTerminal = startDraft.terminal && lifecycleCap(oc ? 'opencode' : 'claude', 'attach') && !!terminalApp();
+    const inTerminal = startDraft.terminal && lifecycleCap(oc ? 'opencode' : cx ? 'codex' : 'claude', 'attach') && !!terminalApp();
     launchSession('/api/sessions', body, started => {
       startAttempt = null;
       if (modal === 'start') modal = null;
@@ -4999,7 +6091,10 @@ document.addEventListener('submit', e => {
       const dir = f.dir.trim(), keep = !workspaceAt(dir) && (() => { addWorkspace(dir.replace(/\/+$/, '').split('/').pop() || dir, dir); });
       toast(inTerminal && !started.sessionId ? 'Started. Open it in a terminal from its page once it shows up.' : 'Started. It will show up here in a moment.', keep, 'Save its directory as a workspace');
     }).catch(err => {
-      if (err.sessionId) {
+      if (err.code === 'runtime_absent') {
+        startAttempt = null;
+        toast('Codex is not running. Choose to start its app server, or open Codex in a terminal first.');
+      } else if (err.sessionId) {
         partialStart = { sessionId: err.sessionId, message: err.message, outcome: err.outcome };
         modal = 'start'; modalFocus = true;
       } else toast(`Could not start session: ${err.message}. Try again.`);
@@ -5014,7 +6109,18 @@ document.addEventListener('submit', e => {
     ask(`/api/handoffs/${form.dataset.id}`, { name: f.name, text: f.text }, () => { form.querySelectorAll('[data-keep]').forEach(el => el.removeAttribute('data-keep')); toast('Saved'); });
     return;
   }
-  if (sec === 'handoffSend') { if (f.text?.trim()) sendHandoff(f.text.trim()); return; }
+  if (sec === 'phrases') { addPhrase(f.name.trim(), f.text.trim(), clear); return; }
+  if (sec === 'phrase') {
+    const p = phraseById(form.dataset.id), name = f.name.trim(), text = f.text.trim();
+    if (!p) return;
+    const changes = { ...(name !== p.name && { name }), ...(text !== p.text && { text }) };
+    const saved = () => { form.querySelectorAll('[data-keep]').forEach(el => el.removeAttribute('data-keep')); toast('Saved'); };
+    if (Object.keys(changes).length) ask(`/api/phrases/${p.id}`, changes, saved);
+    else { saved(); render(); }
+    return;
+  }
+  if (sec === 'handoffSend') { if (f.text?.trim()) (handoff?.run ? sendHeld : sendHandoff)(f.text.trim()); return; }
+  if (sec === 'run') { startRun(); return; }
   if (live) { api('POST', `/api/kb/${sec}`, { ...f, origin: 'you wrote this down' }); clear(); return; }
   if (sec === 'questions') state.kb.questions.unshift({ id, text: f.text, effort: f.effort, age: 0, origin: 'you wrote this down' });
   else state.kb[sec].push({ id, text: f.text });
@@ -5026,11 +6132,13 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && modal) { modal = null; render(); return; }
   if (e.key === 'Escape' && $('#acts')?.open) { $('#acts').removeAttribute('open'); return; }
   if (e.key === 'Escape' && $('#worked')?.open) { $('#worked').removeAttribute('open'); return; }
+  if (e.key === 'Escape' && wfDrag) { wfDrag = null; render(); return; }
+  if (e.key === 'Escape' && state.view === 'workflows' && state.wfPick) { boxChanged(e.target); actions.wfPick({ back: '1' }); save(); render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === 'k' && live) { e.preventDefault(); openSearch(); render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === 'n' && live) { e.preventDefault(); if (modal !== 'start') { openStart(''); render(); } return; }
   /* ⌘↵ in a message box presses the button that sends it. */
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.target.tagName === 'TEXTAREA') {
-    const form = e.target.closest('form[data-form="start"], form[data-form="handoffSend"]');
+    const form = e.target.closest('form[data-form="start"], form[data-form="handoffSend"], form[data-form="run"]');
     if (form) { e.preventDefault(); form.requestSubmit(); return; }
     const bar = e.target.nextElementSibling;
     const send = bar?.matches('.send') && [...bar.querySelectorAll('button')].pop();
@@ -5066,6 +6174,9 @@ document.addEventListener('keydown', e => {
   else if (state.view === 'sessions' && (e.key === 'j' || e.key === 'k')) {
     const order = (live ? liveShown() : actShown(...mockSessions())).map(x => x.id), i = order.indexOf(state.actSel) + (e.key === 'j' ? 1 : -1);
     if (order[i]) state.actSel = order[i];
+  } else if (state.view === 'workflows' && (e.key === 'j' || e.key === 'k')) {
+    const order = wfEntries().filter(([kind]) => kind === 'w' || kind === 'r'), i = order.findIndex(([kind, id]) => state.wfRun ? id === state.wfRun : kind === 'w' && id === state.wfSel) + (e.key === 'j' ? 1 : -1);
+    if (order[i]) actions[order[i][0] === 'r' ? 'wfRun' : 'wfSel']({ id: order[i][1] });
   } else if (state.view === 'pulls' && (e.key === 'j' || e.key === 'k')) {
     const order = pullsShown().map(pullKey), i = order.indexOf(state.pullSel) + (e.key === 'j' ? 1 : -1);
     if (order[i]) state.pullSel = order[i];

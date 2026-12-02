@@ -13,6 +13,7 @@ import (
 const (
 	EngineClaude   = "claude"
 	EngineOpenCode = "opencode"
+	EngineCodex    = "codex"
 	EngineLocal    = "local"
 )
 
@@ -23,7 +24,7 @@ type Profile struct {
 	// Default marks the one profile a new session starts from when no other
 	// is chosen.
 	Default bool `json:"default"`
-	// Engine is EngineClaude, EngineOpenCode or EngineLocal.
+	// Engine is EngineClaude, EngineOpenCode, EngineCodex or EngineLocal.
 	Engine string `json:"engine"`
 	// Dir, Effort and Role are each empty when the profile leaves them open.
 	Dir    string `json:"dir"`
@@ -44,6 +45,10 @@ type Profile struct {
 	OpenCodeAgent   string `json:"opencodeAgent"`
 	OpenCodeModel   string `json:"opencodeModel"`
 	OpenCodeVariant string `json:"opencodeVariant"`
+	// CodexModel and CodexEffort are a Codex session's model and reasoning
+	// effort; empty leaves each to Codex.
+	CodexModel  string `json:"codexModel"`
+	CodexEffort string `json:"codexEffort"`
 }
 
 // AddProfile keeps a new profile and returns its ID. It needs a name no other
@@ -96,15 +101,20 @@ func (s *Store) EditProfile(id string, edit func(*Profile) error) error {
 	})
 }
 
-// RemoveProfile deletes a profile.
+// RemoveProfile deletes a profile that no workflow's node uses.
 func (s *Store) RemoveProfile(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.update(func(f *file) error {
-		kept, found := without(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id })
-		if !found {
+		if !slices.ContainsFunc(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id }) {
 			return errors.New("no such profile")
 		}
+		if err := f.usedBy("profile", func(w Workflow) bool {
+			return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.Profile == id })
+		}); err != nil {
+			return err
+		}
+		kept, _ := without(f.Knowledge.Profiles, func(p Profile) bool { return p.ID == id })
 		f.Knowledge.Profiles = kept
 		return nil
 	})
@@ -116,13 +126,14 @@ func (f *file) checked(p Profile) (Profile, error) {
 	p.Engine = cmp.Or(p.Engine, EngineClaude)
 	p.Model, p.EffortLevel = strings.TrimSpace(p.Model), strings.TrimSpace(p.EffortLevel)
 	p.OpenCodeAgent, p.OpenCodeModel, p.OpenCodeVariant = strings.TrimSpace(p.OpenCodeAgent), strings.TrimSpace(p.OpenCodeModel), strings.TrimSpace(p.OpenCodeVariant)
+	p.CodexModel, p.CodexEffort = strings.TrimSpace(p.CodexModel), strings.TrimSpace(p.CodexEffort)
 	switch {
 	case p.Name == "":
 		return p, errors.New("a profile needs a name")
 	case slices.ContainsFunc(f.Knowledge.Profiles, func(o Profile) bool { return o.ID != p.ID && strings.EqualFold(o.Name, p.Name) }):
 		return p, errors.New("a profile already has that name")
-	case p.Engine != EngineClaude && p.Engine != EngineOpenCode && p.Engine != EngineLocal:
-		return p, errors.New("a profile runs on claude, opencode or local")
+	case p.Engine != EngineClaude && p.Engine != EngineOpenCode && p.Engine != EngineCodex && p.Engine != EngineLocal:
+		return p, errors.New("a profile runs on claude, opencode, codex or local")
 	case p.Dir != "" && !filepath.IsAbs(p.Dir):
 		return p, errors.New("a profile's directory must be an absolute path")
 	case p.Effort != "" && f.index(p.Effort) < 0:

@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jefflinse/slorp/internal/claude"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
@@ -602,7 +601,10 @@ func TestBridgeEventsDriveSessionState(t *testing.T) {
 			t.Fatalf("event %s = %d", body, code)
 		}
 	}
-	only := func() hub.Session { return f.state().Sessions[0] }
+	only := func() hub.Session {
+		sessions := f.state().Sessions
+		return sessions[slices.IndexFunc(sessions, func(s hub.Session) bool { return s.ID == "s1" })]
+	}
 
 	event(`{"sessionId":"s1","type":"turn.start","text":"fix the bug"}`)
 	if s := only(); s.Status != hub.Working || s.LastPrompt != "fix the bug" {
@@ -613,8 +615,28 @@ func TestBridgeEventsDriveSessionState(t *testing.T) {
 		t.Errorf("a continuation with no text erased the prompt: %q", s.LastPrompt)
 	}
 	event(`{"sessionId":"s1","type":"turn.complete","text":"fixed"}`)
-	if s := only(); s.Status != hub.Idle || s.LastReply != "fixed" {
+	if s := only(); s.Status != hub.Idle || s.LastReply != "fixed" || !slices.Equal(s.Said, []string{"fixed"}) {
 		t.Errorf("after turn.complete: %+v", s)
+	}
+	event(`{"sessionId":"s1","type":"turn.complete","text":" fixed "}`)
+	if s := only(); !slices.Equal(s.Said, []string{"fixed"}) {
+		t.Errorf("the same answer told twice was kept twice: %q", s.Said)
+	}
+	event(`{"sessionId":"s1","type":"turn.start","text":"and the other one"}`)
+	if s := only(); len(s.Said) != 0 || s.LastReply != "fixed" {
+		t.Errorf("after the next turn.start: said %q, last reply %q", s.Said, s.LastReply)
+	}
+	other := func() hub.Session {
+		sessions := f.state().Sessions
+		return sessions[slices.IndexFunc(sessions, func(s hub.Session) bool { return s.ID == "ses_1" })]
+	}
+	event(`{"agent":"opencode","sessionId":"ses_1","type":"snapshot","snapshot":{"status":"working","promptAt":1,"lastPrompt":"review it","lastReply":"Reading.","said":["Looking.","  ","Reading."],"saidEarlier":3}}`)
+	if s := other(); !slices.Equal(s.Said, []string{"Looking.", "Reading."}) || s.SaidEarlier != 3 {
+		t.Errorf("after a snapshot: said %q, %d earlier", s.Said, s.SaidEarlier)
+	}
+	event(`{"agent":"opencode","sessionId":"ses_1","type":"snapshot","snapshot":{"status":"working","promptAt":1,"lastPrompt":"review it"}}`)
+	if s := other(); len(s.Said) != 0 || s.SaidEarlier != 0 {
+		t.Errorf("a snapshot that tells of nothing said kept %q, %d earlier", s.Said, s.SaidEarlier)
 	}
 
 	f.post("/api/bridge/permission", `{"sessionId":"s1","tool":"Bash","summary":"ls","input":"ls","canAnswer":true}`)
@@ -1735,21 +1757,21 @@ func TestWholeResponseIsReadFromTheRecord(t *testing.T) {
 		t.Errorf("a short response = %+v after reading %v, want it as kept with nothing read", got, f.record.asked)
 	}
 
-	long := "It starts here. " + strings.Repeat("y", claude.ReplyLimit)
+	long := "It starts here. " + strings.Repeat("y", hub.ReplyLimit)
 	say(long)
-	if kept := f.state().Sessions[0].LastReply; kept != "…"+strings.Repeat("y", claude.ReplyLimit) {
+	if kept := f.state().Sessions[0].LastReply; kept != "…"+strings.Repeat("y", hub.ReplyLimit) {
 		t.Fatalf("kept %d runes of a long response, want only its end", len([]rune(kept)))
 	}
 	f.record.said = long
 	if got := ask(); got.Text != long || !got.Whole || got.Why != "" {
 		t.Errorf("a long response = %d runes, whole %v, %q; want all of it from the record", len([]rune(got.Text)), got.Whole, got.Why)
 	}
-	if want := []string{"s1 ends " + strconv.Itoa(claude.ReplyLimit)}; !reflect.DeepEqual(f.record.asked, want) {
+	if want := []string{"s1 ends " + strconv.Itoa(hub.ReplyLimit)}; !reflect.DeepEqual(f.record.asked, want) {
 		t.Errorf("the record was asked %v, want %v: for what ends as the kept response does, without its mark", f.record.asked, want)
 	}
 
 	f.record.said = "Something else was said since."
-	if got := ask(); got.Text != "…"+strings.Repeat("y", claude.ReplyLimit) || got.Whole || got.Why == "" {
+	if got := ask(); got.Text != "…"+strings.Repeat("y", hub.ReplyLimit) || got.Whole || got.Why == "" {
 		t.Errorf("a response the record lacks = whole %v, %q; want what is kept and why", got.Whole, got.Why)
 	}
 	f.record.said, f.record.err = long, errors.New("the transcript is gone")
@@ -1757,7 +1779,7 @@ func TestWholeResponseIsReadFromTheRecord(t *testing.T) {
 		t.Errorf("a record that cannot be read = whole %v, %q; want why", got.Whole, got.Why)
 	}
 
-	exact := strings.Repeat("y", claude.ReplyLimit)
+	exact := strings.Repeat("y", hub.ReplyLimit)
 	f.record.said, f.record.err = exact, nil
 	say(exact)
 	if got := ask(); got.Text != exact || !got.Whole {

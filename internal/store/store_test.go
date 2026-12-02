@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -137,6 +138,69 @@ func TestEachIsNotProlongedByWhatIsAdded(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Each never finished while adding documents of its kind")
+	}
+}
+
+func TestEachDirectoryKeepsItsOwnDatabase(t *testing.T) {
+	root := t.TempDir()
+	names := []string{"example space", "example%20space", "what?", "what%3F", "hash#tag", "hash%23tag"}
+	stores := map[string]*store.Store{}
+	for _, name := range names {
+		stores[name] = testdb.OpenAt(t, filepath.Join(root, name, "slorp.db"))
+		if err := stores[name].Put("marker", "only", doc{len(stores)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, name := range names {
+		var got doc
+		if found, err := stores[name].Get("marker", "only", &got); err != nil || !found || got.N != i+1 {
+			t.Errorf("%q holds marker %+v, %v, %v; want its own, %d", name, got, found, err, i+1)
+		}
+		if _, err := os.Stat(filepath.Join(root, name, "slorp.db")); err != nil {
+			t.Errorf("%q has no database of its own: %v", name, err)
+		}
+	}
+}
+
+func TestPutAllKeepsAllOrNone(t *testing.T) {
+	st := testdb.Open(t)
+	if err := st.PutAll(store.Doc{Kind: "thing", ID: "a", Value: doc{1}}, store.Doc{Kind: "other", ID: "b", Value: doc{2}}, store.Doc{Kind: "gone", ID: "c", Value: doc{3}}); err != nil {
+		t.Fatal(err)
+	}
+	// The first two are done before the third fails.
+	if err := st.PutAll(store.Doc{Kind: "gone", ID: "c", Delete: true}, store.Doc{Kind: "thing", ID: "a", Value: doc{4}}, store.Doc{Kind: "other", ID: "b", Value: func() {}}); err == nil {
+		t.Fatal("storing what cannot be encoded succeeded")
+	}
+	for kind, want := range map[[2]string]int{{"thing", "a"}: 1, {"other", "b"}: 2, {"gone", "c"}: 3} {
+		var got doc
+		if found, err := st.Get(kind[0], kind[1], &got); err != nil || !found || got.N != want {
+			t.Errorf("%s %s = %+v, %v, %v after a failed PutAll; want %d", kind[0], kind[1], got, found, err, want)
+		}
+	}
+	if err := st.PutAll(store.Doc{Kind: "gone", ID: "c", Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := st.Get("gone", "c", &doc{}); err != nil || found {
+		t.Errorf("a document PutAll deleted is found %v, %v", found, err)
+	}
+}
+
+func TestARelativePathIsUnderTheWorkingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	st, err := store.Open(filepath.Join("data dir%20", "slorp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put("thing", "a", doc{7}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if _, err := os.Stat(filepath.Join("data dir%20", "slorp.db")); err != nil {
+		t.Fatalf("no database where the relative path names: %v", err)
+	}
+	var got doc
+	if found, err := testdb.OpenAt(t, filepath.Join("data dir%20", "slorp.db")).Get("thing", "a", &got); err != nil || !found || got.N != 7 {
+		t.Errorf("reopened = %+v, %v, %v; want what was written", got, found, err)
 	}
 }
 

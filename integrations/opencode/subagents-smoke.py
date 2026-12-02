@@ -160,12 +160,12 @@ def main():
                         info = native(agent, f'/api/session/{id}')
                         assert info.get('outcome') == 'succeeded' and info['time'].get('idle', 0) >= info['time'].get('busy', 0), info
                     for index, id in enumerate(ids[:-1]):
-                        assert any(m['type'] == 'synthetic' and '<subagent' in m['text']
+                        assert any(m['type'] == 'synthetic' and '<background-result kind="subagent"' in m['text']
                                    and REPORTS[index + 1] in m['text'] for m in messages(id)), messages(id)
                 eventually(finished)
                 exports = {id: native(agent, f'/api/experimental/session/{id}/export') for id in ids}
                 (root/'native-family.json').write_text(json.dumps(exports, indent=2))
-                print('PASS: native background completion sends exact <subagent> reports and persists typed transcripts', flush=True)
+                print('PASS: native background completion sends exact subagent reports and persists typed transcripts', flush=True)
                 if args.native_only:
                     return
                 def check_tree(session):

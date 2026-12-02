@@ -25,7 +25,7 @@ func TestNativeHelper(t *testing.T) {
 		return
 	}
 	if slices.Contains(os.Args, "--version") {
-		fmt.Println("opencode v2.3.2")
+		fmt.Println("opencode v2.4.1")
 		os.Exit(0)
 	}
 	if !slices.Contains(os.Args, "serve") || !slices.Contains(os.Args, "127.0.0.1") || !slices.Contains(os.Args, "0") {
@@ -216,8 +216,8 @@ func TestManagedLifecycleSameIdentityAndMetadata(t *testing.T) {
 		s.LastPrompt = "hello"
 		s.PromptAt = time.Unix(1700000001, 0)
 	})
-	if _, ok := a.Hub.Enqueue(id, "drop me"); !ok {
-		t.Fatal("enqueue")
+	if _, err := a.Hub.Enqueue(id, "drop me"); err != nil {
+		t.Fatal(err)
 	}
 	if err := a.Stop(context.Background(), s.Job); err != nil {
 		t.Fatal(err)
@@ -260,6 +260,18 @@ func TestManagedLifecycleSameIdentityAndMetadata(t *testing.T) {
 	last := prompts[len(prompts)-1]["body"].(map[string]any)
 	if last["text"] != "again" || len(last) != 1 {
 		t.Fatal(last)
+	}
+}
+
+func TestAFirstPromptNamesTheMessageItIs(t *testing.T) {
+	a := runtimeFixture(t)
+	if _, err := a.Start(context.Background(), hub.Launch{Dir: a.Home, Prompt: "hello", Message: "first-message"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := requests(t, a, "/api/session/ses_native/prompt")[0]["body"].(map[string]any)
+	metadata, _ := prompt["metadata"].(map[string]any)
+	if prompt["text"] != "hello" || len(prompt) != 2 || len(metadata) != 1 || metadata["slorpReply"] != "first-message" {
+		t.Fatalf("first prompt = %v, want its text and the message's id in its metadata", prompt)
 	}
 }
 

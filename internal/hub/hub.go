@@ -23,6 +23,7 @@ import (
 
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/store"
 )
 
 type Status string
@@ -61,6 +62,8 @@ type Session struct {
 	managed   bool
 	run       string
 	persisted [sha256.Size]byte
+	// indexed is which of its subagents its stored record lists.
+	indexed string
 	// Name and Title are what the session's agent calls it, and Named what
 	// the user called it there, if they did.
 	Name  string `json:"name"`
@@ -80,6 +83,19 @@ type Session struct {
 	ActiveAt   time.Time `json:"activeAt"`
 	LastPrompt string    `json:"lastPrompt"`
 	LastReply  string    `json:"lastReply"`
+	// Said is what its agent has said in answer to LastPrompt so far, oldest
+	// first, where its agent tells of each; LastReply is the last of them
+	// once it has answered. SaidEarlier is how many more it said before
+	// those, which are not kept.
+	Said        []string `json:"said,omitempty"`
+	SaidEarlier int      `json:"saidEarlier,omitempty"`
+	// Saying is what its agent is saying that Said does not hold yet, the
+	// first begun first. It is never stored.
+	Saying []Saying `json:"saying,omitempty"`
+	// Ends are how its last turns ended, the latest last, where its agent
+	// tells of each. A snapshot carries them without their text, and they
+	// are never stored.
+	Ends []Ended `json:"ends,omitempty"`
 	// PromptAt is when the user said LastPrompt, zero when its agent did not say.
 	PromptAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
@@ -139,6 +155,8 @@ type Session struct {
 	roleKey    string
 	given      string
 	pinned     string
+	// took is what this session was handed of each session it took up.
+	took []Taken
 	// attention is what the session's role lets through, when the user chose it.
 	attention string
 }
@@ -160,6 +178,11 @@ type Plugin struct {
 	NeedsSetup      bool   `json:"needsSetup,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
 	Error           string `json:"error,omitempty"`
+	// Running is true for an agent Slorp follows through a server of its
+	// own that Slorp is connected to, and Daemon is the name that server
+	// carries.
+	Running bool   `json:"running,omitempty"`
+	Daemon  string `json:"daemon,omitempty"`
 }
 
 // Tokens counts what a session's responses took, by how each is charged.
@@ -311,6 +334,8 @@ const (
 	KindFailed     = "failed"
 	// KindContext is a session whose context window is nearly full.
 	KindContext = "context"
+	// KindHandoff is something a run of a workflow holds until the user says.
+	KindHandoff = "handoff"
 
 	// contextWarn is how full, in percent, a context window is before the
 	// user is told.
@@ -346,6 +371,10 @@ type Item struct {
 	Pull string `json:"pull,omitempty"`
 	// Point is the point of the pull request's discussion an item was raised for.
 	Point string `json:"point,omitempty"`
+	// Run is the run of a workflow an item is about, and Held what the run
+	// holds that it asks about.
+	Run  string `json:"run,omitempty"`
+	Held string `json:"held,omitempty"`
 	// Effort is the effort the item is filed under, empty when unsorted.
 	Effort    string `json:"effort"`
 	EffortVia string `json:"effortVia,omitempty"`
@@ -566,6 +595,14 @@ type Pending struct {
 	// AgentID is the subagent that asks, empty when the session itself does.
 	AgentID string    `json:"agentId,omitempty"`
 	At      time.Time `json:"at"`
+	// NoDeny is set when the prompt cannot be denied from Slorp, NoDismiss
+	// when a question cannot be dismissed, and NoDenyNote when a deny
+	// carries no message to the session. DenyLabel, when set, is what
+	// denying it is called.
+	NoDeny     bool   `json:"noDeny,omitempty"`
+	NoDismiss  bool   `json:"noDismiss,omitempty"`
+	NoDenyNote bool   `json:"noDenyNote,omitempty"`
+	DenyLabel  string `json:"denyLabel,omitempty"`
 
 	// questions is what a question asks, read from its input.
 	questions []asked
@@ -652,6 +689,8 @@ type Settings struct {
 	// Rewritten counts, by task, the times the model has been asked to
 	// write again what it wrote for it.
 	Rewritten map[string]int `json:"rewritten"`
+	// CodexOff keeps Slorp from connecting to Codex's app server.
+	CodexOff bool `json:"codexOff,omitempty"`
 }
 
 // Whether what the model wrote is written again when its instructions
@@ -716,6 +755,7 @@ func leading(tasks []string) []string {
 type Cache interface {
 	Get(kind, id string, v any) (bool, error)
 	Put(kind, id string, v any) error
+	PutAll(docs ...store.Doc) error
 	Each(kind string, fn func(id string, body []byte)) error
 	Delete(kind, id string) error
 }
@@ -739,7 +779,10 @@ type sessionDoc struct {
 	RoleKey    string    `json:"roleKey"`
 	Given      string    `json:"given"`
 	Pinned     string    `json:"pinned"`
-	Timeline   []Moment  `json:"timeline,omitempty"`
+	Took       []Taken   `json:"took,omitempty"`
+	// Children lists the session's own subagents as last seen.
+	Children []Subagent `json:"children,omitempty"`
+	Timeline []Moment   `json:"timeline,omitempty"`
 	// The rest is the session as it was when last stored, for when it is
 	// no longer open to ask. Ended is zero while it is open.
 	Label     string    `json:"label,omitempty"`
@@ -769,7 +812,29 @@ type Reply struct {
 	Text      string     `json:"text"`
 	State     ReplyState `json:"state"`
 	CreatedAt time.Time  `json:"createdAt"`
+	// Owner is what ran the session when the reply was queued: OwnerRun for
+	// a run Slorp started, which ends with Slorp, and OwnerBridge for one run
+	// elsewhere. It is empty for a reply queued before Slorp kept it.
+	Owner string `json:"owner,omitempty"`
+	// Reason is why a dropped reply was dropped, as its bridge said, at most
+	// ReasonLimit runes, or ReasonCancelled for one Cancel took back or one
+	// still queued for a run Slorp started when Slorp started again; empty
+	// where none of those said.
+	Reason string `json:"reason,omitempty"`
 }
+
+// ReasonLimit is how much of why a reply was dropped is kept, in runes.
+const ReasonLimit = 300
+
+// ReasonCancelled is the Reason of a reply taken back before its session
+// was given it.
+const ReasonCancelled = "Slorp took it back before its session was given it"
+
+// What ran a session when a reply was queued for it, as a Reply's Owner.
+const (
+	OwnerRun    = "run"
+	OwnerBridge = "bridge"
+)
 
 type Hub struct {
 	mu                  sync.Mutex
@@ -811,7 +876,11 @@ type Hub struct {
 	// sessions are known.
 	archive   map[string]sessionDoc
 	unsettled map[string]sessionDoc
-	started   time.Time
+	// unread holds the sessions reported open whose kept record could not
+	// be read, until it can be, their agent's roster leaves them out, or
+	// their bridge falls silent.
+	unread  map[string]unreadReport
+	started time.Time
 	// backfill holds, by session, the exchanges waiting for the model to
 	// say how each came out.
 	backfill map[string][]Exchange
@@ -827,8 +896,21 @@ type Hub struct {
 	// it continues, empty for one that continues none.
 	origins map[string]string
 	// retained holds durable child records by root and child ID.
-	retained    map[string]map[string]subagentRecord
-	retainedErr error
+	retained map[string]map[string]subagentRecord
+	// listeners hear of each write to a session's Saying, and rev counts them.
+	listeners map[chan struct{}]struct{}
+	rev       uint64
+	// running holds the sessions of runs of workflows under way, and
+	// runItems what those runs ask of the user, as SetRuns last said.
+	running  map[string]bool
+	runItems []Item
+}
+
+// unreadReport is which agent last reported a session whose kept record
+// could not be read, and when.
+type unreadReport struct {
+	agent string
+	at    time.Time
 }
 
 type note struct {
@@ -836,37 +918,33 @@ type note struct {
 	Note
 }
 
-// New returns a hub restored from what c holds.
-func New(k *kb.Store, c Cache) *Hub {
-	h := &Hub{sessions: map[string]*Session{}, subs: map[chan struct{}]struct{}{}, kb: k, notes: map[string]note{},
+// Open returns a hub restored from what c holds. When the sessions, what
+// each continues, the replies or the retained subagents kept cannot all be
+// read, it returns an error, having changed nothing, and no hub.
+func Open(k *kb.Store, c Cache) (*Hub, error) {
+	h := &Hub{sessions: map[string]*Session{}, subs: map[chan struct{}]struct{}{}, listeners: map[chan struct{}]struct{}{}, kb: k, notes: map[string]note{},
 		cache: c, settings: Settings{AnswerPermissions: true}, waiters: map[string]chan Decision{}, feeds: map[string]*feed{}, wrapups: map[string]Wrapup{},
-		archive: map[string]sessionDoc{}, unsettled: map[string]sessionDoc{}, started: time.Now(), origins: map[string]string{}, plugins: map[string]Plugin{},
+		archive: map[string]sessionDoc{}, unsettled: map[string]sessionDoc{}, unread: map[string]unreadReport{}, started: time.Now(), origins: map[string]string{}, plugins: map[string]Plugin{},
 		discussed: map[string]*pullDoc{}, discussFailed: map[string]time.Time{}}
-	h.loadSubagents()
+	var err error
+	if h.retained, err = h.readSubagents(); err != nil {
+		return nil, err
+	}
+	if h.replies, err = h.readReplies(); err != nil {
+		return nil, err
+	}
+	if err := h.readSessions(); err != nil {
+		return nil, err
+	}
+	if err := h.readOrigins(); err != nil {
+		return nil, err
+	}
 	h.loadLifecycle()
 	h.loadActions()
 	h.warn(c.Each("pull", func(id string, body []byte) {
 		var d pullDoc
 		if json.Unmarshal(body, &d) == nil {
 			h.discussed[id] = &d
-		}
-	}))
-	h.warn(c.Each("session", func(id string, body []byte) {
-		var d sessionDoc
-		switch {
-		case json.Unmarshal(body, &d) != nil:
-		case !d.Ended.IsZero():
-			if h.worthKeeping(id, d) {
-				h.archive[id] = d
-			}
-		case d.Agent != "":
-			h.unsettled[id] = d
-		}
-	}))
-	h.warn(c.Each("origin", func(id string, body []byte) {
-		var from string
-		if json.Unmarshal(body, &from) == nil {
-			h.origins[id] = from
 		}
 	}))
 	h.warn(c.Each("wrapup", func(day string, body []byte) {
@@ -881,23 +959,17 @@ func New(k *kb.Store, c Cache) *Hub {
 			h.notes[id] = n
 		}
 	}))
-	h.warn(c.Each("reply", func(id string, body []byte) {
-		var r Reply
-		if json.Unmarshal(body, &r) == nil {
-			h.replies = append(h.replies, &r)
-		}
-	}))
-	for id, d := range h.unsettled {
-		if d.Managed {
-			h.dropReplies(id)
-		}
-	}
-	for id, d := range h.archive {
-		if d.Managed {
-			h.dropReplies(id)
+	for _, r := range h.replies {
+		managed := h.unsettled[r.SessionID].Managed || h.archive[r.SessionID].Managed
+		if (r.State == Queued || r.State == Claimed) && (r.Owner == OwnerRun || r.Owner == "" && managed) {
+			if r.State == Queued {
+				r.Reason = ReasonCancelled
+			}
+			r.State = Dropped
+			h.warn(h.cache.Put("reply", r.ID, r))
 		}
 	}
-	_, err := c.Get("setting", "main", &h.settings)
+	_, err = c.Get("setting", "main", &h.settings)
 	h.warn(err)
 	if h.settings.Integrations == nil {
 		h.settings.Integrations = map[string]bool{}
@@ -909,7 +981,64 @@ func New(k *kb.Store, c Cache) *Hub {
 		h.settings.Rewritten = map[string]int{}
 	}
 	h.settings.Prompts.Rewrite = cmp.Or(h.settings.Prompts.Rewrite, RewriteAsk)
+	return h, nil
+}
+
+// New is Open for what is known to be readable: it panics where Open fails.
+func New(k *kb.Store, c Cache) *Hub {
+	h, err := Open(k, c)
+	if err != nil {
+		panic(err)
+	}
 	return h
+}
+
+// readSessions reads the sessions kept, those ended into the archive and
+// those that were open into the unsettled, and says why when what it read is
+// not all of them.
+func (h *Hub) readSessions() error {
+	var bad error
+	err := h.cache.Each("session", func(id string, body []byte) {
+		var kept *sessionDoc
+		if err := json.Unmarshal(body, &kept); err != nil || kept == nil {
+			bad = fmt.Errorf("decoding session %s: %w", id, cmp.Or(err, errNull))
+			return
+		}
+		d := *kept
+		switch {
+		case !d.Ended.IsZero():
+			if h.worthKeeping(id, d) {
+				h.archive[id] = d
+			}
+		case d.Agent != "":
+			h.unsettled[id] = d
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("loading sessions: %w", err)
+	}
+	return bad
+}
+
+// errNull is why a kept document that is null is not one.
+var errNull = errors.New("null")
+
+// readOrigins reads what each session kept continues, and says why when what
+// it read is not all of it.
+func (h *Hub) readOrigins() error {
+	var bad error
+	err := h.cache.Each("origin", func(id string, body []byte) {
+		var from *string
+		if err := json.Unmarshal(body, &from); err != nil || from == nil {
+			bad = fmt.Errorf("decoding the origin of %s: %w", id, cmp.Or(err, errNull))
+			return
+		}
+		h.origins[id] = *from
+	})
+	if err != nil {
+		return fmt.Errorf("loading origins: %w", err)
+	}
+	return bad
 }
 
 func (h *Hub) warn(err error) {
@@ -918,16 +1047,47 @@ func (h *Hub) warn(err error) {
 	}
 }
 
-// restore gives a session seen for the first time what the model last wrote about it.
-func (h *Hub) restore(s *Session) {
+// HeldOpen reports whether a session is reported open though what is kept of
+// it could not yet be read.
+func (h *Hub) HeldOpen(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, held := h.unread[id]
+	return held
+}
+
+// restore gives a session agent reports, seen for the first time, what the
+// model last wrote about it. It reports false, with s and what is kept of it
+// unchanged, when that cannot be read; the session is then not to be
+// admitted, and is held as unread.
+func (h *Hub) restore(agent string, s *Session) bool {
+	found, err := h.recall(s)
+	if err != nil {
+		h.warn(fmt.Errorf("session %s could not be read: %w", s.ID, err))
+		h.unread[s.ID] = unreadReport{agent: agent, at: time.Now()}
+		return false
+	}
+	delete(h.unread, s.ID)
+	if found {
+		delete(h.unsettled, s.ID)
+		if _, back := h.archive[s.ID]; back {
+			delete(h.archive, s.ID)
+			h.remember(s)
+		}
+	}
+	return true
+}
+
+// recall gives s what was kept of it, and reports whether anything was. When
+// what was kept cannot be read, s is unchanged and the error says why.
+func (h *Hub) recall(s *Session) (bool, error) {
 	var d sessionDoc
 	if ok, err := h.cache.Get("session", s.ID, &d); err != nil || !ok {
-		h.warn(err)
-		return
+		return false, err
 	}
 	s.Insight, s.insightKey, s.guess, s.guessKey, s.insightAt = d.Insight, d.InsightKey, d.Guess, d.GuessKey, d.InsightAt
 	s.roleGuess, s.roleKey = d.RoleGuess, d.RoleKey
-	s.given, s.pinned, s.Timeline = d.Given, d.Pinned, tidy(d.Timeline)
+	s.given, s.pinned, s.took, s.Timeline = d.Given, d.Pinned, d.Took, tidy(d.Timeline)
 	if d.Managed || s.managed {
 		s.managed = true
 		s.Cwd, s.Branch, s.Title = d.Cwd, d.Branch, d.Title
@@ -939,11 +1099,7 @@ func (h *Hub) restore(s *Session) {
 		s.Model, s.Reasoning = d.Model, d.Reasoning
 		s.LastPrompt, s.LastReply, s.PromptAt = d.LastPrompt, d.LastReply, d.PromptAt
 	}
-	delete(h.unsettled, s.ID)
-	if _, back := h.archive[s.ID]; back {
-		delete(h.archive, s.ID)
-		h.remember(s)
-	}
+	return true, nil
 }
 
 func (h *Hub) remember(s *Session) {
@@ -952,40 +1108,68 @@ func (h *Hub) remember(s *Session) {
 
 func (h *Hub) checkpoint(s *Session) error {
 	doc := h.doc(s)
-	b, err := json.Marshal(doc)
+	fingerprint, err := fingerprint(doc)
 	if err != nil {
 		return err
 	}
-	fingerprint := sha256.Sum256(b)
 	if s.persisted == fingerprint {
+		s.indexed = childKey(doc.Children)
 		return nil
 	}
 	if err := h.cache.Put("session", s.ID, doc); err != nil {
 		return err
 	}
-	s.persisted = fingerprint
+	s.persisted, s.indexed = fingerprint, childKey(doc.Children)
 	return nil
 }
 
+// fingerprint identifies what is stored of a session, as checkpoint compares it.
+func fingerprint(d sessionDoc) ([sha256.Size]byte, error) {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(b), nil
+}
+
+// Taken is a session another took up: its id, and the subagents it handed
+// over, which the one that took it up lists and reports as its own.
+type Taken struct {
+	ID       string     `json:"id"`
+	Children []Subagent `json:"children,omitempty"`
+}
+
+// filing is the knowledge base as a session's filing is read from it.
+type filing interface {
+	Resolve(sessionID, cwd string) (effortID, via string, ok bool)
+	Active(id string) bool
+}
+
 // doc is what is stored of a session while it is open.
-func (h *Hub) doc(s *Session) sessionDoc {
+func (h *Hub) doc(s *Session) sessionDoc { return docIn(h.kb, s) }
+
+// docIn is what is stored of a session, filed as k has it.
+func docIn(k filing, s *Session) sessionDoc {
 	label, _ := s.label()
-	effort, _ := h.filed(s)
-	return sessionDoc{Managed: s.managed, Title: s.Title, Model: s.Model, Reasoning: s.Reasoning, ActiveAt: s.ActiveAt,
+	effort, _ := filedIn(k, s)
+	return sessionDoc{Children: childIndex(s.Subagents), Managed: s.managed, Title: s.Title, Model: s.Model, Reasoning: s.Reasoning, ActiveAt: s.ActiveAt,
 		LastPrompt: s.LastPrompt, LastReply: s.LastReply, PromptAt: s.PromptAt,
 		Insight: s.Insight, InsightKey: s.insightKey, Guess: s.guess, GuessKey: s.guessKey, InsightAt: s.insightAt,
-		RoleGuess: s.roleGuess, RoleKey: s.roleKey, Given: s.given, Pinned: s.pinned, Timeline: s.Timeline, Label: label, Effort: effort,
+		RoleGuess: s.roleGuess, RoleKey: s.roleKey, Given: s.given, Pinned: s.pinned, Took: s.took, Timeline: s.Timeline, Label: label, Effort: effort,
 		Agent: s.Agent, Cwd: s.Cwd, Branch: s.Branch, StartedAt: s.StartedAt, Used: s.Used, CostUSD: s.CostUSD}
 }
 
 // filed returns the effort a session is filed under and how it came to be,
 // or "" when it is unsorted.
-func (h *Hub) filed(s *Session) (effort, via string) {
-	if id, via, ok := h.kb.Resolve(s.ID, s.Cwd); ok {
+func (h *Hub) filed(s *Session) (effort, via string) { return filedIn(h.kb, s) }
+
+// filedIn is filed, as k has it.
+func filedIn(k filing, s *Session) (effort, via string) {
+	if id, via, ok := k.Resolve(s.ID, s.Cwd); ok {
 		return id, via
 	}
 	// A guess made on older content stands until a newer one replaces it.
-	if h.kb.Active(s.guess) {
+	if k.Active(s.guess) {
 		return s.guess, ViaGuess
 	}
 	return "", ""
@@ -993,6 +1177,7 @@ func (h *Hub) filed(s *Session) (effort, via string) {
 
 // SetRoster replaces the known sessions of one agent with the live set an
 // adapter observed. Fields only a bridge can report survive the replacement.
+// A session first seen whose kept record cannot be read is left out until it can.
 func (h *Hub) SetRoster(agent string, live []Session) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1010,8 +1195,12 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 			s.key, s.keySince, s.insightKey, s.Insight = old.key, old.keySince, old.insightKey, old.Insight
 			s.guess, s.guessKey, s.insightAt = old.guess, old.guessKey, old.insightAt
 			s.roleGuess, s.roleKey = old.roleGuess, old.roleKey
-			s.given, s.pinned, s.Timeline = old.given, old.pinned, old.Timeline
+			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
+			s.persisted, s.indexed = old.persisted, old.indexed
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
+			if s.Ends == nil {
+				s.Ends = old.Ends
+			}
 			// The roster stops saying "waiting" once the terminal's dialog is
 			// answered. A request it has not caught up with yet is kept.
 			if p := old.Pending; p != nil && (s.Status == Waiting || time.Since(p.At) < pendingGrace) {
@@ -1024,11 +1213,17 @@ func (h *Hub) SetRoster(agent string, live []Session) {
 			}
 			if s.LastPrompt == "" {
 				s.LastPrompt, s.PromptAt = old.LastPrompt, old.PromptAt
+				s.Said, s.SaidEarlier = old.Said, old.SaidEarlier
 			}
-		} else {
-			h.restore(&s)
+		} else if !h.restore(agent, &s) {
+			continue
 		}
 		h.sessions[s.ID] = &s
+	}
+	for id, u := range h.unread {
+		if u.agent == agent && !seen[id] {
+			delete(h.unread, id)
+		}
 	}
 	for id, s := range h.sessions {
 		if s.Agent == agent && !seen[id] {
@@ -1090,7 +1285,8 @@ func (h *Hub) Rostered(agent string) {
 
 // Apply records a bridge's report about one session. It creates the session
 // if nothing has listed it yet, and reports whether it did. A report about a
-// session its agent's roster does not list is dropped.
+// session its agent's roster does not list is dropped, as is one about a
+// session first seen whose kept record cannot be read.
 func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1101,7 +1297,9 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	if !ok {
 		now := time.Now()
 		s = &Session{ID: id, Agent: agent, Kind: "interactive", Status: Idle, StartedAt: now, ActiveAt: now}
-		h.restore(s)
+		if !h.restore(agent, s) {
+			return false
+		}
 		h.sessions[id] = s
 	}
 	s.bridgeSeen = time.Now()
@@ -1116,6 +1314,18 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	return !ok
 }
 
+// Left drops a session of agent that Slorp does not run, as Retire drops a
+// silent one, for an agent that has said the session closed.
+func (h *Hub) Left(agent, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.sessions[id]; s != nil && s.Agent == agent && s.run == "" {
+		h.leave(s)
+		delete(h.sessions, id)
+		h.changed()
+	}
+}
+
 // Retire drops the sessions of an agent whose bridge has reported nothing
 // for longer than silence. It stands in for a roster where a session's
 // bridge is the only witness that the session is still open.
@@ -1123,6 +1333,11 @@ func (h *Hub) Retire(agent string, silence time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.prunePermissionDecisions(time.Now())
+	for id, u := range h.unread {
+		if u.agent == agent && time.Since(u.at) > silence {
+			delete(h.unread, id)
+		}
+	}
 	for id, s := range h.sessions {
 		if s.Agent == agent && s.run == "" && time.Since(s.bridgeSeen) > silence {
 			h.leave(s)
@@ -1233,12 +1448,21 @@ func (h *Hub) asking(requestID string) bool {
 }
 
 // Decide allows or denies a request from Slorp, and reports whether it took.
-// It does not when the request is no longer waiting, or is a question being
-// allowed: Answer answers those.
+// It does not when the request is no longer waiting, is a question being
+// allowed (Answer answers those), or is being denied where it cannot be. A
+// deny's message is dropped where the prompt takes none.
 func (h *Hub) Decide(requestID string, dec Decision) bool {
 	dec.Answers = nil
 	dec.Selections = nil
-	return h.decide(requestID, func(p *Pending) (Decision, bool) { return dec, !(p.Question && dec.Behavior == Allow) })
+	return h.decide(requestID, func(p *Pending) (Decision, bool) {
+		if dec.Behavior == Deny && (p.NoDeny || (p.Question && p.NoDismiss)) {
+			return Decision{}, false
+		}
+		if p.NoDenyNote {
+			dec.Message = ""
+		}
+		return dec, !(p.Question && dec.Behavior == Allow)
+	})
 }
 
 // Answer answers a question from Slorp with what the user picked, by label,
@@ -1432,15 +1656,15 @@ func (h *Hub) SetIntegration(id string, on bool) error {
 	return h.keepSettings(s)
 }
 
-// ErrNotSaved is wrapped by the error of a change to the settings that could
-// not be saved, which is then not made.
-var ErrNotSaved = errors.New("the settings could not be saved")
+// ErrNotSaved is wrapped by the error of a change to the settings or a reply
+// that could not be saved, which is then not made.
+var ErrNotSaved = errors.New("could not be saved")
 
 // keepSettings saves s, and only then makes it the user's preferences. s
 // shares nothing with the settings it replaces.
 func (h *Hub) keepSettings(s Settings) error {
 	if err := h.cache.Put("setting", "main", s); err != nil {
-		return fmt.Errorf("%w: %w", ErrNotSaved, err)
+		return fmt.Errorf("the settings %w: %w", ErrNotSaved, err)
 	}
 	h.settings = s
 	h.last = ""
@@ -1677,7 +1901,7 @@ func newID() string {
 func (h *Hub) Sessions() []Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.snapshot()
+	return h.voiced(h.snapshot())
 }
 
 // State is everything the web UI draws.
@@ -1688,6 +1912,8 @@ type State struct {
 	Summarizer Summarizer   `json:"summarizer"`
 	Settings   Settings     `json:"settings"`
 	Knowledge  kb.Knowledge `json:"knowledge"`
+	// Problems are what the check says of each workflow, by workflow.
+	Problems map[string][]kb.Problem `json:"problems"`
 	// Lookups are the most recent ones, newest last.
 	Lookups []Lookup `json:"lookups"`
 	// Actions are the last few things the local model did, the latest first.
@@ -1715,13 +1941,14 @@ type State struct {
 func (h *Hub) State() State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sessions := h.snapshot()
+	sessions := h.voiced(h.snapshot())
 	feeds := map[string]FeedStatus{}
 	for id, f := range h.feeds {
 		feeds[id] = f.FeedStatus
 	}
-	return State{Sessions: sessions, Items: append(items(sessions), h.fed()...), Efforts: h.efforts(sessions), Summarizer: h.summ,
-		Settings: h.settings.clone(), Knowledge: h.kb.Knowledge(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
+	know := h.kb.Knowledge()
+	return State{Sessions: sessions, Items: append(append(items(sessions), h.fed()...), h.runItems...), Efforts: h.efforts(sessions), Summarizer: h.summ,
+		Settings: h.settings.clone(), Knowledge: know, Problems: know.Problems(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
 }
 
 func (h *Hub) efforts(sessions []Session) []Effort {
@@ -1731,8 +1958,8 @@ func (h *Hub) efforts(sessions []Session) []Effort {
 			active[effort] = at
 		}
 	}
-	for _, d := range h.archive {
-		latest(d.Effort, d.Ended)
+	for id, d := range h.archive {
+		latest(h.closedEffort(id, d), d.Ended)
 	}
 	for _, s := range sessions {
 		latest(s.Effort, s.ActiveAt)
@@ -1792,15 +2019,98 @@ func (h *Hub) MergeEfforts(from, into string) error {
 	return nil
 }
 
-// Touch republishes state after the knowledge base changed.
+// readReplies reads the replies kept, and says why when what it read is not
+// all of them.
+func (h *Hub) readReplies() ([]*Reply, error) {
+	var out []*Reply
+	var bad error
+	err := h.cache.Each("reply", func(id string, body []byte) {
+		var r Reply
+		if err := json.Unmarshal(body, &r); err != nil {
+			bad = fmt.Errorf("decoding reply %s: %w", id, err)
+			return
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			bad = fmt.Errorf("decoding reply %s: %w", id, err)
+			return
+		}
+		for name, v := range fields {
+			if string(v) == "null" {
+				bad = fmt.Errorf("invalid stored reply %s: %s is null", id, name)
+				return
+			}
+		}
+		if r.ID != id || r.SessionID == "" || strings.TrimSpace(r.Text) == "" || !slices.Contains([]ReplyState{Queued, Claimed, Delivered, Dropped}, r.State) || !slices.Contains([]string{OwnerRun, OwnerBridge, ""}, r.Owner) {
+			bad = fmt.Errorf("invalid stored reply %s", id)
+			return
+		}
+		out = append(out, &r)
+	})
+	if err != nil {
+		bad = fmt.Errorf("loading replies: %w", err)
+	}
+	return out, bad
+}
+
+// File makes a change to what the user said of a session, by edit, once the
+// session is kept: an open or closed one is saved as it stands first, and
+// one whose kept record could not be read is not kept; when the session is
+// not kept, the error wraps ErrNotSaved and edit is not made. A session
+// Slorp does not know, such as one another has taken up, is refused with
+// ErrNoSuchSession. Nothing takes the session up meanwhile, so the change
+// goes with it when something does. Once it is made, the next publish goes
+// to subscribers whether or not the state it compares has changed. edit must
+// not call the Hub.
+func (h *Hub) File(sessionID string, edit func() error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var err error
+	if s := h.sessions[sessionID]; s != nil {
+		err = h.checkpoint(s)
+	} else if _, held := h.unread[sessionID]; held {
+		err = errors.New("what is kept of it could not be read")
+	} else if d, archived := h.archive[sessionID]; archived {
+		err = h.cache.Put("session", sessionID, d)
+	} else if _, unsettled := h.unsettled[sessionID]; !unsettled {
+		return fmt.Errorf("%w: %s", ErrNoSuchSession, sessionID)
+	}
+	if err != nil {
+		return fmt.Errorf("session %s %w: %w", sessionID, ErrNotSaved, err)
+	}
+	if err := edit(); err != nil {
+		return err
+	}
+	h.last = ""
+	return nil
+}
+
+// Touch republishes state after the knowledge base changed, saving each
+// open session the user filed or gave a role as it now stands.
 func (h *Hub) Touch() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, s := range h.sessions {
-		if s.managed {
+		if s.managed || h.kb.Said(s.ID) {
 			h.remember(s)
 		}
 	}
+	h.changed()
+}
+
+// SetRuns says which sessions belong to runs of workflows under way, each of
+// which asks for the user only when it is stopped unless its role says none,
+// and the items those runs raise, which follow every other item. The next
+// publish goes to subscribers whether or not anything else has changed.
+func (h *Hub) SetRuns(sessions []string, items []Item) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.running = map[string]bool{}
+	for _, id := range sessions {
+		h.running[id] = true
+	}
+	h.runItems = slices.Clone(items)
+	h.last = ""
 	h.changed()
 }
 
@@ -1825,7 +2135,7 @@ func (h *Hub) Unrouted() []Unrouted {
 		if _, _, ok := h.kb.Resolve(s.ID, s.Cwd); !ok {
 			know := h.kb.Knowledge()
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Unrouted{Session: c, Key: h.routeKey(s), Efforts: efforts, Hints: append(texts(know.Context), texts(know.Routing)...)})
 		}
 	}
@@ -1860,7 +2170,7 @@ func (h *Hub) Unroled() []Unroled {
 		}
 		if _, ok := h.kb.RoleOf(s.ID); !ok {
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Unroled{Session: c, Key: key, Roles: roles})
 		}
 	}
@@ -1931,7 +2241,7 @@ func (h *Hub) Undescribed() []Undescribed {
 			(s.Insight != nil && len(s.Insight.Lookups) > 0 && time.Since(s.insightAt) > lookupTTL)
 		if hasContent && outdated && time.Since(s.keySince) >= quiet && (s.Status != Working || s.Pending != nil) {
 			c := *s
-			c.Subagents = cloneSubagents(s.Subagents)
+			c.Subagents, c.Saying = cloneSubagents(s.Subagents), nil
 			out = append(out, Undescribed{Session: c, Key: s.key, Context: texts(h.kb.Knowledge().Context)})
 		}
 	}
@@ -2195,12 +2505,22 @@ func items(sessions []Session) []Item {
 	return out
 }
 
+// snapshot returns the sessions ordered by how much each needs the user, with
+// what each is saying by its keys alone.
 func (h *Hub) snapshot() []Session {
 	rank := map[Status]int{Waiting: 0, Failed: 1, Working: 2, Idle: 3, Done: 4}
 	out := make([]Session, 0, len(h.sessions))
 	pulls := h.pulls()
 	for _, s := range h.sessions {
 		c := *s
+		c.Saying = nil
+		for _, b := range s.Saying {
+			c.Saying = append(c.Saying, Saying{Key: b.Key})
+		}
+		c.Ends = slices.Clone(s.Ends)
+		for i := range c.Ends {
+			c.Ends[i].Prompt, c.Ends[i].Answer = "", ""
+		}
 		c.CanStop = s.CanStop || s.Agent == "claude" && s.Job != ""
 		c.CanReply = time.Since(s.bridgeSeen) < bridgeTTL
 		c.Subagents = h.sessionSubagents(s, c.CanReply)
@@ -2212,6 +2532,9 @@ func (h *Hub) snapshot() []Session {
 			c.Role, c.RoleVia, c.attention = role.ID, kb.ViaUser, role.Attention
 		} else if s.roleGuess != "" && h.kb.HasRole(s.roleGuess) {
 			c.Role, c.RoleVia = s.roleGuess, ViaGuess
+		}
+		if h.running[s.ID] && c.attention != kb.AttentionNone {
+			c.attention = kb.AttentionStopped
 		}
 		for _, r := range h.replies {
 			if r.SessionID == s.ID {
@@ -2235,57 +2558,273 @@ func (h *Hub) snapshot() []Session {
 	return out
 }
 
-// Enqueue queues text for a session and reports whether the session exists.
-func (h *Hub) Enqueue(sessionID, text string) (Reply, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, ok := h.sessions[sessionID]; !ok {
-		return Reply{}, false
+// voiced gives each session of a snapshot the text of what it is saying, cut
+// as Tail cuts a reply.
+func (h *Hub) voiced(snap []Session) []Session {
+	for i := range snap {
+		for j, b := range h.sessions[snap[i].ID].Saying {
+			snap[i].Saying[j] = Saying{Key: b.Key, Rev: b.Rev, Text: Tail(b.Text, ReplyLimit)}
+		}
 	}
-	r := &Reply{ID: newID(), SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now()}
-	h.replies = append(h.replies, r)
-	h.warn(h.cache.Put("reply", r.ID, r))
-	h.changed()
-	return *r, true
+	return snap
 }
 
-// Claim hands a session's queued replies to its bridge, each exactly once.
-func (h *Hub) Claim(sessionID string) []Reply {
+// ErrNotHeld is Say's error for a write the hub has no place for, and
+// ErrTooLong its error for one that would grow a block past SayingLimit.
+var (
+	ErrNotHeld = errors.New("not held")
+	ErrTooLong = errors.New("too long")
+)
+
+// Say writes to the block key of what a session of agent is saying. With n
+// zero, text is the whole of the block, which begins or begins again;
+// otherwise text is added to a block that has taken n writes. A block that
+// would begin as the whole of something said has been said, and is not
+// held. Say refuses a session it does not hold and an n that is not the
+// block's with ErrNotHeld, and a block grown past SayingLimit, which it
+// drops, with ErrTooLong.
+func (h *Hub) Say(agent, id, key string, n int, text string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[id]
+	if s == nil || s.Agent != agent {
+		return ErrNotHeld
+	}
+	i := slices.IndexFunc(s.Saying, func(b Saying) bool { return b.Key == key })
+	if n != 0 && (i < 0 || s.Saying[i].writes != n) {
+		return ErrNotHeld
+	}
+	if i < 0 && slices.Contains(s.Said, Tail(text, ReplyLimit)) {
+		return nil
+	}
+	b := Saying{Key: key, after: s.SaidEarlier + len(s.Said)}
+	if i >= 0 {
+		b = s.Saying[i]
+	}
+	if n == 0 {
+		b.Text, b.writes = "", 0
+	}
+	if len(b.Text)+len(text) > SayingLimit {
+		if i >= 0 {
+			s.Saying = slices.Delete(s.Saying, i, i+1)
+			h.changed()
+		}
+		return ErrTooLong
+	}
+	h.rev++
+	b.Text, b.writes, b.Rev = b.Text+text, b.writes+1, h.rev
+	held := len(s.Saying)
+	if i >= 0 {
+		s.Saying[i] = b
+	} else {
+		s.Saying = append(s.Saying, b)
+		s.Saying = s.Saying[max(0, len(s.Saying)-SayingBlocks):]
+	}
+	if s.Saying = unsaid(s.Saying, s.Said, s.SaidEarlier); i < 0 || len(s.Saying) != held {
+		h.changed()
+		return nil
+	}
+	for ch := range h.listeners {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// Spoken is a block of what a session is saying, as it leaves the hub.
+type Spoken struct {
+	ID string `json:"id"`
+	Saying
+}
+
+// Spoken returns the blocks written to since the write that stamped rev, in
+// the order of their latest writes and each cut as Tail cuts a reply.
+func (h *Hub) Spoken(rev uint64) []Spoken {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []Spoken
+	for _, s := range h.sessions {
+		for _, b := range s.Saying {
+			if b.Rev > rev {
+				out = append(out, Spoken{ID: s.ID, Saying: Saying{Key: b.Key, Rev: b.Rev, Text: Tail(b.Text, ReplyLimit)}})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Spoken) int { return cmp.Compare(a.Rev, b.Rev) })
+	return out
+}
+
+// Listen returns a channel that receives a tick whenever a block of what a
+// session is saying grows, the Rev of the latest write so far, and a function
+// that ends the subscription.
+func (h *Hub) Listen() (ticks <-chan struct{}, rev uint64, cancel func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listeners[ch] = struct{}{}
+	return ch, h.rev, func() {
+		h.mu.Lock()
+		delete(h.listeners, ch)
+		h.mu.Unlock()
+	}
+}
+
+// ErrNoSuchSession is Enqueue's error for a session the hub does not know.
+var ErrNoSuchSession = errors.New("no such session")
+
+// Enqueue queues text for a session. The reply is saved before it is queued:
+// a reply that could not be saved is not queued, and the error wraps
+// ErrNotSaved.
+func (h *Hub) Enqueue(sessionID, text string) (Reply, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[sessionID]
+	if !ok {
+		return Reply{}, ErrNoSuchSession
+	}
+	r := &Reply{ID: newID(), SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now(), Owner: OwnerBridge}
+	if s.run != "" {
+		r.Owner = OwnerRun
+	}
+	doc := h.doc(s)
+	kept, err := fingerprint(doc)
+	if err != nil {
+		return Reply{}, fmt.Errorf("the reply %w: %w", ErrNotSaved, err)
+	}
+	if kept == s.persisted {
+		err = h.saveReply(*r)
+	} else if err = h.cache.PutAll(store.Doc{Kind: "session", ID: s.ID, Value: doc}, store.Doc{Kind: "reply", ID: r.ID, Value: *r}); err != nil {
+		err = fmt.Errorf("the reply %w: %w", ErrNotSaved, err)
+	} else {
+		s.persisted = kept
+	}
+	if err != nil {
+		return Reply{}, err
+	}
+	h.replies = append(h.replies, r)
+	h.changed()
+	return *r, nil
+}
+
+// Claim hands a session's queued replies to its bridge, in order, and claims
+// each at most once: a reply is saved as claimed before it is handed out,
+// and is not handed out again, whether or not the bridge received it. Claim
+// stops at the first that could not be saved, which stays queued with those
+// after it, and returns the replies claimed before it with an error wrapping
+// ErrNotSaved.
+func (h *Hub) Claim(sessionID string) ([]Reply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []Reply
+	var err error
 	for _, r := range h.replies {
-		if r.SessionID == sessionID && r.State == Queued {
-			r.State = Claimed
-			if s := h.sessions[sessionID]; s != nil && s.run != "" {
-				if h.replyRuns == nil {
-					h.replyRuns = map[string]string{}
-				}
-				h.replyRuns[r.ID] = s.run
-			}
-			h.warn(h.cache.Put("reply", r.ID, r))
-			out = append(out, *r)
+		if r.SessionID != sessionID || r.State != Queued {
+			continue
 		}
+		claimed := *r
+		claimed.State = Claimed
+		if err = h.saveReply(claimed); err != nil {
+			break
+		}
+		*r = claimed
+		if s := h.sessions[sessionID]; s != nil && s.run != "" {
+			if h.replyRuns == nil {
+				h.replyRuns = map[string]string{}
+			}
+			h.replyRuns[r.ID] = s.run
+		}
+		out = append(out, claimed)
 	}
 	if len(out) > 0 {
 		h.changed()
 	}
-	return out
+	return out, err
 }
 
-// Ack records what became of a claimed reply.
-func (h *Hub) Ack(replyID string, state ReplyState) {
+// Ack records what became of a claimed reply. A reply that is not claimed,
+// such as one already acknowledged, is left as it is without error. The new
+// state is saved before it is recorded: on an error, which wraps ErrNotSaved,
+// the reply stays claimed, by the run that claimed it.
+func (h *Hub) Ack(replyID string, state ReplyState) error {
+	return h.ack(replyID, state, "")
+}
+
+// AckDropped records, as Ack does, that a claimed reply was dropped, and
+// why, cut to ReasonLimit runes.
+func (h *Hub) AckDropped(replyID, reason string) error {
+	return h.ack(replyID, Dropped, head(reason, ReasonLimit))
+}
+
+func (h *Hub) ack(replyID string, state ReplyState, reason string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, r := range h.replies {
-		if r.ID == replyID && r.State == Claimed {
-			r.State = state
-			h.rememberCompletedReference(h.replyRuns[replyID], replyID, true)
-			delete(h.replyRuns, replyID)
-			h.warn(h.cache.Put("reply", r.ID, r))
-			h.changed()
+		if r.ID != replyID || r.State != Claimed {
+			continue
+		}
+		acked := *r
+		acked.State, acked.Reason = state, reason
+		if err := h.saveReply(acked); err != nil {
+			return err
+		}
+		*r = acked
+		h.rememberCompletedReference(h.replyRuns[replyID], replyID, true)
+		delete(h.replyRuns, replyID)
+		h.changed()
+	}
+	return nil
+}
+
+// ErrNoSuchReply is Cancel's error for a reply the hub does not know.
+var ErrNoSuchReply = errors.New("no such reply")
+
+// Cancel drops a reply that is still queued, with ReasonCancelled, and
+// reports whether it did: one a bridge has claimed, or that was delivered or
+// dropped, is left as it is. It holds the lock Claim holds, so no reply is
+// both cancelled and claimed. The reply is saved as dropped before it is
+// recorded: on an error, which wraps ErrNotSaved, it stays queued.
+func (h *Hub) Cancel(replyID string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.replies, func(r *Reply) bool { return r.ID == replyID })
+	if i < 0 {
+		return false, fmt.Errorf("%w: %s", ErrNoSuchReply, replyID)
+	}
+	r := h.replies[i]
+	if r.State != Queued {
+		return false, nil
+	}
+	dropped := *r
+	dropped.State, dropped.Reason = Dropped, ReasonCancelled
+	if err := h.saveReply(dropped); err != nil {
+		return false, err
+	}
+	*r = dropped
+	h.changed()
+	return true, nil
+}
+
+// Reply returns a reply as it now stands, and false for one the hub does not
+// know. The hub keeps every reply queued in it, whatever became of it, for
+// as long as it runs, and reads them all back when it opens again.
+func (h *Hub) Reply(replyID string) (Reply, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.replies {
+		if r.ID == replyID {
+			return *r, true
 		}
 	}
+	return Reply{}, false
+}
+
+func (h *Hub) saveReply(r Reply) error {
+	if err := h.cache.Put("reply", r.ID, r); err != nil {
+		return fmt.Errorf("the reply %w: %w", ErrNotSaved, err)
+	}
+	return nil
 }
 
 // Subscribe returns a channel that receives a tick whenever the snapshot
@@ -2310,7 +2849,10 @@ func (h *Hub) changed() {
 			s.key, s.keySince = k, now
 		}
 		h.track(s, now)
-		if s.run != "" {
+		if len(s.Saying) > 0 {
+			s.Saying = unsaid(s.Saying, s.Said, s.SaidEarlier)
+		}
+		if s.run != "" || s.indexed != childKey(childIndex(s.Subagents)) {
 			h.remember(s)
 		}
 	}

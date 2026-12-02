@@ -8,21 +8,44 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 
 const AGENT = 'opencode'
-const VERSION = '0.7.0'
+const VERSION = '0.9.0'
 const DEFAULT_URL = 'http://127.0.0.1:4747'
 const POLL_MS = 2000
 const REQUEST_MS = 5000
 const DISCOVERY_CONCURRENCY = 4
 const CONTROL_LIMIT = 1024
 const SUMMARY_LIMIT = 400
+/** How much of what a session last said is passed on, in characters. */
+const REPLY_LIMIT = 30000
+/** How many of the things said in answer to one prompt are passed on. */
+const SAID_LIMIT = 40
+/** How much of what began a turn is passed on with its end, in characters. */
+const PROMPT_LIMIT = 8000
+/** How many of a session's latest turn ends are passed on, and in how many bytes at most. */
+const ENDS_SENT = 4
+const ENDS_BYTES = 256 << 10
+/** The metadata key a message Slorp sent is named under. */
+const MESSAGE_KEY = 'slorpReply'
 /** Inputs longer than this are too much to judge in Slorp; the terminal asks. */
 const INPUT_LIMIT = 8000
 /** How long Slorp may answer a prompt before only the terminal can. */
 const ANSWER_MAX_MS = 60 * 60_000
+/** How long what a message says is gathered before it is sent on. */
+const SAY_MS = 100
+/** How much of one text part Slorp holds while it is written, in bytes. */
+const SAY_LIMIT = 256 << 10
 /** The title OpenCode gives a session before it has written one. */
 const UNTITLED = /^New session - \d{4}-/
 
 type Reply = { id: string; text: string }
+
+/**
+ * How one execution ended, as Slorp is told it: the id of the idle record
+ * that closes it, the ids of Slorp's messages it took, whether a second
+ * message joined it, the head of what began it, the tail of the message it
+ * ended with, its outcome and when it ended.
+ */
+type End = { turn: string; replies?: string[]; joined?: boolean; prompt: string; answer: string; outcome: string; at: string }
 
 class BridgeHTTPError extends Error {
   readonly status: number
@@ -55,6 +78,10 @@ type Known = {
   promptAt?: number
   promptID?: string
   replyID?: string
+  /** What has been said in answer to the prompt, by message, oldest first. */
+  said?: Map<string, string>
+  /** How its latest executions ended, as its last read of the transcript gave them. */
+  ends?: End[]
   contextWindow?: number
   contextTokens?: number
   contextClearedAt?: number
@@ -110,6 +137,27 @@ type ToolState = {
 
 type Discovery = { root: Known; generation: number }
 
+/**
+ * A text part a message is writing: all of it heard so far, how much of that
+ * Slorp has taken and in how many writes, when it began, and whether it has
+ * ended or Slorp will take no more of it.
+ */
+type Block = { text: string; taken: number; writes: number; at: number; isEnded: boolean; isRefused: boolean }
+
+/** What a top-level session is saying that its transcript has not given yet. */
+type Speech = {
+  /** The parts being written, by `<message>:<ordinal>`, in the order they began. */
+  blocks: Map<string, Block>
+  /** The parts of the current exchange whose text the transcript has given. */
+  spoken: Set<string>
+  /** Whether a send of the blocks is waiting for its time, queued or under way. */
+  isSaying: boolean
+  /** Set while Slorp may not hold the session, until a poll reaches it. */
+  isUnheld: boolean
+}
+
+type TextEvent = Extract<OpenCodeEvent, { type: 'session.text.started' | 'session.text.delta' | 'session.text.ended' }>
+
 /** A permission prompt or question OpenCode is waiting on. */
 type Ask = {
   sessionId: string
@@ -134,12 +182,68 @@ function textOf(parts: readonly Part[]) {
     .join('\n\n')
 }
 
+/**
+ * The latest of what was said in answer to one prompt, oldest first: at most
+ * SAID_LIMIT of them and, the last aside, at most REPLY_LIMIT characters of
+ * them. saidEarlier is how many earlier ones are left out.
+ */
+function kept(said: readonly string[]) {
+  let from = said.length - 1
+  for (let room = REPLY_LIMIT; from > 0 && said.length - from < SAID_LIMIT; from--) {
+    room -= Math.min(said[from - 1]?.length ?? 0, REPLY_LIMIT)
+    if (room < 0) break
+  }
+  from = Math.max(from, 0)
+  return { said: said.slice(from).map(text => text.slice(-REPLY_LIMIT)), saidEarlier: from }
+}
+
+/** How much of a block's text can be sent: all of it, short of half a character still to be completed. */
+function sendable(block: Block) {
+  return block.text.length - (!block.isEnded && /[\ud800-\udbff]$/.test(block.text) ? 1 : 0)
+}
+
 function runes(text: string, limit: number) {
   return Array.from(text).slice(0, limit).join('')
 }
 
 function validID(id: unknown): id is string {
   return typeof id === 'string' && id !== '' && id !== '.' && id !== '..' && Buffer.byteLength(id) <= 256 && !/[\s\p{Cc}/\\]/u.test(id)
+}
+
+/** The last REPLY_LIMIT characters of text, marked as Slorp marks a reply it cut. */
+function tail(text: string) {
+  const all = Array.from(text)
+  return all.length > REPLY_LIMIT ? '…' + all.slice(-REPLY_LIMIT).join('') : text
+}
+
+/**
+ * How the latest executions in a transcript ended, the latest last: at most
+ * ENDS_SENT of them, and no more than fit in ENDS_BYTES. An execution is what
+ * lies between the idle record that closes it and the idle record before;
+ * its answer is its last assistant message's text, and a failure a content
+ * filter caused is a refusal.
+ */
+function ended(messages: readonly TranscriptMessage[]) {
+  const closes = [...messages.keys()].filter(i => messages[i]!.info.role === 'idle')
+  const ends: End[] = []
+  for (let n = closes.length - 1, room = ENDS_BYTES; n >= 0 && ends.length < ENDS_SENT; n--) {
+    const idle = messages[closes[n]!]!.info
+    if (!idle.id) continue
+    const turn = messages.slice((closes[n - 1] ?? -1) + 1, closes[n])
+    const users = turn.filter(m => m.info.role === 'user')
+    const replies = users.map(m => m.info.metadata?.[MESSAGE_KEY]).filter(validID)
+    const last = turn.findLast(m => m.info.role === 'assistant')
+    const end: End = {
+      turn: idle.id, ...(replies.length ? { replies } : {}), ...(users.length > 1 ? { joined: true } : {}),
+      prompt: runes(users[0] ? textOf(users[0].parts) : '', PROMPT_LIMIT), answer: tail(last ? textOf(last.parts) : ''),
+      outcome: idle.outcome === 'succeeded' ? 'answered' : idle.outcome === 'interrupted' ? 'interrupted'
+        : (idle.error as { type?: unknown } | undefined)?.type === 'provider.content-filter' ? 'refused' : 'failed',
+      at: new Date(idle.time?.created ?? 0).toISOString(),
+    }
+    if ((room -= Buffer.byteLength(JSON.stringify(end))) < 0 && ends.length) break
+    ends.unshift(end)
+  }
+  return ends
 }
 
 async function managedSession(path: string) {
@@ -179,6 +283,8 @@ function describe(request: { resources?: readonly string[]; metadata?: Record<st
  * repeated on every poll. Replies are submitted under its selected agent,
  * model and variant. Permissions and questions, including subagents', can
  * be answered in Slorp or OpenCode; Slorp only ever permits a single call.
+ * The text of a top-level session's message is sent on as it is written,
+ * until the transcript gives it.
  */
 export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
   const { directory, project } = ctx.location
@@ -220,6 +326,9 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
   const dirtyHistory = new Set<string>()
   let activeDiscovery = false
   let nextActiveDiscovery = 0
+  const speeches = new Map<string, Speech>()
+  /** Set for good once Slorp answers that it has no route for what is being said. */
+  let isSayingOff = false
 
   function receivePresence(command: unknown) {
     const payload = parsePresence(command)
@@ -421,6 +530,139 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     const next = sending.then(step).catch(() => undefined)
     sending = next
     return next
+  }
+
+  /**
+   * Takes what OpenCode tells of a text part of a top-level session's message
+   * as it is written: its start begins a block, a delta adds to a block that
+   * has begun, and its end gives the block's text whole. Nothing is taken of
+   * a part whose text the transcript has already given.
+   */
+  function hear(event: TextEvent) {
+    const { sessionID, assistantMessageID, ordinal } = event.data
+    if (isSayingOff || deletedSessions.has(sessionID) || sessions.get(sessionID)?.parent) return
+    const key = `${assistantMessageID}:${ordinal}`
+    if (event.type === 'session.text.started') {
+      let said = speeches.get(sessionID)
+      if (!said) speeches.set(sessionID, said = { blocks: new Map(), spoken: new Set(), isSaying: false, isUnheld: false })
+      if (said.spoken.has(key)) return
+      said.blocks.delete(key)
+      said.blocks.set(key, { text: '', taken: 0, writes: 0, at: event.created, isEnded: false, isRefused: false })
+      return
+    }
+    const said = speeches.get(sessionID)
+    const block = said?.blocks.get(key)
+    if (!said || !block) return
+    if (event.type === 'session.text.delta') {
+      if (block.isEnded) return
+      block.text += event.data.delta
+    } else if (!event.data.text) {
+      said.blocks.delete(key)
+    } else if (event.data.text.startsWith(block.text.slice(0, block.taken))) {
+      block.text = event.data.text
+      block.isEnded = true
+    } else {
+      said.blocks.set(key, { ...block, text: event.data.text, taken: 0, writes: 0, isEnded: true })
+    }
+    wake(sessionID)
+  }
+
+  /** Sees that what a session's blocks have gained goes to Slorp within SAY_MS, unless a send is already due or under way. */
+  function wake(id: string) {
+    const said = speeches.get(id)
+    if (!said || said.isSaying || said.isUnheld || isSayingOff || stopped.signal.aborted) return
+    if (![...said.blocks.values()].some(block => !block.isRefused && sendable(block) > block.taken)) return
+    said.isSaying = true
+    const timer = setTimeout(() => void inOrder(() => say(id, said)).then(() => {
+      said.isSaying = false
+      wake(id)
+    }), SAY_MS)
+    timer.unref?.()
+  }
+
+  /**
+   * Sends Slorp what each block of a session has gained since it last took
+   * some, one request at a time: all of a block Slorp holds none of, and
+   * otherwise what was added. A block Slorp no longer holds is sent whole the
+   * next time, one grown too long or refused as faulty is sent no more, and
+   * when Slorp does not hold the session or does not answer, nothing is sent
+   * until a poll has reached it and then each block whole. A Slorp without
+   * the route is sent nothing more.
+   */
+  async function say(id: string, said: Speech) {
+    try {
+      for (const [key, block] of [...said.blocks]) {
+        if (isSayingOff) return
+        const end = sendable(block)
+        if (said.blocks.get(key) !== block || block.isRefused || end <= block.taken) continue
+        if (!sessions.get(id)?.isLive || !openRoot(id)) throw new Error('Slorp: session not shown')
+        const whole = block.writes === 0
+        const text = block.text.slice(whole ? 0 : block.taken, end)
+        if (Buffer.byteLength(text) > SAY_LIMIT) {
+          block.isRefused = true
+          continue
+        }
+        let status = 204
+        try {
+          await post('/api/bridge/say', { agent: AGENT, sessionId: id, key, n: block.writes, text })
+        } catch (error) {
+          if (!(error instanceof BridgeHTTPError)) throw error
+          status = error.status
+        }
+        if (status === 404 || status === 405) {
+          isSayingOff = true
+          speeches.clear()
+          return
+        }
+        if (said.blocks.get(key) !== block) continue
+        if (status === 204) {
+          block.taken = end
+          block.writes++
+        } else if (status === 413 || status === 400) {
+          block.isRefused = true
+        } else if (status === 409 && !whole) {
+          block.taken = 0
+          block.writes = 0
+        } else {
+          throw new BridgeHTTPError(status)
+        }
+      }
+    } catch {
+      said.isUnheld = true
+      for (const block of said.blocks.values()) {
+        block.taken = 0
+        block.writes = 0
+      }
+    }
+  }
+
+  /**
+   * Lets go of the blocks of a message's text parts that the transcript now
+   * gives, in the step that puts their text into what the session has said.
+   * No more is taken of those parts of a message of the current exchange.
+   */
+  function retire(id: string, messageID: string | undefined, parts: readonly Part[], isCurrent = true) {
+    const said = speeches.get(id)
+    if (!said || !messageID) return
+    for (const [ordinal, part] of parts.filter(p => p.type === 'text').entries()) {
+      if (!part.text) continue
+      if (isCurrent) said.spoken.add(`${messageID}:${ordinal}`)
+      said.blocks.delete(`${messageID}:${ordinal}`)
+    }
+  }
+
+  /** Lets go of the blocks a turn that ended at `at` left unended: the transcript will not give them. */
+  function abandon(id: string, at: number) {
+    const said = speeches.get(id)
+    for (const [key, block] of said?.blocks ?? []) if (!block.isEnded && block.at <= at) said!.blocks.delete(key)
+  }
+
+  /** Lets go of what a session was saying before `at`, as an exchange begins. */
+  function forget(id: string, at = Infinity) {
+    const said = speeches.get(id)
+    if (!said) return
+    for (const [key, block] of said.blocks) if (block.at < at) said.blocks.delete(key)
+    said.spoken.clear()
   }
 
   function report(sessionId: string, type: string, text = '', at?: number) {
@@ -817,6 +1059,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
       const partsBefore = refresh ? new Map(s.parts) : undefined
       const records = await native.messages(id, signal())
       if (s.deleted || stopped.signal.aborted || generation !== (s.historyGeneration ?? 0)) return
+      if (!s.parent) s.ends = ended(records)
       // Refresh persisted records without overwriting events received during the read.
       if (refresh) {
         for (const [key, message] of messagesBefore ?? []) if (s.messages?.get(key) === message) {
@@ -830,6 +1073,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
         }
         if (s.promptID === promptBefore) {
           s.promptID = undefined; s.promptAt = undefined; s.prompt = ''; s.reply = ''; s.replyID = undefined
+          s.said = undefined
         }
       }
       const messages = history(id, records).sort((a, b) => (a.info.time?.created ?? 0) - (b.info.time?.created ?? 0))
@@ -859,11 +1103,15 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
               s.selectionRevision = ++selectionRevision
             }
             s.reply = ''
+            s.said = undefined
+            forget(id, at)
           }
         }
+        if (info.role === 'assistant') retire(id, info.id, m.parts, at >= (s.promptAt ?? 0))
         if (info.role === 'assistant' && !info.summary && at >= (s.promptAt ?? 0) && textOf(m.parts)) {
           s.reply = textOf(m.parts)
           s.replyID = info.id
+          if (info.id) (s.said ??= new Map()).set(info.id, s.reply)
         }
       }
       s.hydrated = true
@@ -876,10 +1124,12 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     return {
       status: s.status ?? (s.isBusy ? 'working' : 'idle'), waitingFor: s.waitingFor ?? '',
       startedAt: s.startedAt, activeAt: s.activeAt, promptAt: s.promptAt,
-      lastPrompt: s.prompt.slice(0, 8000), lastReply: s.reply.slice(-30000),
+      lastPrompt: s.prompt.slice(0, 8000), lastReply: s.reply.slice(-REPLY_LIMIT), ...kept([...(s.said?.values() ?? [])]),
+      saying: [...(speeches.get(id)?.blocks ?? [])].filter(([, block]) => !block.isRefused).map(([key]) => key),
       model: s.model ? `${s.model.providerID}/${s.model.modelID}` : '', reasoning: s.variant ?? '',
       contextWindow: s.contextWindow ?? 0, contextTokens: s.contextTokens ?? 0,
       ...(s.hydrated && s.treeReady && children.every(child => child.hydrated) ? totals([s, ...children]) : {}), compacted: s.compacted,
+      ends: s.ends ?? [],
     }
   }
 
@@ -897,9 +1147,9 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
       if (m.info.role === 'user') break
       if (m.info.role !== 'assistant') continue
       const text = m.info.summary ? '' : textOf(m.parts)
-      if (text) return { text, id: m.info.id }
+      if (text) return { text, id: m.info.id, parts: m.parts }
     }
-    return { text: '', id: undefined }
+    return { text: '', id: undefined, parts: [] }
   }
 
   async function refreshAnswer(id: string, s: Known) {
@@ -909,6 +1159,10 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     if (!openRoot(id) || s.isBusy || s.promptAt !== at) return
     s.reply = answer.text
     s.replyID = answer.id
+    if (answer.id && answer.text) {
+      retire(id, answer.id, answer.parts)
+      ;(s.said ??= new Map()).set(answer.id, answer.text)
+    }
     s.needsAnswer = false
   }
 
@@ -916,7 +1170,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     let state = 'dropped'
     try {
       if (!openRoot(id)) return
-      await ctx.session.prompt({ sessionID: id, text: reply.text }, { signal: signal(managed ? managedActivity.signal : undefined) })
+      await ctx.session.prompt({ sessionID: id, text: reply.text, metadata: { [MESSAGE_KEY]: reply.id } }, { signal: signal(managed ? managedActivity.signal : undefined) })
       state = 'delivered'
     } finally {
       acknowledgements.set(reply.id, state)
@@ -942,6 +1196,11 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
         return { claimed }
       })
       if (!openRoot(id) || !polled) return
+      const said = speeches.get(id)
+      if (said?.isUnheld) {
+        said.isUnheld = false
+        wake(id)
+      }
       const claimed = polled.claimed
       if (claimed) {
         for (const ask of asks.values()) {
@@ -1213,6 +1472,8 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
       s.selectionRevision = ++selectionRevision
       s.activeAt = s.promptAt
       s.reply = ''
+      s.said = undefined
+      forget(id, s.promptAt)
       s.needsAnswer = false
       report(id, 'turn.start', s.prompt, s.promptAt)
     },
@@ -1247,6 +1508,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
             for (const id of deleted) {
               quotas.clear(id)
               quotaObservations.delete(id)
+              speeches.delete(id)
               deletedSessions.add(id)
               const s = sessions.get(id)
               if (s) { s.deleted = true; s.isBusy = false }
@@ -1346,6 +1608,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     const origin = 'sessionID' in event.data && typeof event.data.sessionID === 'string' ? event.data.sessionID : undefined
     if (event.location && event.location.directory !== directory && !sessions.get(origin ?? '')?.parent &&
       !(event.type === 'session.moved' && sessions.has(origin ?? ''))) return
+    if (event.type === 'session.text.delta') { hear(event); return }
     if (event.id && received.has(event.id)) return
     if (event.id) {
       received.add(event.id)
@@ -1382,6 +1645,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
     if (!('sessionID' in event.data) || typeof event.data.sessionID !== 'string') return
     const sessionID = event.data.sessionID
     if (deletedSessions.has(sessionID)) return
+    if (event.type === 'session.text.started' || event.type === 'session.text.ended') hear(event)
     if (event.type === 'session.moved') {
       const s = sessions.get(sessionID)
       if (s) {
@@ -1465,6 +1729,7 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
           if (event.type === 'session.execution.succeeded' && s.parent) s.outcome = 'completed'
           parent.isLive = true
           await hydrate(sessionID, s, undefined, true)
+          if (s.hydrated) abandon(sessionID, event.created)
           await bridge.transition({ type: 'session.idle', data: { sessionID } })
           invalidateTree(sessionID)
           break
@@ -1482,7 +1747,8 @@ export async function Slorp(ctx: Plugin.Context, options = ctx.options) {
           s.tasks?.clear()
           s.notifications?.clear()
           s.prompt = ''; s.reply = ''; s.promptAt = undefined
-          s.promptID = undefined; s.replyID = undefined
+          s.promptID = undefined; s.replyID = undefined; s.said = undefined
+          forget(sessionID)
           s.contextTokens = 0; s.measuredAt = undefined; s.contextClearedAt = undefined
           s.compacted = undefined; s.compacting = undefined
           await hydrate(sessionID, s, undefined, true)

@@ -152,7 +152,7 @@ test('relay targets one leased terminal, rejects wrong terminal replies and canc
   native.dispose()
 })
 
-test('relay dispatch uses real 2.3.2 generated client HTTP and attach authentication', async () => {
+test('relay dispatch uses real 2.4.1 generated client HTTP and attach authentication', async () => {
   const requests: { url: string; init: RequestInit }[] = []
   const client = OpenCode.make({ baseUrl: 'https://attached.example', headers: { Authorization: 'Basic attached' },
     fetch: async (url: any, init: any) => {
@@ -239,7 +239,7 @@ test('V2 asynchronous subagent records preserve launch input and handed-back rep
   assert.equal((part.state as any).input.subagent_type, 'explore')
   assert.equal((part.state as any).metadata.background, true)
   const report = transcript({ id: 'msgReport', type: 'synthetic', time: { created: 3 },
-    text: '<subagent sessionID="sesChild" state="completed" description="Inspect">\nDone\n</subagent>',
+    text: '<background-result kind="subagent" sessionID="sesChild" state="completed" description="Inspect">\nDone\n</background-result>',
     metadata: { source: 'subagent', childID: 'sesChild', state: 'completed' } })
   assert.deepEqual(report.parts[0]!.subagent, { id: 'sesChild', state: 'completed', text: 'Done' })
 })

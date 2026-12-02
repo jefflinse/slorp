@@ -1,4 +1,4 @@
-"""Native, authenticated, cross-process OpenCode 2.3.2 --server smoke; no prompts.
+"""Native, authenticated, cross-process OpenCode 2.4.1 --server smoke; no prompts.
 
 Run with python3 -B integrations/opencode/attach-smoke.py after the bundled
 cross-process presence change is ready. TMPDIR selects the temporary parent;

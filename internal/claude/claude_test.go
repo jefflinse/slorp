@@ -3,9 +3,11 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,17 +430,8 @@ func TestTailSurvivesAMissingOrReplacedFile(t *testing.T) {
 }
 
 func TestTruncation(t *testing.T) {
-	if got := Tail("  short  ", 10); got != "short" {
-		t.Errorf("Tail = %q", got)
-	}
-	if got := Tail("abcdefghij", 4); got != "…ghij" {
-		t.Errorf("Tail = %q, want the end kept and the cut marked", got)
-	}
 	if got := head("abcdefghij", 4); got != "abcd…" {
 		t.Errorf("head = %q, want the start kept and the cut marked", got)
-	}
-	if got := Tail("héllo wörld", 5); got != "…wörld" {
-		t.Errorf("Tail cut inside a character: %q", got)
 	}
 }
 
@@ -818,12 +811,12 @@ func TestReplyIsReadWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &Adapter{Home: home}
-	long := "Fixed it. " + strings.Repeat("y", ReplyLimit)
+	long := "Fixed it. " + strings.Repeat("y", hub.ReplyLimit)
 	side := assistant(text("a subagent's answer"))
 	side["isSidechain"] = true
 	appendTo(t, filepath.Join(project, "abc-123.jsonl"), strings.Join([]string{
 		line(t, user("fix the rounding")),
-		line(t, assistant(text("Fixed it the first time. "+strings.Repeat("y", ReplyLimit)))),
+		line(t, assistant(text("Fixed it the first time. "+strings.Repeat("y", hub.ReplyLimit)))),
 		line(t, user("again")),
 		line(t, assistant(text(" "+long+" "), map[string]any{"type": "tool_use", "name": "Bash"})),
 		line(t, side),
@@ -832,7 +825,7 @@ func TestReplyIsReadWhole(t *testing.T) {
 		line(t, assistant(text("Shipping."))),
 	}, ""))
 
-	kept := strings.TrimPrefix(Tail(long, ReplyLimit), "…")
+	kept := strings.TrimPrefix(hub.Tail(long, hub.ReplyLimit), "…")
 	if got, err := a.Reply("abc-123", kept); err != nil || got != long {
 		t.Errorf("Reply = %d runes, %v; want all %d of the latest message ending as the kept one does", len([]rune(got)), err, len([]rune(long)))
 	}
@@ -849,5 +842,45 @@ func TestReplyIsReadWhole(t *testing.T) {
 		if _, err := a.Reply(id, kept); err == nil {
 			t.Errorf("Reply(%q) read a transcript there is none of", id)
 		}
+	}
+}
+
+func TestTailKeepsWhatWasSaidInAnswerToThePrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	side := assistant(text("a subagent talking"))
+	side["isSidechain"] = true
+	appendTo(t, path, strings.Join([]string{
+		line(t, user("build the thing")),
+		line(t, assistant(text("On it."))),
+		line(t, user("now test it")),
+		line(t, assistant(map[string]any{"type": "thinking", "thinking": "hm"})),
+		line(t, assistant(text("Running the tests."))),
+		line(t, assistant(map[string]any{"type": "tool_use", "name": "Bash"})),
+		line(t, user([]map[string]any{{"type": "tool_result", "content": "ok"}})),
+		line(t, side),
+	}, ""))
+	tl := &tail{path: path}
+	tl.read()
+	if !slices.Equal(tl.said, []string{"Running the tests."}) || tl.lastReply != "Running the tests." {
+		t.Fatalf("said %q, last reply %q; want only what was said since the prompt", tl.said, tl.lastReply)
+	}
+	appendTo(t, path, line(t, assistant(text("They pass."))))
+	tl.read()
+	if !slices.Equal(tl.said, []string{"Running the tests.", "They pass."}) || tl.saidEarlier != 0 {
+		t.Errorf("said %q with %d earlier; want what was said since joined to it", tl.said, tl.saidEarlier)
+	}
+	var more []string
+	for i := range hub.SaidLimit {
+		more = append(more, line(t, assistant(text(fmt.Sprint("step ", i)))))
+	}
+	appendTo(t, path, strings.Join(more, ""))
+	tl.read()
+	if len(tl.said) != hub.SaidLimit || tl.saidEarlier != 2 || tl.said[0] != "step 0" {
+		t.Errorf("%d said from %q with %d earlier; want the latest %d and the 2 before them counted", len(tl.said), tl.said[0], tl.saidEarlier, hub.SaidLimit)
+	}
+	appendTo(t, path, line(t, user("ship it")))
+	tl.read()
+	if len(tl.said) != 0 || tl.saidEarlier != 0 {
+		t.Errorf("said %q with %d earlier after a new prompt", tl.said, tl.saidEarlier)
 	}
 }

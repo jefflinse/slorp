@@ -6,7 +6,9 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jefflinse/slorp/internal/claude"
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/enrich"
 	"github.com/jefflinse/slorp/internal/feed"
 	"github.com/jefflinse/slorp/internal/hub"
@@ -28,6 +31,7 @@ import (
 	"github.com/jefflinse/slorp/internal/server"
 	"github.com/jefflinse/slorp/internal/store"
 	"github.com/jefflinse/slorp/internal/terminal"
+	"github.com/jefflinse/slorp/internal/workflow"
 )
 
 //go:embed index.html
@@ -56,6 +60,27 @@ func importJSON(st *store.Store, path string) {
 	log.Printf("knowledge base: imported %s", path)
 }
 
+// holdData keeps dir for this process alone until it closes the file
+// returned or ends, however it ends, and fails at once when another process
+// has it.
+func holdData(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "slorp.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another Slorp is already using %s", dir)
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
 func main() {
 	exe, restart := run()
 	if !restart {
@@ -72,6 +97,7 @@ func run() (exe string, restart bool) {
 	ui := flag.String("ui", "", "path to a web UI page to serve in place of the one built in, read afresh for each request")
 	claudeBin := flag.String("claude", "claude", "Claude Code executable")
 	opencodeBin := flag.String("opencode", "opencode", "OpenCode executable")
+	codexBin := flag.String("codex", "codex", "Codex executable; empty never connects to Codex")
 	goBin := flag.String("go", "go", "Go command, which looks for newer releases of Slorp and installs them; empty never looks")
 	llm := flag.String("llm", enrich.DefaultURL, "OpenAI-compatible local model server, in place of the one chosen in Settings; empty runs without a model")
 	model := flag.String("model", "", "model to summarize with, in place of the one chosen in Settings (default: whichever one is loaded)")
@@ -111,6 +137,11 @@ func run() (exe string, restart bool) {
 			log.Fatalf("-plugin: %v", err)
 		}
 	}
+	held, err := holdData(*data)
+	if err != nil {
+		log.Fatalf("data: %v", err)
+	}
+	defer held.Close()
 	st, err := store.Open(filepath.Join(*data, "slorp.db"))
 	if err != nil {
 		log.Fatalf("database: %v", err)
@@ -122,11 +153,13 @@ func run() (exe string, restart bool) {
 		log.Fatalf("knowledge base: %v", err)
 	}
 
-	h := hub.New(k, st)
+	h, err := hub.Open(k, st)
+	if err != nil {
+		log.Fatalf("sessions: %v", err)
+	}
 	h.Rostered(claude.Agent)
 	tools := integrations.NewManager(func() map[string]bool { return h.Settings().Integrations }, integrations.GitHub(integrations.Exec))
 	transcripts := &claude.Adapter{Hub: h, Bin: *claudeBin, Home: home, Interval: 5 * time.Second, Plugin: *plugin, URL: "http://" + *addr, Updates: 24 * time.Hour}
-	go transcripts.Run(ctx)
 	configHome := os.Getenv("XDG_CONFIG_HOME")
 	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
@@ -134,8 +167,32 @@ func run() (exe string, restart bool) {
 	oc := &opencode.Adapter{Hub: h, Interval: 2 * time.Second, Silence: 30 * time.Second,
 		Bin: *opencodeBin, Home: home, Data: *data, URL: "http://" + *addr,
 		ConfigDir: filepath.Join(configHome, "opencode"), ExtraConfigDir: os.Getenv("OPENCODE_CONFIG_DIR"), ConfigFile: os.Getenv("OPENCODE_CONFIG")}
+	cx := &codex.Adapter{Hub: h, Bin: *codexBin, CodexHome: codex.CodexHome(home), Version: release.Installed(), Interval: 2 * time.Second}
+	history := map[string]server.History{
+		claude.Agent: {
+			Exchanges: func(_ context.Context, id string, limit int) ([]hub.Exchange, error) {
+				return transcripts.Exchanges(id, limit)
+			},
+			Reply: func(_ context.Context, id, ends string) (string, error) { return transcripts.Reply(id, ends) },
+		},
+		opencode.Agent: {Exchanges: oc.Exchanges, Reply: oc.Reply},
+		codex.Agent:    {Exchanges: cx.Exchanges, Reply: cx.Reply},
+	}
+	starter := server.NewStarter(h, k, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc, codex.Agent: cx}, *addr)
+	nodes := server.NewRunSessions(starter, history)
+	runs, err := workflow.Open(workflow.Parts{Hub: h, Knowledge: k, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
+	if err != nil {
+		log.Fatalf("runs: %v", err)
+	}
 	defer func() { stop(); oc.Shutdown() }()
+	go transcripts.Run(ctx)
 	go oc.Run(ctx)
+	go cx.Run(ctx)
+	followed := make(chan struct{})
+	go func() {
+		runs.Run(ctx)
+		close(followed)
+	}()
 	summarizer := &enrich.Enricher{Hub: h, Resolve: started.Config, Offer: tools.Offer}
 	go summarizer.Run(ctx)
 
@@ -161,16 +218,7 @@ func run() (exe string, restart bool) {
 	})
 	go poller.Run(ctx)
 
-	history := map[string]server.History{
-		claude.Agent: {
-			Exchanges: func(_ context.Context, id string, limit int) ([]hub.Exchange, error) {
-				return transcripts.Exchanges(id, limit)
-			},
-			Reply: func(_ context.Context, id, ends string) (string, error) { return transcripts.Reply(id, ends) },
-		},
-		opencode.Agent: {Exchanges: oc.Exchanges, Reply: oc.Reply},
-	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(h, k, tools, poller, history, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
+	srv := &http.Server{Addr: *addr, Handler: server.WithRuns(starter, runs, tools, poller, history, map[string]server.PluginManager{claude.Agent: transcripts, opencode.Agent: oc}, map[string]server.Delegates{claude.Agent: transcripts}, summarizer, terminal.New(), releases, server.Page(page, *ui))}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
@@ -179,5 +227,7 @@ func run() (exe string, restart bool) {
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Printf("server: %v", err)
 	}
+	stop()
+	<-followed
 	return exe, again.Load()
 }

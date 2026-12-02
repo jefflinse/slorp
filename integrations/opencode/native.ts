@@ -75,6 +75,9 @@ export type Message = {
   summary?: boolean
   compaction?: { auto: boolean }
   error?: unknown
+  /** How the execution an idle record closes ended. */
+  outcome?: string
+  metadata?: Record<string, unknown>
 }
 export type Part = { type: string; text?: string; synthetic?: boolean; ignored?: boolean; [key: string]: unknown }
 export type TranscriptMessage = { info: Message; parts: Part[] }
@@ -108,9 +111,11 @@ export function transcript(message: SessionMessageInfo): TranscriptMessage {
     const meta = message.metadata
     const subagent = message.type === 'synthetic' && meta?.source === 'subagent' && typeof meta.childID === 'string' &&
       typeof meta.state === 'string' && ['running', 'completed', 'error', 'cancelled'].includes(meta.state)
-      ? { id: meta.childID, state: meta.state, text: message.text.replace(/^<subagent[^\n]*>\n?/, '').replace(/\n?<\/subagent>\s*$/, '') } : undefined
+      ? { id: meta.childID, state: meta.state, text: message.text.replace(/^<(?:background-result|subagent)[^\n]*>\n?/, '').replace(/\n?<\/(?:background-result|subagent)>\s*$/, '') } : undefined
+    if (message.type === 'user' && meta) info.metadata = meta
     return { info, parts: [part({ type: 'text', text: message.text, synthetic: message.type === 'synthetic', ...(subagent ? { subagent } : {}) }, 0)] }
   }
+  if (message.type === 'idle') Object.assign(info, { outcome: message.outcome, error: message.error })
   if (message.type === 'compaction') {
     info.summary = message.status === 'completed'
     if (message.status === 'completed') info.compaction = { auto: message.reason === 'auto' }
@@ -120,7 +125,7 @@ export function transcript(message: SessionMessageInfo): TranscriptMessage {
   return { info, parts: [] }
 }
 
-/** V2 operations absent from the 2.3.2 server plugin context. */
+/** V2 operations absent from the 2.4.1 server plugin context. */
 export class Native {
   private disposed = false
   private url?: string

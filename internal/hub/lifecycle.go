@@ -11,7 +11,9 @@ type LifecycleResult struct {
 	SessionID string `json:"sessionId"`
 	Outcome   string `json:"outcome"`
 	Error     string `json:"error,omitempty"`
-	Status    int    `json:"-"`
+	// Code names a refusal the page acts on, such as "runtime_absent".
+	Code   string `json:"code,omitempty"`
+	Status int    `json:"-"`
 }
 
 type lifecycleRecord struct {

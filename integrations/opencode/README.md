@@ -4,6 +4,8 @@ An OpenCode 2.x plugin that connects sessions to the local [Slorp](../../) servi
 
 - Reports each active top-level session's turns, title, directory, branch, model and reasoning variant, token usage, estimated cost, and context use. Existing message usage is read when the session is first observed; repeated message updates do not count twice. Context capacity becomes available when OpenCode makes a model request.
 - Shows retries and failures, and marks compactions in the timeline.
+- Tells Slorp how each turn ended, from plugin **0.9.0**: answered, interrupted, refused by a provider's content filter, or failed, with which of Slorp's messages the turn took and whether another message joined it. Slorp's messages carry metadata that names them, which OpenCode keeps on the stored message and never shows the model. A workflow's OpenCode nodes need this. The sessions a run starts carry the plugin bundled in Slorp, so they have it.
+- Shows the text of a top-level session's message as it is written, from plugin **0.8.0** with a Slorp that takes it. A message Slorp could not be sent as it was written shows when it is complete, as before.
 - Shows nested subagents with their task, live status, current tool or wait, timing, model, reasoning variant, tools, token usage and cost. Task prompts and returned reports remain available after the session closes or Slorp restarts.
 - Fills in earlier history on request: the latest forty exchanges and compaction markers from the local OpenCode record, with summaries written by Slorp's local model. Replies are paired with their original prompts; internal summaries, reasoning, tool output, automatic replay turns, and reverted content are excluded.
 - Delivers replies written in Slorp as your own prompts, preserving the selected agent, provider, model and reasoning variant.
@@ -117,7 +119,7 @@ The service address defaults to `http://127.0.0.1:4747`. Set `SLORP_URL` to chan
 
 ### Unregistered headless servers
 
-Shared-service sessions, interactive terminals, and Slorp-managed runtimes obtain their native connection automatically. OpenCode 2.3.2's server-plugin API omits complete transcript and form operations, so interactive standalone and attached terminals provide those operations through their authenticated client.
+Shared-service sessions, interactive terminals, and Slorp-managed runtimes obtain their native connection automatically. OpenCode 2.4.1's server-plugin API omits complete transcript and form operations, so interactive standalone and attached terminals provide those operations through their authenticated client.
 
 For a manually started `opencode serve` that must keep full bridge functionality without an attached terminal, configure its loopback URL in the plugin's `opencodeURL` option and start that server with `OPENCODE_PASSWORD` set:
 
@@ -143,7 +145,7 @@ npm test
 Tests run on Node 22.6 or later.
 
 The checked-in `service.js` bundles the public discovery SDK pinned to OpenCode
-2.3.2. Regenerate it only when updating the pinned client/discovery dependency:
+2.4.1. Regenerate it only when updating the pinned client/discovery dependency:
 
 ```sh
 node integrations/opencode/build-service.mjs
@@ -153,13 +155,17 @@ Run that command from the repository root, or `node build-service.mjs` from this
 directory. Ordinary `go install` consumers use the embedded helper and need no
 Node/npm checkout.
 
-The opt-in runtime smoke tests need Python 3, Go, and OpenCode 2.3.2 on macOS or
+The opt-in runtime smoke tests need Python 3, Go, and OpenCode 2.4.1 on macOS or
 Linux. The quota fixture also uses `openssl` for its isolated loopback TLS proxy.
 
 ```sh
 python3 -B integrations/opencode/native-smoke.py
 python3 -B integrations/opencode/native-smoke.py --integration
 python3 -B integrations/opencode/native-smoke.py --integration --attach
+python3 -B integrations/opencode/text-smoke.py
+python3 -B integrations/opencode/stream-smoke.py
+python3 -B integrations/opencode/turn-gate.py
+python3 -B integrations/opencode/turn-gate.py --retries
 python3 -B integrations/opencode/smoke.py --exercise
 python3 -B integrations/opencode/smoke.py --shared --exercise
 python3 -B integrations/opencode/history-smoke.py
@@ -175,10 +181,18 @@ SLORP_NATIVE_TEST=1 go test -race ./internal/opencode -run Native -count=1
 
 Run these from the repository root. The native contract gate checks real prompt admission, loopback SSE, transcript/token reads, export, permissions, and supported forms. `--integration` answers permissions/forms through the bundled Slorp plugin; `--attach` uses an authenticated TUI with a dynamically allocated server port instead of an explicit headless plugin URL.
 
+The text gate loads a probe plugin into an isolated server and checks what a plugin's own event subscription hears while loopback models write in pieces: a text part starting, growing while its model is held half-way, and ending with the joined text; text after a tool call arriving as a new assistant message; and a message of two text parts as ordinals 0 and 1. It also checks that a transcript read of an unfinished part holds no text.
+
+The stream smoke runs a Slorp built from the checkout against the text gate's models and reads everything from Slorp's `/api/sessions`: a terminal's session and one Slorp started show half an answer while its model is held and say it once at its end, with no reading holding it twice or not at all; a message of two text parts is shown part by part; a plugin reloaded mid-message leaves nothing behind, nor does an answer interrupted half-way; and a Slorp without the route is asked once.
+
+The turn gate starts sessions from a Slorp built from the checkout, with a probe plugin beside the bundled one, and checks what ties an ended execution and its answer to the message Slorp delivered. A reply submitted after an execution ends begins one of its own; one submitted while it runs joins it. Text is stored and sent as written, a leading `/`, `@`, `#` or `!` included. An execution has no id: its end is a transcript `idle` record named after the end event, and the next execution's prompt can already follow it when the end is read. A prompt can carry an id and metadata of the caller's. A model error, a content filter's stop and an interrupt are each heard once, Slorp's Stop not at all, and a manual compaction also ends `succeeded`. A 200,000-byte first prompt starts a session, and the session keeps its id throughout. Lines marked (plugin) check what this checkout's plugin and Slorp make of it, among them the end Slorp files for each execution: the replies it took, whether another message joined it, how it ended, its prompt and its answer. `--retries` also waits out the ten retries of a model's 500, about ninety seconds, before it is heard as a failure.
+
 The terminal smoke builds Slorp, installs its bundled plugin into native V2 configuration, verifies JSONC comments and nested plugin-object options are preserved, and opens two idle conversations in pseudoterminals. It checks discovery, restart recovery, and retirement. `--exercise` adds a loopback prompt/reply and transcript/usage checks. `--shared` uses normal shared-service discovery and verifies another reply after both TUIs exit; the default tests standalone TUI transport. Neither injects an OpenCode URL.
 
 The history tests import V2 transcripts, verify paginated reads and a large export, then backfill twice through Slorp's HTTP API. They cover repeated prompts, checkpoint compaction, synthetic continuation, and a real staged revert. The subagent test executes native nested `subagent` tools against a deterministic loopback provider, checking background completion, exact Unicode reports, usage, restart recovery, and archived reports without OpenCode running.
 
 The lifecycle smoke exercises actual prompts, replies, stop, same-ID reopening, and process cleanup. The attach smoke checks authenticated idle discovery, switching/home, independent selections, reconnect recovery, unchanged native records, and server-owned liveness after terminal exit. The quota smoke uses real V2 credentials and native model transport with synthetic secrets and loopback responses, including throttling, disposal, and secret-free API/database output; it does not validate a real account's current endpoint response. History, subagent, and quota scripts also accept `--native-only`; quotas accepts `--case codex|go|copilot|api-key` for focused diagnosis.
+
+The workflow smoke runs whole workflows across real sessions of all three agents, an OpenCode node among them, and uses no account. It is described in the [Claude Code README](../claude-code/README.md#workflow-smoke).
 
 Native Go tests compare ordinary and managed configuration behavior, including instructions, skills, custom tools, and defaults. All use isolated HOME/XDG and Slorp data; no paid provider calls are made. Set `SLORP_SMOKE_KEEP=1` to retain Python smoke diagnostics and `TMPDIR` to choose their temporary parent.

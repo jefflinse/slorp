@@ -23,12 +23,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/jefflinse/slorp/internal/claude"
+	"github.com/jefflinse/slorp/internal/codex"
 	"github.com/jefflinse/slorp/internal/enrich"
 	"github.com/jefflinse/slorp/internal/hub"
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
 	"github.com/jefflinse/slorp/internal/opencode"
 	"github.com/jefflinse/slorp/internal/terminal"
+	"github.com/jefflinse/slorp/internal/workflow"
 )
 
 // modelName is what an agent's name for one of its models looks like.
@@ -57,6 +59,11 @@ const (
 	subagentsHeard = 200
 	doingLimit     = 300
 	samplesKept    = 16
+	// sayPace is the least time between two reports, on one stream of
+	// events, of what sessions are saying.
+	sayPace = 100 * time.Millisecond
+	// sayKeyLimit is how long a bridge's key for something being said may be, in bytes.
+	sayKeyLimit = 200
 )
 
 // first returns the first n runes of s.
@@ -263,6 +270,21 @@ func Page(built []byte, path string) http.Handler {
 // has subagents Slorp knows nothing of. With no upgrader, Slorp cannot
 // upgrade itself.
 func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history map[string]History, launchers map[string]Launcher, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	return Handler(NewStarter(h, k, launchers, ""), m, feeds, history, plugins, delegates, prober, terminals, upgrader, page)
+}
+
+// Handler is New with the hub, knowledge base and launchers of starter,
+// through which it starts the sessions the page asks for, and with which it
+// shares what the bridge hears of Claude Code's turns.
+func Handler(starter *Starter, m *integrations.Manager, feeds Feeds, history map[string]History, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	return WithRuns(starter, nil, m, feeds, history, plugins, delegates, prober, terminals, upgrader, page)
+}
+
+// WithRuns is Handler with the runs of workflows runs follows: their routes,
+// and every run kept, in brief, as runs in GET /api/sessions. With no runs,
+// there are no run routes and runs is empty.
+func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, feeds Feeds, history map[string]History, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
+	h, k, launchers := starter.hub, starter.kb, starter.launchers
 	mux := http.NewServeMux()
 	here := machine{Platform: runtime.GOOS}
 	here.Terminal.Apps = []terminal.App{}
@@ -270,6 +292,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		here.Terminal.Apps, here.Terminal.Default = terminals.Apps(), terminals.Default()
 	}
 	epoch := strconv.FormatInt(time.Now().UnixNano(), 36)
+	turns := starter.turns
 	capabilities := map[string]agentCapabilities{}
 	for agent, read := range history {
 		capabilities[agent] = agentCapabilities{History: read.Exchanges != nil}
@@ -292,13 +315,21 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 	})
 
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
+		kept := []workflow.Run{}
+		if runs != nil {
+			kept = runs.Runs()
+		}
 		writeJSON(w, http.StatusOK, struct {
 			hub.State
 			machine
 			Integrations []integrations.Status        `json:"integrations"`
 			Capabilities map[string]agentCapabilities `json:"capabilities"`
-		}{h.State(), here, m.Status(r.Context()), capabilities})
+			Runs         []workflow.Run               `json:"runs"`
+		}{h.State(), here, m.Status(r.Context()), capabilities, kept})
 	})
+	if runs != nil {
+		runRoutes(mux, runs)
+	}
 
 	mux.HandleFunc("GET /api/actions", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, struct {
@@ -311,16 +342,34 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		w.Header().Set("Cache-Control", "no-store")
 		ch, cancel := h.Subscribe()
 		defer cancel()
+		said, rev, unlisten := h.Listen()
+		defer unlisten()
 		fmt.Fprint(w, "data: hello\n\n")
 		w.(http.Flusher).Flush()
 		keepalive := time.NewTicker(20 * time.Second)
 		defer keepalive.Stop()
+		// due is set while what has been said since rev waits for sayPace
+		// to pass since the last of it was sent.
+		var due <-chan time.Time
+		var sent time.Time
 		for {
 			select {
 			case <-r.Context().Done():
 				return
 			case <-ch:
 				fmt.Fprint(w, "data: change\n\n")
+			case <-said:
+				if due == nil {
+					due = time.After(max(0, sayPace-time.Since(sent)))
+				}
+				continue
+			case <-due:
+				due, sent = nil, time.Now()
+				for _, b := range h.Spoken(rev) {
+					line, _ := json.Marshal(b)
+					fmt.Fprintf(w, "event: say\ndata: %s\n\n", line)
+					rev = b.Rev
+				}
 			case <-keepalive.C:
 				fmt.Fprint(w, ": keepalive\n\n")
 			}
@@ -339,9 +388,13 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, "text is required", http.StatusBadRequest)
 			return
 		}
-		reply, ok := h.Enqueue(r.PathValue("id"), in.Text)
-		if !ok {
-			http.Error(w, "no such session", http.StatusNotFound)
+		reply, err := h.Enqueue(r.PathValue("id"), in.Text)
+		if errors.Is(err, hub.ErrNoSuchSession) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
 			return
 		}
 		writeJSON(w, http.StatusAccepted, reply)
@@ -353,27 +406,14 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 	// reached through Slorp.
 	mux.HandleFunc("POST /api/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			RequestID   string `json:"requestId"`
-			Agent       string `json:"agent"`
-			Dir         string `json:"dir"`
-			Name        string `json:"name"`
-			Prompt      string `json:"prompt"`
-			Effort      string `json:"effort"`
-			Role        string `json:"role"`
-			Model       string `json:"model"`
-			AgentName   string `json:"agentName"`
-			Variant     string `json:"variant"`
-			EffortLevel string `json:"effortLevel"`
-			Local       *struct {
-				Thinking    bool     `json:"thinking"`
-				Temperature *float64 `json:"temperature"`
-			} `json:"local"`
+			RequestID string `json:"requestId"`
+			StartRequest
 		}
 		if !readJSON(w, r, &in) {
 			return
 		}
 		agent := cmp.Or(in.Agent, claude.Agent)
-		if agent == opencode.Agent && in.RequestID != "" {
+		if agent != claude.Agent && in.RequestID != "" {
 			key := in.RequestID
 			in.RequestID = ""
 			var finish func()
@@ -384,89 +424,18 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			}
 			defer finish()
 		}
-		launcher := launchers[agent]
-		prompt, name := strings.TrimSpace(in.Prompt), []rune(strings.TrimSpace(in.Name))
-		start := hub.Launch{Name: string(name[:min(len(name), nameLimit)]), Prompt: prompt, Model: strings.TrimSpace(in.Model), Effort: in.EffortLevel, AgentName: strings.TrimSpace(in.AgentName), Variant: strings.TrimSpace(in.Variant)}
-		var problem string
+		id, _, err := starter.start(r.Context(), in.StartRequest, r.Host)
+		var refused Refused
 		switch {
-		case launcher == nil:
-			problem = "Slorp cannot start sessions of this agent"
-		case in.Local != nil && agent != claude.Agent:
-			problem = "only Claude Code sessions can run on the local model"
-		case in.EffortLevel != "" && agent != claude.Agent:
-			problem = "effortLevel is only supported for Claude Code"
-		case agent == claude.Agent && (start.AgentName != "" || start.Variant != ""):
-			problem = "agentName and variant are only supported for OpenCode"
-		case in.Local != nil && in.Local.Temperature != nil && (*in.Local.Temperature < 0 || *in.Local.Temperature > maxTemperature):
-			problem = "temperature must be between 0 and 2"
-		case agent == claude.Agent && in.Local == nil && start.Model != "" && !modelName.MatchString(start.Model):
-			problem = "that is not the name of a model"
-		case in.Local == nil && start.Effort != "" && !slices.Contains(claude.Efforts, start.Effort):
-			problem = "no such effort level"
-		case prompt == "" && agent == claude.Agent:
-			problem = "prompt is required"
-		case len(prompt) > startLimit:
-			problem = "prompt is too long"
-		case in.Effort != "" && !k.Has(in.Effort):
-			problem = "no such effort"
-		case in.Role != "" && !k.HasRole(in.Role):
-			problem = "no such role"
-		}
-		if problem != "" {
-			http.Error(w, problem, http.StatusBadRequest)
-			return
-		}
-		dir, err := directory(in.Dir)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		start.Dir = dir
-		if in.Local != nil {
-			// The session runs on whichever model is in use as it starts,
-			// and keeps to it. Claude Code's effort levels mean nothing to it.
-			start.Model, start.Effort = h.Summarizer().Model, ""
-			if start.Model == "" {
-				http.Error(w, "no local model is in use", http.StatusBadRequest)
-				return
-			}
-			start.Local = &hub.LocalModel{URL: localBase(r.Host, in.Local.Thinking, in.Local.Temperature), Thinking: in.Local.Thinking}
-		}
-		createdID, createdJob := "", ""
-		launchCtx := hub.WithLaunchJob(r.Context(), func(id, job string) {
-			if createdJob == "" {
-				createdID, createdJob = id, job
-			}
-		})
-		id, err := launcher.Start(launchCtx, start)
-		if err != nil {
-			lifecycleError(w, err, id)
-			return
-		}
-		// Without an id there is nothing to file yet; the session still
-		// shows up, sorted the way any other would be.
-		if id != "" {
-			err = k.File(id, in.Effort, in.Role)
-		}
-		if err != nil {
-			if agent == opencode.Agent {
-				if createdID == id && createdJob != "" {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					stopErr := launcher.Stop(ctx, createdJob)
-					cancel()
-					if stopErr != nil {
-						err = fmt.Errorf("binding session: %w; stopping created runtime: %v", err, stopErr)
-					}
-				} else {
-					err = fmt.Errorf("binding session: %w; created runtime ownership was not reported", err)
-				}
-			}
-			slog.ErrorContext(r.Context(), "binding launched session", "session_id", id, "error", err)
+		case errors.As(err, &refused):
+			http.Error(w, string(refused), http.StatusBadRequest)
+		case errors.Is(err, ErrNotFiled):
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"sessionId": id, "error": "session was created but its effort/role could not be bound; conversation retained"})
-			return
+		case err != nil:
+			lifecycleError(w, err, id)
+		default:
+			writeJSON(w, http.StatusAccepted, map[string]string{"sessionId": id})
 		}
-		h.Touch()
-		writeJSON(w, http.StatusAccepted, map[string]string{"sessionId": id})
 	})
 
 	mux.Handle("/api/local/{thinking}/{temperature}/{rest...}", localModel(h))
@@ -486,6 +455,10 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			return
 		}
 		if err := launcher.Stop(r.Context(), s.Job); err != nil {
+			if errors.Is(err, hub.ErrStopUnconfirmed) {
+				writeJSON(w, http.StatusOK, map[string]any{"outcome": "released", "interrupted": false})
+				return
+			}
 			lifecycleError(w, err, "")
 			return
 		}
@@ -496,8 +469,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 	// something in it.
 	mux.HandleFunc("POST /api/archive/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			RequestID string `json:"requestId"`
-			Prompt    string `json:"prompt"`
+			RequestID    string `json:"requestId"`
+			Prompt       string `json:"prompt"`
+			StartRuntime bool   `json:"startRuntime"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -526,15 +500,23 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				return
 			}
 		}
+		if h.HeldOpen(r.PathValue("id")) {
+			lifecycleError(w, fmt.Errorf("%w: the session is reported open elsewhere", hub.ErrLifecycleConflict), r.PathValue("id"))
+			return
+		}
 		if !ok {
-			if agent == opencode.Agent {
+			if agent != "" && agent != claude.Agent {
 				lifecycleError(w, hub.ErrLifecycleConflict, r.PathValue("id"))
 				return
 			}
 			http.Error(w, "no such closed session", http.StatusNotFound)
 			return
 		}
-		if a.Agent == opencode.Agent && key != "" {
+		if in.StartRuntime && a.Agent != codex.Agent {
+			http.Error(w, "startRuntime is only supported for Codex", http.StatusBadRequest)
+			return
+		}
+		if a.Agent != claude.Agent && key != "" {
 			var finish func()
 			w, r, finish, ok = journalLifecycle(h, w, r, key, fingerprint, a.ID)
 			if !ok {
@@ -556,7 +538,11 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := launcher.Resume(r.Context(), a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
+		ctx := r.Context()
+		if in.StartRuntime {
+			ctx = hub.WithRuntimeStart(ctx)
+		}
+		if err := launcher.Resume(ctx, a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
 			lifecycleError(w, err, a.ID)
 			return
 		}
@@ -815,6 +801,82 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		edited(w, k.RemoveHandoff(r.PathValue("id")))
 	})
 
+	mux.HandleFunc("POST /api/phrases", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Phrase
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id, err := k.AddPhrase(in)
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]string{"id": id})
+	})
+
+	// A change to a phrase says only what is changed.
+	mux.HandleFunc("POST /api/phrases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var said json.RawMessage
+		if !readJSON(w, r, &said) {
+			return
+		}
+		edited(w, k.EditPhrase(r.PathValue("id"), func(p *kb.Phrase) error {
+			if json.Unmarshal(said, p) != nil {
+				return errors.New("bad request body")
+			}
+			return nil
+		}))
+	})
+
+	mux.HandleFunc("DELETE /api/phrases/{id}", func(w http.ResponseWriter, r *http.Request) {
+		edited(w, k.RemovePhrase(r.PathValue("id")))
+	})
+
+	// problems is what the check says of a workflow as it is now kept.
+	problems := func(id string) []kb.Problem {
+		know := k.Knowledge()
+		for _, w := range know.Workflows {
+			if w.ID == id {
+				return kb.Check(w, know)
+			}
+		}
+		return []kb.Problem{}
+	}
+
+	mux.HandleFunc("POST /api/workflows", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Workflow
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id, err := k.AddWorkflow(in)
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "problems": problems(id)})
+	})
+
+	// A change to a workflow says all of it.
+	mux.HandleFunc("POST /api/workflows/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in kb.Workflow
+		if !readJSON(w, r, &in) {
+			return
+		}
+		id := r.PathValue("id")
+		if err := k.ReplaceWorkflow(id, in); err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, map[string]any{"problems": problems(id)})
+	})
+
+	mux.HandleFunc("DELETE /api/workflows/{id}", func(w http.ResponseWriter, r *http.Request) {
+		edited(w, k.RemoveWorkflow(r.PathValue("id")))
+	})
+
 	mux.HandleFunc("POST /api/sessions/{id}/effort", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Effort string `json:"effort"`
@@ -822,7 +884,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		if !readJSON(w, r, &in) {
 			return
 		}
-		edited(w, k.Assign(r.PathValue("id"), in.Effort))
+		edited(w, h.File(r.PathValue("id"), func() error { return k.Assign(r.PathValue("id"), in.Effort) }))
 	})
 
 	// recorded reads an open session's latest exchanges from its agent's own
@@ -863,22 +925,12 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		kept := sessions[at].LastReply
 		out := struct {
 			Text  string `json:"text"`
 			Whole bool   `json:"whole"`
 			Why   string `json:"why,omitempty"`
-		}{Text: kept, Whole: !replyCut(kept)}
-		if read := history[sessions[at].Agent].Reply; out.Whole {
-		} else if read == nil {
-			out.Why = "this agent keeps no record Slorp can read"
-		} else if said, err := read(r.Context(), id, strings.TrimLeft(kept, "…\uFFFD")); err != nil {
-			out.Why = err.Error()
-		} else if said == "" {
-			out.Why = "the session's record does not hold it"
-		} else {
-			out.Text, out.Whole = said, true
-		}
+		}{}
+		out.Text, out.Whole, out.Why = wholeReply(r.Context(), history, sessions[at], sessions[at].LastReply)
 		writeJSON(w, http.StatusOK, out)
 	})
 
@@ -995,12 +1047,13 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, "no such session with subagents Slorp can read", http.StatusNotFound)
 			return
 		}
-		report, ok := d.Report(id, r.PathValue("sub"))
-		if !ok {
-			http.Error(w, "no such subagent", http.StatusNotFound)
-			return
+		for _, under := range h.SubagentSessions(id, r.PathValue("sub")) {
+			if report, ok := d.Report(under, r.PathValue("sub")); ok {
+				writeJSON(w, http.StatusOK, report)
+				return
+			}
 		}
-		writeJSON(w, http.StatusOK, report)
+		http.Error(w, "no such subagent", http.StatusNotFound)
 	})
 
 	// The page asks for a day, named as "2006-01-02", to be wrapped up.
@@ -1069,7 +1122,7 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		if !readJSON(w, r, &in) {
 			return
 		}
-		edited(w, k.SetRole(r.PathValue("id"), in.Role))
+		edited(w, h.File(r.PathValue("id"), func() error { return k.SetRole(r.PathValue("id"), in.Role) }))
 	})
 
 	mux.HandleFunc("POST /api/roles/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -1236,6 +1289,9 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			if in.Branch != "" {
 				s.Branch = in.Branch
 			}
+			if agent == claude.Agent {
+				turns.settle(s)
+			}
 		})
 		var windows []hub.Limit
 		for _, l := range in.RateLimits[:min(len(in.RateLimits), maxLimits)] {
@@ -1248,7 +1304,10 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			measured = time.UnixMilli(in.MeasuredAt)
 		}
 		h.SetLimits(agent, measured, windows)
-		replies := h.Claim(in.SessionID)
+		replies, err := h.Claim(in.SessionID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "claiming replies", "session_id", in.SessionID, "error", err)
+		}
 		if replies == nil {
 			replies = []hub.Reply{}
 		}
@@ -1264,6 +1323,11 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			Text      string          `json:"text"`
 			At        int64           `json:"at"`
 			Snapshot  *bridgeSnapshot `json:"snapshot"`
+			// TurnID is Claude Code's id for the turn, Reason why it ended,
+			// and Reply the id of the reply that began it, where one did.
+			TurnID string `json:"turnId"`
+			Reason string `json:"reason"`
+			Reply  string `json:"reply"`
 		}
 		if !readJSON(w, r, &in) || in.SessionID == "" {
 			return
@@ -1272,21 +1336,46 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		if !ok {
 			return
 		}
+		// told is whether the plugin tells how this turn ends.
+		told := agent == claude.Agent && in.TurnID != ""
+		switch {
+		case told && in.Type == "turn.start":
+			turns.start(in.SessionID, in.TurnID, in.Text, in.Reply)
+		case told && in.Type == "turn.join":
+			turns.join(in.SessionID, in.TurnID)
+		}
+		filed := false
 		h.Apply(agent, in.SessionID, func(s *hub.Session) {
 			now := time.Now()
 			switch in.Type {
 			case "turn.start":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
+				s.Saying = nil
 				if in.Text != "" {
 					s.LastPrompt, s.PromptAt = in.Text, now
+					s.Said, s.SaidEarlier = nil, 0
 					if in.At > 0 {
 						s.PromptAt = time.UnixMilli(in.At)
 					}
 				}
+				if told {
+					turns.settle(s)
+				}
 			case "turn.complete":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
+				s.Saying = nil
 				if in.Text != "" {
-					s.LastReply = claude.Tail(in.Text, claude.ReplyLimit)
+					s.LastReply = hub.Tail(in.Text, hub.ReplyLimit)
+					if len(s.Said) == 0 || s.Said[len(s.Said)-1] != s.LastReply {
+						var dropped int
+						s.Said, dropped = hub.Kept(append(slices.Clone(s.Said), s.LastReply))
+						s.SaidEarlier += dropped
+					}
+				}
+				if told {
+					turns.settle(s)
+					s.End(turns.end(s.ID, in.TurnID, in.Reason, in.Text, now))
+					filed = true
 				}
 			case "tool.done":
 				if s.Pending != nil {
@@ -1296,7 +1385,42 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 				in.Snapshot.apply(s)
 			}
 		})
+		if told && in.Type == "turn.complete" && !filed {
+			turns.hold(in.SessionID, turns.end(in.SessionID, in.TurnID, in.Reason, in.Text, time.Now()))
+		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// A bridge writes to what a session is saying: 204 when the write is
+	// taken, 409 when the whole text must be sent again with n zero, and 413
+	// when the block has grown too long to go on with.
+	mux.HandleFunc("POST /api/bridge/say", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent     string `json:"agent"`
+			SessionID string `json:"sessionId"`
+			Key       string `json:"key"`
+			N         int    `json:"n"`
+			Text      string `json:"text"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.SessionID == "" || in.Key == "" || len(in.Key) > sayKeyLimit || in.N < 0 {
+			http.Error(w, "a session, a key and a count are required", http.StatusBadRequest)
+			return
+		}
+		agent, ok := agentOf(w, in.Agent)
+		if !ok {
+			return
+		}
+		switch err := h.Say(agent, in.SessionID, in.Key, in.N, in.Text); {
+		case errors.Is(err, hub.ErrTooLong):
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
 	})
 
 	// A bridge reports a permission prompt and learns whether Slorp may answer it.
@@ -1497,6 +1621,8 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 		var in struct {
 			ID    string         `json:"id"`
 			State hub.ReplyState `json:"state"`
+			// Reason is why a dropped reply was dropped.
+			Reason string `json:"reason"`
 		}
 		if !readJSON(w, r, &in) {
 			return
@@ -1505,7 +1631,16 @@ func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history 
 			http.Error(w, "state must be delivered or dropped", http.StatusBadRequest)
 			return
 		}
-		h.Ack(in.ID, in.State)
+		var err error
+		if in.State == hub.Dropped {
+			err = h.AckDropped(in.ID, in.Reason)
+		} else {
+			err = h.Ack(in.ID, in.State)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -1542,10 +1677,10 @@ func localOnly(next http.Handler) http.Handler {
 }
 
 // replyCut reports whether a session's last message, as Slorp keeps it, may
-// be only the end of what was said: a bridge sends at most claude.ReplyLimit
+// be only the end of what was said: a bridge sends at most hub.ReplyLimit
 // UTF-16 units of it, and a transcript gives that many runes.
 func replyCut(kept string) bool {
-	return len(utf16.Encode([]rune(kept))) >= claude.ReplyLimit
+	return len(utf16.Encode([]rune(kept))) >= hub.ReplyLimit
 }
 
 // editFailed is the status for an edit to the knowledge base or settings
@@ -1554,6 +1689,9 @@ func replyCut(kept string) bool {
 func editFailed(err error) int {
 	if errors.Is(err, kb.ErrNotSaved) || errors.Is(err, hub.ErrNotSaved) {
 		return http.StatusInternalServerError
+	}
+	if errors.Is(err, hub.ErrNoSuchSession) {
+		return http.StatusNotFound
 	}
 	return http.StatusBadRequest
 }

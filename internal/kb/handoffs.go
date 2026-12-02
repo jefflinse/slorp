@@ -66,15 +66,20 @@ func (s *Store) EditHandoff(id string, edit func(*Handoff) error) error {
 	})
 }
 
-// RemoveHandoff deletes a handoff.
+// RemoveHandoff deletes a handoff that no workflow uses.
 func (s *Store) RemoveHandoff(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.update(func(f *file) error {
-		kept, found := without(f.Knowledge.Handoffs, func(h Handoff) bool { return h.ID == id })
-		if !found {
+		if !slices.ContainsFunc(f.Knowledge.Handoffs, func(h Handoff) bool { return h.ID == id }) {
 			return errors.New("no such handoff")
 		}
+		if err := f.usedBy("handoff", func(w Workflow) bool {
+			return w.Opening == id || slices.ContainsFunc(w.Edges, func(e Edge) bool { return e.Handoff == id })
+		}); err != nil {
+			return err
+		}
+		kept, _ := without(f.Knowledge.Handoffs, func(h Handoff) bool { return h.ID == id })
 		f.Knowledge.Handoffs = kept
 		return nil
 	})

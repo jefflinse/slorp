@@ -45,7 +45,7 @@ def environment(root):
 
 def version(executable, root, env):
     result = subprocess.check_output([executable, '--version'], cwd=root, env=env, text=True).strip()
-    assert result == 'opencode v2.3.2', f'Expected installed OpenCode 2.3.2, got {result}'
+    assert result == 'opencode v2.4.1', f'Expected installed OpenCode 2.4.1, got {result}'
     return result
 
 

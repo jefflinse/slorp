@@ -44,7 +44,7 @@ function context(id = 'openai') {
     credential: id === 'opencode-go' ? { type: 'key', key: 'go-key' } as any :
       { type: 'oauth', methodID: 'oauth', access: 'access-token', refresh: 'github-token', expires: NOW + 100000, metadata: { accountID: 'account' } } as any,
   }
-  const ctx = { app: { version: '2.3.2' }, integration: { connection: {
+  const ctx = { app: { version: '2.4.1' }, integration: { connection: {
     active: async (_: string) => state.connection,
     resolve: async (_: any) => state.credential,
   } } }

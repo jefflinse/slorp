@@ -22,6 +22,9 @@ type nativeConfigEntry struct {
 
 // resolvedConfig materializes V2's ordered sources without executing user plugins.
 func (r *runtime) resolvedConfig(ctx context.Context) (map[string]any, error) {
+	if err := r.loaded(ctx); err != nil {
+		return nil, err
+	}
 	var entries []nativeConfigEntry
 	if err := r.request(ctx, http.MethodGet, "/api/config", nil, &entries); err != nil {
 		return nil, err
@@ -57,10 +60,6 @@ func (r *runtime) resolvedConfig(ctx context.Context) (map[string]any, error) {
 	}
 	config[configDirectoriesKey] = dirs
 	config[configCommandsKey] = commands
-	// Model discovery waits for the location's configuration adapters to load.
-	if err := r.request(ctx, http.MethodGet, "/api/model", nil, nil); err != nil {
-		return nil, err
-	}
 	var agents []map[string]any
 	if err := r.request(ctx, http.MethodGet, "/api/agent", nil, &agents); err != nil {
 		return nil, err

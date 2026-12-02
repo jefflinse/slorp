@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/jefflinse/slorp/internal/claude"
 	"github.com/jefflinse/slorp/internal/hub"
 )
 
@@ -97,6 +97,18 @@ type bridgeSnapshot struct {
 	Used          *hub.Tokens     `json:"used"`
 	CostUSD       *float64        `json:"costUsd"`
 	Compacted     *hub.Compaction `json:"compacted"`
+	// Said is what the agent has said in answer to LastPrompt, oldest first,
+	// and SaidEarlier how many more it said before those. A plugin that
+	// does not tell of them leaves both out.
+	Said        []string `json:"said"`
+	SaidEarlier int      `json:"saidEarlier"`
+	// Saying is the keys of what the agent is saying that Said does not
+	// hold yet. Every other block of the session's leaves.
+	Saying []string `json:"saying"`
+	// Ends are how the session's latest turns ended, the latest last, and
+	// each of a turn the session does not keep yet is filed. A plugin that
+	// does not tell of them leaves them out.
+	Ends []hub.Ended `json:"ends"`
 }
 
 func (b *bridgeSnapshot) apply(s *hub.Session) {
@@ -109,6 +121,12 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 			s.Status, s.WaitingFor = b.Status, first(b.WaitingFor, doingLimit)
 		}
 	}
+	for _, e := range b.Ends[max(0, len(b.Ends)-hub.EndsKept):] {
+		known := slices.ContainsFunc(s.Ends, func(o hub.Ended) bool { return o.Turn == e.Turn })
+		if e.Turn != "" && !known && slices.Contains([]string{hub.EndAnswered, hub.EndInterrupted, hub.EndRefused, hub.EndFailed}, e.Outcome) {
+			s.End(e)
+		}
+	}
 	if b.StartedAt > 0 {
 		s.StartedAt = time.UnixMilli(b.StartedAt)
 	}
@@ -118,7 +136,11 @@ func (b *bridgeSnapshot) apply(s *hub.Session) {
 	if b.PromptAt > 0 && !time.UnixMilli(b.PromptAt).Before(s.PromptAt) {
 		s.PromptAt, s.LastPrompt = time.UnixMilli(b.PromptAt), first(b.LastPrompt, 8000)
 	}
-	s.LastReply = claude.Tail(b.LastReply, claude.ReplyLimit)
+	s.LastReply = hub.Tail(b.LastReply, hub.ReplyLimit)
+	var dropped int
+	s.Said, dropped = hub.Kept(b.Said)
+	s.SaidEarlier = max(0, b.SaidEarlier) + dropped
+	s.Saying = slices.DeleteFunc(s.Saying, func(block hub.Saying) bool { return !slices.Contains(b.Saying, block.Key) })
 	s.Model, s.Reasoning = first(b.Model, 200), first(b.Reasoning, nameLimit)
 	s.ContextTokens, s.ContextWindow = max(0, b.ContextTokens), max(0, b.ContextWindow)
 	if b.Used != nil {
