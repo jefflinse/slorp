@@ -1362,7 +1362,9 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			case "turn.start":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
 				s.Saying = nil
+				s.Tell(hub.TellsStatus)
 				if in.Text != "" {
+					s.Tell(hub.TellsPrompt)
 					s.LastPrompt, s.PromptAt = in.Text, now
 					s.Said, s.SaidEarlier = nil, 0
 					if in.At > 0 {
@@ -1375,7 +1377,9 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			case "turn.complete":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
 				s.Saying = nil
+				s.Tell(hub.TellsStatus)
 				if in.Text != "" {
+					s.Tell(hub.TellsReply)
 					s.LastReply = hub.Tail(in.Text, hub.ReplyLimit)
 					if len(s.Said) == 0 || s.Said[len(s.Said)-1] != s.LastReply {
 						var dropped int
@@ -1391,6 +1395,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			case "tool.done":
 				if s.Pending != nil {
 					s.Status, s.WaitingFor, s.Pending = hub.Working, "", nil
+					s.Tell(hub.TellsStatus)
 				}
 			case "snapshot":
 				in.Snapshot.apply(s)

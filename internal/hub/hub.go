@@ -145,10 +145,11 @@ type Session struct {
 	Subagents []Subagent `json:"subagents,omitempty"`
 
 	bridgeSeen time.Time
-	// promptSet is when its bridge last changed LastPrompt, PromptAt, Said or
-	// SaidEarlier, replySet when it last changed LastReply or filed an end,
-	// and statusSet when it last changed Status or WaitingFor or filed an end.
+	// promptSet is when its bridge last told of a prompt, replySet of a reply,
+	// and statusSet of what it is doing, each by Tell or by filing an end; told
+	// is what the event being applied tells.
 	promptSet, replySet, statusSet time.Time
+	told                           Tells
 	providerLimits                 providerLimitSnapshot
 	// live is how the session's bridge last said its subagents stand.
 	live       []Subagent
@@ -1369,29 +1370,46 @@ func (h *Hub) Apply(agent, id string, fn func(*Session)) (created bool) {
 	}
 	s.bridgeSeen = time.Now()
 	previous := s.Pending
-	prompt, promptAt, said, saidEarlier, reply := s.LastPrompt, s.PromptAt, slices.Clone(s.Said), s.SaidEarlier, s.LastReply
-	status, waitingFor, ended := s.Status, s.WaitingFor, lastEnd(s.Ends)
+	ended := lastEnd(s.Ends)
+	s.told = 0
 	if fn != nil {
 		fn(s)
 	}
 	if e := lastEnd(s.Ends); e.Turn != ended.Turn || !e.At.Equal(ended.At) || e.Outcome != ended.Outcome {
-		s.replySet, s.statusSet = s.bridgeSeen, s.bridgeSeen
+		s.told |= TellsReply | TellsStatus
 	}
-	if s.Status != status || s.WaitingFor != waitingFor {
-		s.statusSet = s.bridgeSeen
-	}
-	if s.LastPrompt != prompt || !s.PromptAt.Equal(promptAt) || !slices.Equal(s.Said, said) || s.SaidEarlier != saidEarlier {
+	if s.told&TellsPrompt != 0 {
 		s.promptSet = s.bridgeSeen
 	}
-	if s.LastReply != reply {
+	if s.told&TellsReply != 0 {
 		s.replySet = s.bridgeSeen
 	}
+	if s.told&TellsStatus != 0 {
+		s.statusSet = s.bridgeSeen
+	}
+	s.told = 0
 	if previous != nil && (s.Pending == nil || s.Pending.ID != previous.ID) {
 		h.settle(previous.ID)
 	}
 	h.changed()
 	return !ok
 }
+
+// Tells is what a bridge's event tells of a session.
+type Tells uint8
+
+const (
+	// TellsPrompt is LastPrompt, PromptAt, Said and SaidEarlier.
+	TellsPrompt Tells = 1 << iota
+	// TellsReply is LastReply.
+	TellsReply
+	// TellsStatus is Status, WaitingFor and ActiveAt.
+	TellsStatus
+)
+
+// Tell records, within Apply, that the event being applied tells what of
+// the session, so that a roster read begun before it does not undo it.
+func (s *Session) Tell(what Tells) { s.told |= what }
 
 // lastEnd returns the latest of ends, or the zero Ended when there is none.
 func lastEnd(ends []Ended) Ended {
