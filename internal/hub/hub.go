@@ -1235,7 +1235,8 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 				s.Ends = old.Ends
 			}
 			// The roster stops saying "waiting" once the terminal's dialog is
-			// answered. A request it has not caught up with yet is kept.
+			// answered. A request it has not caught up with yet, posted since
+			// the read began or within the grace, is kept.
 			if p := old.Pending; p != nil && (s.Status == Waiting || time.Since(p.At) < pendingGrace) {
 				s.Pending, s.Status, s.WaitingFor = p, Waiting, "permission prompt"
 			} else if p != nil {
@@ -1476,6 +1477,7 @@ func (h *Hub) Ask(agent, sessionID string, p Pending, canAnswer bool) Pending {
 		}
 		p.Answerable = canAnswer && h.settings.AnswerPermissions && (!p.Question || p.questions != nil)
 		s.Pending, s.Status, s.WaitingFor, s.ActiveAt = &p, Waiting, "permission prompt", p.At
+		s.Tell(TellsStatus)
 		if p.Answerable {
 			h.waiters[p.ID] = make(chan Decision, 1)
 		}
