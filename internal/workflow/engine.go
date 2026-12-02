@@ -218,6 +218,12 @@ func (e *Engine) Run(ctx context.Context) {
 	e.ctx = ctx
 	e.pass()
 	for {
+		var due <-chan time.Time
+		var wake *time.Timer
+		if at := e.due(time.Now()); !at.IsZero() {
+			wake = time.NewTimer(time.Until(at))
+			due = wake.C
+		}
 		select {
 		case <-ctx.Done():
 			close(e.quit)
@@ -225,10 +231,27 @@ func (e *Engine) Run(ctx context.Context) {
 			return
 		case <-ticks:
 			e.pass()
+		case <-due:
+			e.pass()
 		case f := <-e.reqs:
 			f()
 		}
+		if wake != nil {
+			wake.Stop()
+		}
 	}
+}
+
+// due returns the earliest time after now at which time alone changes a run
+// kept, as Due says, zero when there is none.
+func (e *Engine) due(now time.Time) time.Time {
+	var at time.Time
+	for _, r := range e.runs {
+		if d := r.Due(); d.After(now) && (at.IsZero() || d.Before(at)) {
+			at = d
+		}
+	}
+	return at
 }
 
 // Settle returns once the engine is idle: nothing it began is still being

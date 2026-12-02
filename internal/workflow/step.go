@@ -407,6 +407,31 @@ func (r *Run) halt(id string, s Seen, now time.Time) []Act {
 	return acts
 }
 
+// Due returns when a stopped run's node waiting for its session to be listed
+// stops waiting, the earliest of them, as settle and halt say; zero when no
+// node waits so.
+func (r Run) Due() time.Time {
+	var at time.Time
+	if r.State != Stopped {
+		return at
+	}
+	for _, n := range r.Nodes {
+		var d time.Time
+		switch n.State {
+		case Starting:
+			d = cmp.Or(n.Returned, n.Message.SentAt).Add(unlisted)
+		case Working:
+			d = n.Message.SentAt.Add(unlisted)
+		default:
+			continue
+		}
+		if at.IsZero() || d.Before(at) {
+			at = d
+		}
+	}
+	return at
+}
+
 // LetGo returns the run once the session by that id, or by that job where a
 // node knows no id, has been given to another run: each node that has it
 // knows it no more, rests, or is fresh if it was starting it, and nothing the

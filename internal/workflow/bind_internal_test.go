@@ -137,3 +137,37 @@ func TestAStartUnderWayKeepsItsRunFromBeingTrimmedAndIsRefusedWithoutIt(t *testi
 		t.Error("a launch whose run is gone was let go on")
 	}
 }
+
+func TestAQuietEngineWakesForAStoppedRunsDeadline(t *testing.T) {
+	st := testdb.Open(t)
+	k := testdb.KB(t, st)
+	h := hub.New(k, st)
+	e, err := Open(Parts{Hub: h, Knowledge: k, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := time.Now().Add(-unlisted + 200*time.Millisecond)
+	r := Run{ID: "r1", State: Stopped, StartedAt: returned, EndedAt: returned, Graph: kb.Workflow{Nodes: []kb.Node{{ID: "a"}}},
+		Nodes: map[string]*NodeRun{"a": {State: Starting, Job: "j1", Returned: returned, Message: Message{ID: "m1", SentAt: returned}}}}
+	if _, err := e.keep(r); err != nil {
+		t.Fatal(err)
+	}
+	e.publish()
+	ticks, unsubscribe := h.Subscribe()
+	defer unsubscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	stop := time.After(10 * time.Second)
+	for {
+		if got, _ := e.Get("r1"); got.Nodes["a"].State == Resting {
+			return
+		}
+		select {
+		case <-ticks:
+		case <-stop:
+			t.Fatal("the stopped run's start was not given up on with nothing else happening")
+		}
+	}
+}
