@@ -104,9 +104,16 @@ type Session struct {
 	PromptAt time.Time `json:"-"`
 	// TurnAt is when its bridge last told that a turn began, whether or not
 	// it told what began it; zero when it has not. TurnUntold is whether that
-	// turn's start told nothing of what began it.
+	// turn's start told nothing of what began it, and Turn its agent's id for
+	// the turn, empty when it gave none.
 	TurnAt     time.Time `json:"-"`
 	TurnUntold bool      `json:"-"`
+	Turn       string    `json:"-"`
+	// ClosedTurn is the turn the latest end its bridge told of closed, and
+	// ClosedTurnAt when that turn began, zero when it was not the latest
+	// turn begun.
+	ClosedTurn   string    `json:"-"`
+	ClosedTurnAt time.Time `json:"-"`
 	// Compacted is the latest compaction its agent is known to have made,
 	// nil when none is.
 	Compacted *Compaction `json:"-"`
@@ -1232,6 +1239,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			s.roleGuess, s.roleKey = old.roleGuess, old.roleKey
 			s.given, s.pinned, s.took, s.Timeline, s.Saying = old.given, old.pinned, old.took, old.Timeline, old.Saying
 			s.persisted, s.indexed, s.Heard, s.TurnAt, s.TurnUntold = old.persisted, old.indexed, old.Heard, old.TurnAt, old.TurnUntold
+			s.Turn, s.ClosedTurn, s.ClosedTurnAt = old.Turn, old.ClosedTurn, old.ClosedTurnAt
 			s.ContextWindow, s.CostUSD = old.ContextWindow, old.CostUSD
 			if s.Ends == nil {
 				s.Ends = old.Ends

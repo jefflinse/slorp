@@ -1355,18 +1355,20 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		case told && in.Type == "turn.join":
 			turns.join(in.SessionID, in.TurnID)
 		}
-		filed := false
+		filed, applied := false, false
+		began := time.Now()
+		if in.At > 0 {
+			began = time.UnixMilli(in.At)
+		}
 		h.Apply(agent, in.SessionID, func(s *hub.Session) {
 			now := time.Now()
+			applied = true
 			switch in.Type {
 			case "turn.start":
 				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Working, "", nil, now
 				s.Saying = nil
 				s.Tell(hub.TellsStatus)
-				s.TurnAt, s.TurnUntold = now, in.Text == ""
-				if in.At > 0 {
-					s.TurnAt = time.UnixMilli(in.At)
-				}
+				s.TurnAt, s.TurnUntold, s.Turn = began, in.Text == "", in.TurnID
 				if in.Text != "" {
 					s.Tell(hub.TellsPrompt)
 					s.LastPrompt, s.PromptAt = in.Text, s.TurnAt
@@ -1376,9 +1378,18 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 					turns.settle(s)
 				}
 			case "turn.complete":
-				s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
-				s.Saying = nil
-				s.Tell(hub.TellsStatus)
+				var e hub.Ended
+				if told {
+					turns.settle(s)
+					e = turns.end(s.ID, in.TurnID, in.Reason, in.Text, now)
+				}
+				// An end of a turn other than the one the session is in leaves
+				// it at work.
+				if !told || s.Turn == "" || s.Turn == in.TurnID && (s.TurnAt.IsZero() || !s.PromptAt.After(s.TurnAt) || hub.SameTurnPrompt(s.LastPrompt, e.Prompt)) {
+					s.Status, s.WaitingFor, s.Pending, s.ActiveAt = hub.Idle, "", nil, now
+					s.Saying = nil
+					s.Tell(hub.TellsStatus)
+				}
 				if in.Text != "" {
 					s.Tell(hub.TellsReply)
 					s.LastReply = hub.Tail(in.Text, hub.ReplyLimit)
@@ -1389,9 +1400,11 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 					}
 				}
 				if told {
-					turns.settle(s)
-					s.End(turns.end(s.ID, in.TurnID, in.Reason, in.Text, now))
-					filed = true
+					s.End(e)
+					s.ClosedTurn, s.ClosedTurnAt, filed = in.TurnID, time.Time{}, true
+					if s.Turn == in.TurnID {
+						s.ClosedTurnAt = s.TurnAt
+					}
 				}
 			case "tool.done":
 				if s.Pending != nil {
@@ -1404,6 +1417,9 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		})
 		if told && in.Type == "turn.complete" && !filed {
 			turns.hold(in.SessionID, turns.end(in.SessionID, in.TurnID, in.Reason, in.Text, time.Now()))
+		}
+		if in.Type == "turn.start" && !applied {
+			turns.begun(in.SessionID, in.TurnID, began, in.Text == "")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

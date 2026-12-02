@@ -34,3 +34,16 @@ func PromptsAs(agent, text string) []string {
 	}
 	return []string{text}
 }
+
+// SameTurnPrompt reports whether a and b are forms of one prompt: the same
+// as PromptHead keeps each, any mark of a cut aside.
+func SameTurnPrompt(a, b string) bool {
+	kept := func(s string) string { return strings.TrimSuffix(PromptHead(s), "…") }
+	return kept(a) == kept(b)
+}
+
+// NewerPrompt reports whether s shows a prompt told since the turn its
+// latest end closed began, other than the one that began that turn.
+func NewerPrompt(s Session, closed Ended) bool {
+	return s.PromptAt.After(s.ClosedTurnAt) && !SameTurnPrompt(s.LastPrompt, closed.Prompt)
+}

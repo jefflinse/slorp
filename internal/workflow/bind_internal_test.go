@@ -15,21 +15,32 @@ import (
 func TestASessionIsAtWorkWhenItsEndsSaySo(t *testing.T) {
 	now := time.Now()
 	ended := []hub.Ended{{Turn: "t1", At: now}}
+	// bg is a Claude Code session in the background, which reads working
+	// between turns too.
+	bg := func(s hub.Session) hub.Session { s.Agent, s.Kind = "claude", "background"; return s }
+	closed := []hub.Ended{{Turn: "t1", Prompt: "review one", At: now.Add(time.Minute)}}
 	for _, tt := range []struct {
 		name string
 		s    hub.Session
 		ends []hub.Ended
 		want bool
 	}{
-		{"idle", hub.Session{Status: hub.Idle, PromptAt: now.Add(time.Second)}, nil, false},
-		{"done", hub.Session{Status: hub.Done}, nil, false},
-		{"working, its last end after its last prompt", hub.Session{Status: hub.Working, PromptAt: now.Add(-time.Second)}, ended, false},
-		{"working, its last end at its last prompt", hub.Session{Status: hub.Working, PromptAt: now}, ended, false},
-		{"working, prompted since its last end", hub.Session{Status: hub.Working, PromptAt: now.Add(time.Second)}, ended, true},
-		{"working, with no end", hub.Session{Status: hub.Working, PromptAt: now}, nil, true},
-		{"working, when it was prompted unknown", hub.Session{Status: hub.Working}, ended, true},
-		{"working, an earlier end after its prompt", hub.Session{Status: hub.Working, PromptAt: now.Add(time.Second)},
+		{"idle", bg(hub.Session{Status: hub.Idle, PromptAt: now.Add(time.Second)}), nil, false},
+		{"done", bg(hub.Session{Status: hub.Done}), nil, false},
+		{"working, its last end after its last prompt", bg(hub.Session{Status: hub.Working, PromptAt: now.Add(-time.Second)}), ended, false},
+		{"working, its last end at its last prompt", bg(hub.Session{Status: hub.Working, PromptAt: now}), ended, false},
+		{"working, prompted since its last end", bg(hub.Session{Status: hub.Working, PromptAt: now.Add(time.Second)}), ended, true},
+		{"working, with no end", bg(hub.Session{Status: hub.Working, PromptAt: now}), nil, true},
+		{"working, when it was prompted unknown", bg(hub.Session{Status: hub.Working}), ended, true},
+		{"working, an earlier end after its prompt", bg(hub.Session{Status: hub.Working, PromptAt: now.Add(time.Second)}),
 			[]hub.Ended{{Turn: "t0", At: now.Add(2 * time.Second)}, {Turn: "t1", At: now}}, true},
+		{"OpenCode, working, its last end after its last prompt", hub.Session{Agent: "opencode", Status: hub.Working, PromptAt: now.Add(-time.Second)}, ended, true},
+		{"Codex, working, its last end after its last prompt", hub.Session{Agent: "codex", Status: hub.Working, PromptAt: now.Add(-time.Second)}, ended, true},
+		{"Claude Code in a terminal, working, its last end after its last prompt", hub.Session{Agent: "claude", Kind: "interactive", Status: hub.Working, PromptAt: now.Add(-time.Second)}, ended, true},
+		{"working, the turn it last began closed", bg(hub.Session{Status: hub.Working, LastPrompt: "review one", PromptAt: now, TurnAt: now, Turn: "t1", ClosedTurn: "t1", ClosedTurnAt: now}), closed, false},
+		{"working, the turn it last began closed, its prompt read again later", bg(hub.Session{Status: hub.Working, LastPrompt: "review one", PromptAt: now.Add(time.Second), TurnAt: now, Turn: "t1", ClosedTurn: "t1", ClosedTurnAt: now}), closed, false},
+		{"working, a newer prompt shown before the end of the turn before it was heard", bg(hub.Session{Status: hub.Working, LastPrompt: "review two", PromptAt: now.Add(time.Second), TurnAt: now, Turn: "t1", ClosedTurn: "t1", ClosedTurnAt: now}), closed, true},
+		{"working, a later turn begun before the end of the one before it was heard", bg(hub.Session{Status: hub.Working, LastPrompt: "review one", PromptAt: now, TurnAt: now.Add(time.Second), Turn: "t2", ClosedTurn: "t1"}), closed, true},
 	} {
 		if got := atWork(tt.s, tt.ends); got != tt.want {
 			t.Errorf("%s: = %v, want %v", tt.name, got, tt.want)

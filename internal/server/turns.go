@@ -50,8 +50,29 @@ type turnLog struct {
 	first        string
 	firstSum     [sha256.Size]byte
 	firstReplied bool
-	// unfiled are the ends the hub could not yet be given, the latest last.
+	// unfiled are the ends the hub could not yet be given, the latest last,
+	// and begun the latest start it could not, nil when there is none.
 	unfiled []hub.Ended
+	begun   *begunTurn
+}
+
+// begunTurn is a turn's start the hub could not yet be given: the turn, when
+// it began, and whether its start told nothing of what began it.
+type begunTurn struct {
+	turn   string
+	at     time.Time
+	untold bool
+}
+
+// begun keeps the start of a turn of a session the hub has not listed, to be
+// given to it when it has.
+func (b *turnBook) begun(sessionID, turn string, at time.Time, untold bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l := b.log(sessionID)
+	if l.begun == nil || at.After(l.begun.at) {
+		l.begun = &begunTurn{turn: turn, at: at, untold: untold}
+	}
 }
 
 // startedTurn is a turn begun and not yet ended: the head of what began it,
@@ -185,6 +206,12 @@ func (b *turnBook) settle(s *hub.Session) {
 	l := b.logs[s.ID]
 	if l == nil {
 		return
+	}
+	if t := l.begun; t != nil {
+		if t.at.After(s.TurnAt) {
+			s.TurnAt, s.TurnUntold, s.Turn = t.at, t.untold, t.turn
+		}
+		l.begun = nil
 	}
 	if at := slices.IndexFunc(b.launches, func(x launched) bool { return s.Job != "" && x.job == s.Job }); at >= 0 && l.first != "" {
 		x := b.launches[at]

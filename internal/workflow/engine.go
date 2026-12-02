@@ -410,20 +410,31 @@ func (e *Engine) binding(w kb.Workflow, from From) (Binding, []string) {
 		Prompt: s.LastPrompt, Response: s.LastReply}, problems
 }
 
-// atWork reports whether an open session is in a turn, told by its ends and
-// not by its status alone, which for a Claude Code session in the background
-// reads working between turns: one that reads working is at work unless it
-// has an end no earlier than when it last began a turn, as the later of when
-// it was last told something and when its bridge last told a turn began.
+// atWork reports whether an open session is in a turn. One that reads
+// working is, but for a Claude Code session in the background, which reads
+// working between turns too: that one is at work unless its latest end closed
+// the turn it last began. Where its bridge told which turn that end closed,
+// it did unless a later turn began or a prompt other than that turn's shows
+// since; where not, it did unless the session was told something, or its
+// bridge told a turn began, after the end.
 func atWork(s hub.Session, ends []hub.Ended) bool {
 	if s.Status != hub.Working {
 		return false
+	}
+	if s.Agent != "claude" || s.Kind != "background" {
+		return true
 	}
 	began := s.PromptAt
 	if s.TurnAt.After(began) {
 		began = s.TurnAt
 	}
-	return len(ends) == 0 || began.IsZero() || ends[len(ends)-1].At.Before(began)
+	if len(ends) == 0 || began.IsZero() {
+		return true
+	}
+	if last := ends[len(ends)-1]; last.Turn != "" && last.Turn == s.ClosedTurn {
+		return s.Turn != last.Turn || hub.NewerPrompt(s, last)
+	}
+	return ends[len(ends)-1].At.Before(began)
 }
 
 // letGo returns every run that is paused or stopped as it is once it has let
