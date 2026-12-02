@@ -451,3 +451,22 @@ func TestRepliesAreNotHandedOutPastOneThatCouldNotBeClaimed(t *testing.T) {
 		t.Errorf("claiming again = %+v, %v; want both, in order", got, err)
 	}
 }
+
+func TestAReplyIsHandedToNoSessionAnotherRunHolds(t *testing.T) {
+	h, _, _ := newHub(t)
+	h.SetRoster(agent, []Session{{ID: "s1", Agent: agent, Status: Idle}})
+	h.Hold(map[string]string{"s1": "run-b"})
+	if _, err := h.EnqueueAs("run-a", "s1", "q1", "Fix: CHANGES REQUIRED"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.EnqueueAs("run-b", "s1", "q2", "Review it."); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.Claim("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "q2" {
+		t.Errorf("claimed %+v, want only the reply of the run that holds the session", claimed)
+	}
+}

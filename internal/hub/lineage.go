@@ -197,7 +197,7 @@ func (h *Hub) inherit(s *Session, id string, d sessionDoc) error {
 		}
 		docs := []store.Doc{{Kind: kind, ID: kbID, Value: kbDoc}, {Kind: "session", ID: s.ID, Value: doc}, {Kind: "session", ID: id, Delete: true}}
 		for _, r := range h.replies {
-			if r.SessionID == id {
+			if r.SessionID == id && !h.heldFrom(r, s.ID) {
 				moved := *r
 				moved.SessionID = s.ID
 				docs, waiting = append(docs, store.Doc{Kind: "reply", ID: r.ID, Value: moved}), append(waiting, r)

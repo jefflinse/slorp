@@ -59,8 +59,12 @@ type Hub interface {
 	// turns ended, all as they stood at one moment.
 	Observe() []hub.Session
 	Reply(replyID string) (hub.Reply, bool)
-	// EnqueueAs queues text for a session as the reply by that id.
-	EnqueueAs(sessionID, id, text string) (hub.Reply, error)
+	// EnqueueAs queues text for a session as the reply by that id, sent by the
+	// run by that id.
+	EnqueueAs(run, sessionID, id, text string) (hub.Reply, error)
+	// Hold says which run holds each session a run holds, so that no reply
+	// another run sent is handed to it.
+	Hold(holders map[string]string)
 	Cancel(replyID string) (bool, error)
 	// SetRuns says which sessions belong to runs under way, and the items
 	// the runs raise, and has the change heard.
@@ -836,7 +840,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 				}
 			})
 		case DoQueue:
-			reply, err := e.p.Hub.EnqueueAs(a.Session, a.Reply, a.Text)
+			reply, err := e.p.Hub.EnqueueAs(r.ID, a.Session, a.Reply, a.Text)
 			if errors.Is(err, hub.ErrNoSuchSession) {
 				err = errors.New("The node's session is not open.")
 			}
@@ -1144,6 +1148,7 @@ func (e *Engine) publish() {
 	items := []hub.Item{}
 	now, held := time.Now(), map[string]bool{}
 	var withheld []string
+	holders := map[string]string{}
 	for _, r := range runs {
 		if r.State == Paused || r.State == Stopped {
 			for _, n := range r.Nodes {
@@ -1156,7 +1161,7 @@ func (e *Engine) publish() {
 		case Running:
 			for _, n := range r.Graph.Nodes {
 				if s := r.Nodes[n.ID].Session; s != "" {
-					sessions = append(sessions, s)
+					sessions, holders[s] = append(sessions, s), r.ID
 				}
 			}
 			for _, h := range r.Held {
@@ -1180,6 +1185,7 @@ func (e *Engine) publish() {
 	e.view = runs
 	e.mu.Unlock()
 	e.p.Hub.Withhold(withheld)
+	e.p.Hub.Hold(holders)
 	e.p.Hub.SetRuns(sessions, items)
 }
 

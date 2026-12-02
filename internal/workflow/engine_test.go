@@ -115,7 +115,7 @@ type spy struct {
 	r *rig
 }
 
-func (s spy) EnqueueAs(session, id, text string) (hub.Reply, error) {
+func (s spy) EnqueueAs(run, session, id, text string) (hub.Reply, error) {
 	s.r.mu.Lock()
 	defer s.r.mu.Unlock()
 	s.r.checks++
@@ -130,7 +130,30 @@ func (s spy) EnqueueAs(session, id, text string) (hub.Reply, error) {
 		s.r.t.Errorf("a reply to %s was queued before the run was saved sending it", session)
 	}
 	s.r.queues = append(s.r.queues, session+": "+text)
-	return s.Hub.EnqueueAs(session, id, text)
+	return s.Hub.EnqueueAs(run, session, id, text)
+}
+
+// Reply does what the rig's onReply says, once, before it reads a reply.
+func (s spy) Reply(reply string) (hub.Reply, bool) {
+	s.r.mu.Lock()
+	f := s.r.onReply
+	s.r.onReply = nil
+	s.r.mu.Unlock()
+	if f != nil {
+		f(reply)
+	}
+	return s.Hub.Reply(reply)
+}
+
+// Withhold does what the rig's onWithhold says before it withholds replies.
+func (s spy) Withhold(replies []string) {
+	s.r.mu.Lock()
+	f := s.r.onWithhold
+	s.r.mu.Unlock()
+	if f != nil {
+		f(replies)
+	}
+	s.Hub.Withhold(replies)
 }
 
 // Cancel does what the rig's onCancel says, once, before it takes a reply back.
@@ -391,6 +414,10 @@ type rig struct {
 	// and onCancel the next time it takes a reply back.
 	onEnds   func(session string)
 	onCancel func(reply string)
+	// onReply is done once the next time the engine reads a reply, and
+	// onWithhold each time it withholds replies.
+	onReply    func(reply string)
+	onWithhold func(replies []string)
 	// cancelFails has every reply the engine takes back fail to be saved so.
 	cancelFails bool
 	// first is the id of the message each session was started with, as

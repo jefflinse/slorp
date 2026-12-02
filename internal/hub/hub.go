@@ -825,6 +825,9 @@ type Reply struct {
 	// a run Slorp started, which ends with Slorp, and OwnerBridge for one run
 	// elsewhere. It is empty for a reply queued before Slorp kept it.
 	Owner string `json:"owner,omitempty"`
+	// FromRun is the run of a workflow that sent it, empty for one sent
+	// otherwise. It is handed to no session another such run holds.
+	FromRun string `json:"fromRun,omitempty"`
 	// Reason is why a dropped reply was dropped, as its bridge said, at most
 	// ReasonLimit runes, or ReasonCancelled for one Cancel took back or one
 	// still queued for a run Slorp started when Slorp started again; empty
@@ -870,8 +873,10 @@ type Hub struct {
 	// checkouts is, for each session's directory, the repositories checked
 	// out there.
 	checkouts map[string][]string
-	// withheld are the replies Claim hands out to no one.
+	// withheld are the replies Claim hands out to no one, and holders the
+	// run of a workflow that holds each session one holds.
 	withheld map[string]bool
+	holders  map[string]string
 	// limits is each agent's latest reading of the user's usage windows.
 	limits map[string][]Limit
 	// wrapups is what has been written, or asked to be, about each day.
@@ -2786,12 +2791,12 @@ var ErrReplyExists = errors.New("a reply by that id already exists")
 // a reply that could not be saved is not queued, and the error wraps
 // ErrNotSaved.
 func (h *Hub) Enqueue(sessionID, text string) (Reply, error) {
-	return h.EnqueueAs(sessionID, newID(), text)
+	return h.EnqueueAs("", sessionID, newID(), text)
 }
 
 // EnqueueAs is Enqueue with the reply's id chosen by the caller, which no
-// other reply may have.
-func (h *Hub) EnqueueAs(sessionID, id, text string) (Reply, error) {
+// other reply may have, sent by the run of a workflow by that id, or none.
+func (h *Hub) EnqueueAs(run, sessionID, id, text string) (Reply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s, ok := h.sessions[sessionID]
@@ -2801,7 +2806,7 @@ func (h *Hub) EnqueueAs(sessionID, id, text string) (Reply, error) {
 	if slices.ContainsFunc(h.replies, func(r *Reply) bool { return r.ID == id }) {
 		return Reply{}, fmt.Errorf("%w: %s", ErrReplyExists, id)
 	}
-	r := &Reply{ID: id, SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now(), Owner: OwnerBridge}
+	r := &Reply{ID: id, SessionID: sessionID, Text: text, State: Queued, CreatedAt: time.Now(), Owner: OwnerBridge, FromRun: run}
 	if s.run != "" {
 		r.Owner = OwnerRun
 	}
@@ -2836,19 +2841,35 @@ func (h *Hub) Withhold(replies []string) {
 	}
 }
 
+// Hold says which run of a workflow holds each session one holds, in place of
+// what it said before.
+func (h *Hub) Hold(holders map[string]string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.holders = maps.Clone(holders)
+}
+
+// heldFrom reports whether a reply is one another run sent than the run
+// that holds the session by that id.
+func (h *Hub) heldFrom(r *Reply, sessionID string) bool {
+	holder := h.holders[sessionID]
+	return r.FromRun != "" && holder != "" && holder != r.FromRun
+}
+
 // Claim hands a session's queued replies to its bridge, in order, and claims
 // each at most once: a reply is saved as claimed before it is handed out,
 // and is not handed out again, whether or not the bridge received it. Claim
 // stops at the first that could not be saved, which stays queued with those
 // after it, and returns the replies claimed before it with an error wrapping
-// ErrNotSaved. A reply withheld is not handed out.
+// ErrNotSaved. A reply withheld, or one another run sent than the run that
+// holds the session, is not handed out.
 func (h *Hub) Claim(sessionID string) ([]Reply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []Reply
 	var err error
 	for _, r := range h.replies {
-		if r.SessionID != sessionID || r.State != Queued || h.withheld[r.ID] {
+		if r.SessionID != sessionID || r.State != Queued || h.withheld[r.ID] || h.heldFrom(r, sessionID) {
 			continue
 		}
 		claimed := *r

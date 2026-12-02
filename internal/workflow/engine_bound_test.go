@@ -1427,3 +1427,42 @@ func TestALaunchWhosePermissionsCouldNotBeKeptBeforeItsPromptWentCanBeTriedAgain
 		t.Errorf("tried again, the node is %s on %q, want it working on a session of its own", n.State, n.Session)
 	}
 }
+
+func TestAReplyMovedToAContinuationAnotherRunHoldsIsNotHandedToIt(t *testing.T) {
+	r := newRig(t)
+	mine := r.claudeMine(time.Now().Add(-time.Minute), time.Now())
+	first, problems := r.beginFrom(r.loop(1, "cc"), "impl", mine, "")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.h.Link("cc_next", mine)
+	r.cc.mu.Lock()
+	r.cc.roster = append(r.cc.roster, hub.Session{ID: "cc_next", Agent: "claude", Kind: "background", Job: "cc-job-next", Cwd: r.dir, Status: hub.Working})
+	roster := slices.Clone(r.cc.roster)
+	r.cc.mu.Unlock()
+	r.h.SetRoster("claude", roster)
+	r.h.Apply("claude", "cc_next", func(s *hub.Session) {
+		s.LastPrompt, s.PromptAt, s.LastReply = "What I asked", time.Now().Add(-time.Minute), "Built it."
+		s.End(hub.Ended{Turn: "t9", Answer: "Built it.", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	if _, problems := r.beginFrom(r.ends(), "impl", "cc_next", ""); len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	r.answer(first, "rev", "CHANGES REQUIRED")
+	reply := r.node(first, "impl").Message.ID
+	if got, _ := r.h.Reply(reply); got.State != hub.Queued || got.SessionID != mine {
+		t.Fatalf("the fix is %+v, want it queued for the first run's session", got)
+	}
+	r.cc.gone("cc-job-mine")
+	r.e.Settle()
+	claimed, err := r.h.Claim("cc_next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(claimed, func(c hub.Reply) bool { return c.ID == reply }) {
+		t.Error("the second run's session was handed the first run's fix")
+	}
+	if got, _ := r.h.Reply(reply); got.SessionID == "cc_next" {
+		t.Error("the first run's fix was moved to the session the second run holds")
+	}
+}
