@@ -1,4 +1,4 @@
-"""Offline native OpenCode 2.4.1 account-quota smoke.
+"""Offline native OpenCode 2.4.3 account-quota smoke.
 
 Run: python3 -B integrations/opencode/quotas-smoke.py. TMPDIR selects the
 temporary parent; SLORP_SMOKE_KEEP=1 retains synthetic-only diagnostics.
@@ -273,7 +273,7 @@ def main():
     if not __debug__:
         raise SystemExit('Run without -O: this smoke uses assertions')
     executable = shutil.which('opencode')
-    assert executable, 'OpenCode 2.4.1 must be installed'
+    assert executable, 'OpenCode 2.4.3 must be installed'
     repo = Path(__file__).resolve().parents[2]
     urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
     with workspace() as temporary:

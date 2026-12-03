@@ -1,4 +1,4 @@
-"""OpenCode 2.4.1 turn gate: what ties an ended turn, and its answer, to the message Slorp sent.
+"""OpenCode 2.4.3 turn gate: what ties an ended turn, and its answer, to the message Slorp sent.
 
 A Slorp built from this checkout, on a port of its own, starts sessions on the
 installed OpenCode with its bundled plugin. A probe plugin in the isolated
@@ -301,7 +301,7 @@ def main():
     parser.add_argument('--retries', action='store_true', help='also wait out the retries of a model\'s 500, about 90 seconds')
     args = parser.parse_args()
     executable = shutil.which('opencode')
-    assert executable, 'OpenCode 2.4.1 must be installed'
+    assert executable, 'OpenCode 2.4.3 must be installed'
     repo = Path(__file__).resolve().parents[2]
     with workspace() as temporary:
         root = Path(temporary).resolve()

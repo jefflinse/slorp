@@ -15,8 +15,8 @@
     "test": "node --experimental-strip-types --test"
   },
   "devDependencies": {
-    "@opencode/client": "2.4.1",
-    "@opencode/plugin": "2.4.1",
+    "@opencode/client": "2.4.3",
+    "@opencode/plugin": "2.4.3",
     "@types/node": "^22",
     "typescript": "^5.8"
   }

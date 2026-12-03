@@ -152,7 +152,7 @@ test('relay targets one leased terminal, rejects wrong terminal replies and canc
   native.dispose()
 })
 
-test('relay dispatch uses real 2.4.1 generated client HTTP and attach authentication', async () => {
+test('relay dispatch uses real 2.4.3 generated client HTTP and attach authentication', async () => {
   const requests: { url: string; init: RequestInit }[] = []
   const client = OpenCode.make({ baseUrl: 'https://attached.example', headers: { Authorization: 'Basic attached' },
     fetch: async (url: any, init: any) => {

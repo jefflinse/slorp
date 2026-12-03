@@ -119,7 +119,7 @@ The service address defaults to `http://127.0.0.1:4747`. Set `SLORP_URL` to chan
 
 ### Unregistered headless servers
 
-Shared-service sessions, interactive terminals, and Slorp-managed runtimes obtain their native connection automatically. OpenCode 2.4.1's server-plugin API omits complete transcript and form operations, so interactive standalone and attached terminals provide those operations through their authenticated client.
+Shared-service sessions, interactive terminals, and Slorp-managed runtimes obtain their native connection automatically. OpenCode 2.4.3's server-plugin API omits complete transcript and form operations, so interactive standalone and attached terminals provide those operations through their authenticated client.
 
 For a manually started `opencode serve` that must keep full bridge functionality without an attached terminal, configure its loopback URL in the plugin's `opencodeURL` option and start that server with `OPENCODE_PASSWORD` set:
 
@@ -145,7 +145,7 @@ npm test
 Tests run on Node 22.6 or later.
 
 The checked-in `service.js` bundles the public discovery SDK pinned to OpenCode
-2.4.1. Regenerate it only when updating the pinned client/discovery dependency:
+2.4.3. Regenerate it only when updating the pinned client/discovery dependency:
 
 ```sh
 node integrations/opencode/build-service.mjs
@@ -155,7 +155,7 @@ Run that command from the repository root, or `node build-service.mjs` from this
 directory. Ordinary `go install` consumers use the embedded helper and need no
 Node/npm checkout.
 
-The opt-in runtime smoke tests need Python 3, Go, and OpenCode 2.4.1 on macOS or
+The opt-in runtime smoke tests need Python 3, Go, and OpenCode 2.4.3 on macOS or
 Linux. The quota fixture also uses `openssl` for its isolated loopback TLS proxy.
 
 ```sh

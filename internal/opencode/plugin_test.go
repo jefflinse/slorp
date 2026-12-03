@@ -31,7 +31,7 @@ func fixture(t *testing.T) *Adapter {
 	a := &Adapter{Home: root, Data: filepath.Join(root, "slorp"), ConfigDir: filepath.Join(root, "config", "opencode"), URL: "http://127.0.0.1:5858", Bin: filepath.Join(root, "opencode"), Hub: hub.New(testdb.KB(t, st), st)}
 	put(t, a.Bin, `#!/bin/sh
 test "$1" = --version && test $# = 1 || exit 4
-echo 'opencode v2.4.1'
+echo 'opencode v2.4.3'
 `)
 	if err := os.Chmod(a.Bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -278,7 +278,7 @@ func TestInstallErrorsAreReported(t *testing.T) {
 func TestInstallRegistersLocalPackageWithoutPluginAdd(t *testing.T) {
 	a := fixture(t)
 	put(t, a.Bin, `#!/bin/sh
-if test "$1" = --version; then echo 'opencode v2.4.1'; exit 0; fi
+if test "$1" = --version; then echo 'opencode v2.4.3'; exit 0; fi
 echo "Plugin target must be an npm registry package or Git package specifier" >&2
 exit 1
 `)

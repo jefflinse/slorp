@@ -1,6 +1,6 @@
 """OpenCode messages shown by Slorp as they are written; loopback models only.
 
-A Slorp built from this checkout, real OpenCode 2.4.1 and the text gate's
+A Slorp built from this checkout, real OpenCode 2.4.3 and the text gate's
 models, which stop half-way through an answer until released. Everything is
 read from Slorp's own /api/sessions: a terminal's session and one Slorp
 started show half an answer while its model is held and then say it once; a
@@ -118,7 +118,7 @@ class RoutelessHandler(BaseHTTPRequestHandler):
 
 def main():
     executable = shutil.which('opencode')
-    assert executable, 'OpenCode 2.4.1 must be installed'
+    assert executable, 'OpenCode 2.4.3 must be installed'
     repo = Path(__file__).resolve().parents[2]
     with workspace() as temporary:
         root = Path(temporary).resolve()

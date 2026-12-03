@@ -1,4 +1,4 @@
-"""Native lifecycle smoke for installed OpenCode 2.4.1; no paid model calls.
+"""Native lifecycle smoke for installed OpenCode 2.4.3; no paid model calls.
 
 Run with python3 -B integrations/opencode/lifecycle-smoke.py. TMPDIR selects
 the temporary parent; SLORP_SMOKE_KEEP=1 retains diagnostics and fixture data.

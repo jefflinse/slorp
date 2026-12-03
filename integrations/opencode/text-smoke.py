@@ -1,4 +1,4 @@
-"""OpenCode 2.4.1 text-streaming contract gate, independent of the Slorp build.
+"""OpenCode 2.4.3 text-streaming contract gate, independent of the Slorp build.
 
 A probe plugin records what its own event subscription hears while loopback
 models write their answers in pieces; no paid model calls.
@@ -120,7 +120,7 @@ class ModelHandler(BaseHTTPRequestHandler):
 
 def main():
     executable = shutil.which('opencode')
-    assert executable, 'OpenCode 2.4.1 must be installed'
+    assert executable, 'OpenCode 2.4.3 must be installed'
     with workspace() as temporary:
         root = Path(temporary).resolve()
         env = environment(root)

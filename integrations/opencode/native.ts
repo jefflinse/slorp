@@ -125,7 +125,7 @@ export function transcript(message: SessionMessageInfo): TranscriptMessage {
   return { info, parts: [] }
 }
 
-/** V2 operations absent from the 2.4.1 server plugin context. */
+/** V2 operations absent from the 2.4.3 server plugin context. */
 export class Native {
   private disposed = false
   private url?: string

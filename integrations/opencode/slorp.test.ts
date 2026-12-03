@@ -90,7 +90,7 @@ async function world(t: TestContext, managed?: { file: string; run: string }, co
   const queue: any[] = []
   let wake = () => {}
   const ctx = {
-    app: { version: '2.4.1' }, options: { url: 'http://bridge', revision: 'revision', opencodeURL: managed ? undefined : 'http://127.0.0.1:4096' },
+    app: { version: '2.4.3' }, options: { url: 'http://bridge', revision: 'revision', opencodeURL: managed ? undefined : 'http://127.0.0.1:4096' },
     location: { directory: DIR, project: { id: 'project' } },
     session: {
       get: async ({ sessionID }: any) => { const result = structuredClone(w.infos[sessionID]); await w.reads[`info:${sessionID}`]?.(); if (!result) throw new Error('not found'); return result },
