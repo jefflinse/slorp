@@ -21,7 +21,7 @@ import threading
 import time
 
 
-VERSION = 'codex-cli 0.172.0'
+VERSION = 'codex-cli 0.173.0'
 USAGE = {'input_tokens': 12, 'input_tokens_details': {'cached_tokens': 4}, 'output_tokens': 3,
          'output_tokens_details': {'reasoning_tokens': 0}, 'total_tokens': 15}
 

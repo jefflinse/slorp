@@ -1,4 +1,4 @@
-"""Codex 0.172.0 turn gate: what ties an ended turn, and its answer, to the message Slorp sent.
+"""Codex 0.173.0 turn gate: what ties an ended turn, and its answer, to the message Slorp sent.
 
 A private `codex app-server` runs in an isolated home against a loopback model
 scripted to answer, fail, refuse or say nothing as each prompt directs. Nothing

@@ -11,7 +11,7 @@ import (
 )
 
 // Each member of a request that decides whether Slorp may answer it, from a
-// request as Codex 0.172.0 asks it.
+// request as Codex 0.173.0 asks it.
 func TestClassify(t *testing.T) {
 	const stop = "Deny and stop the turn"
 	diff := item{ID: "call_10", Type: itemFileChange, Changes: []fileChange{{Path: "/work/x.txt", Diff: "+x\n"}}}

@@ -1,4 +1,4 @@
-"""Codex 0.172.0 managed-daemon smoke: what a private app server cannot show.
+"""Codex 0.173.0 managed-daemon smoke: what a private app server cannot show.
 
 A plain `codex` terminal starts the shared daemon of an isolated Codex home,
 and a second client stands where Slorp will. The daemon is stopped and
@@ -75,7 +75,7 @@ def terminal_first(codex, root, env, work, socket, fail):
     if fail:
         raise Deliberate
     slorp = Client(str(socket), 'slorp-gate')
-    assert slorp.hello['userAgent'].startswith('codex-tui/0.172.0 '), slorp.hello
+    assert slorp.hello['userAgent'].startswith('codex-tui/0.173.0 '), slorp.hello
     thread, = slorp.call('thread/loaded/list', {})['data']
     record = slorp.call('thread/read', {'threadId': thread, 'includeTurns': False})['thread']
     assert record['originator'] == 'codex-tui' and record['cwd'] == str(work), record
@@ -154,7 +154,7 @@ def slorp_first(codex, root, env, work, socket, saved):
     assert '"status":"started"' in daemon(codex, root, env, 'start')
     assert '"status":"running"' in daemon(codex, root, env, 'version')
     slorp = Client(str(socket), 'slorp-gate')
-    assert slorp.hello['userAgent'].startswith('slorp-gate/0.172.0 '), slorp.hello
+    assert slorp.hello['userAgent'].startswith('slorp-gate/0.173.0 '), slorp.hello
     assert slorp.call('thread/loaded/list', {})['data'] == []
     assert slorp.call('thread/read', {'threadId': saved, 'includeTurns': False})['thread']['status'] == {
         'type': 'notLoaded'}
@@ -168,7 +168,7 @@ def slorp_first(codex, root, env, work, socket, saved):
     record = slorp.call('thread/read', {'threadId': started['id'], 'includeTurns': False})['thread']
     assert record['originator'] == 'slorp-gate', record
     other = Client(str(socket), 'another')
-    assert other.hello['userAgent'].startswith('slorp-gate/0.172.0 '), other.hello
+    assert other.hello['userAgent'].startswith('slorp-gate/0.173.0 '), other.hello
     other.close()
     passed('a client that reaches a fresh daemon first names it: a terminal opened afterwards has its session '
            'recorded under that client\'s name')

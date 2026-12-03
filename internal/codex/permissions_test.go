@@ -13,7 +13,7 @@ import (
 	"github.com/jefflinse/slorp/internal/hub"
 )
 
-// answers are Codex 0.172.0's answers to thread/start, by the sandbox and
+// answers are Codex 0.173.0's answers to thread/start, by the sandbox and
 // approvals of the profile that asked, "-" for none, each with its thread
 // replaced by threadA.
 func answers(t *testing.T) map[[2]string]map[string]any {
@@ -25,12 +25,12 @@ func answers(t *testing.T) map[[2]string]map[string]any {
 	return found
 }
 
-// recorded are Codex 0.172.0's answers to method as the protocol gate kept
+// recorded are Codex 0.173.0's answers to method as the protocol gate kept
 // them, by the sandbox and approvals asked for, "-" for none, each with its
 // thread replaced by threadA.
 func recorded(t *testing.T, method string) map[[2]string]map[string]any {
 	t.Helper()
-	file, err := os.Open("testdata/permissions-0.172.0.jsonl")
+	file, err := os.Open("testdata/permissions-0.173.0.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

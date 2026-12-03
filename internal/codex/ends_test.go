@@ -45,7 +45,7 @@ func (p *peer) finishes(turn, status string, fields ...any) {
 	p.notify("turn/completed", map[string]any{"threadId": threadA, "turn": set(map[string]any{"id": turn, "status": status, "error": nil, "items": []any{}}, fields...)})
 }
 
-// failure is a failed turn's error as Codex 0.172.0 gives it.
+// failure is a failed turn's error as Codex 0.173.0 gives it.
 func failure(info any) map[string]any {
 	return map[string]any{"message": "it went wrong", "codexErrorInfo": info, "additionalDetails": nil, "misalignment": nil}
 }

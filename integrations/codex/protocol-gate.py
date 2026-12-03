@@ -1,4 +1,4 @@
-"""Codex 0.172.0 protocol gate: what Slorp's adapter relies on, asserted against a real app server.
+"""Codex 0.173.0 protocol gate: what Slorp's adapter relies on, asserted against a real app server.
 
 A private `codex app-server` stands in for the daemon, a `codex --remote`
 terminal is one of its clients, and the model is a loopback fixture. Nothing
@@ -81,8 +81,8 @@ def full_turns(client, thread, limit=1):
 
 def handshake(slorp, peer):
     assert slorp.headers['x-codex-websocket-max-unfragmented-message-bytes'] == '16777216', slorp.headers
-    assert slorp.hello['userAgent'].startswith('slorp-gate/0.172.0 '), slorp.hello
-    assert peer.hello['userAgent'].startswith('slorp-gate/0.172.0 '), peer.hello
+    assert slorp.hello['userAgent'].startswith('slorp-gate/0.173.0 '), slorp.hello
+    assert peer.hello['userAgent'].startswith('slorp-gate/0.173.0 '), peer.hello
     assert peer.hello['userAgent'].rstrip(')').endswith('(peer; 0.0.0'), peer.hello
     passed('WebSocket upgrade on the Unix socket; the first client to initialize names the process for every client')
 

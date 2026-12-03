@@ -21,22 +21,22 @@ When Slorp exits, the turns it started carry on. A session Slorp started with no
 - Sessions started with `codex --no-daemon` or `codex exec` never touch the app server and are not shown. Whether the IDE extension and desktop app use it is not known.
 - A session Slorp has closed could be open in one of those, and Reopen would then load a second live copy of it; Slorp cannot tell.
 - Reopening a session at the same moment a terminal does is caught when the terminal is first; when it is a moment later, both have it open and a prompt from Slorp goes to it as a message.
-- Everything here has been run on macOS against Codex 0.172.0.
+- Everything here has been run on macOS against Codex 0.173.0.
 
 `-codex ""` keeps Slorp from connecting, as does **Turn Off** under **Settings → Integrations**. `-codex` names another Codex executable, and `CODEX_HOME` is honoured.
 
 ## Native gates
 
-The gates need Python 3 and Codex 0.172.0 on macOS or Linux. They run Codex in an isolated home against a loopback model: no account is used, no paid call is made, and the real `~/.codex` is never read or written.
+The gates need Python 3 and Codex 0.173.0 on macOS or Linux. They run Codex in an isolated home against a loopback model: no account is used, no paid call is made, and the real `~/.codex` is never read or written.
 
 ```sh
 python3 -B integrations/codex/protocol-gate.py
 python3 -B integrations/codex/protocol-gate.py --only protocol
 python3 -B integrations/codex/protocol-gate.py --only policy
 python3 -B integrations/codex/protocol-gate.py --only permissions
-python3 -B integrations/codex/protocol-gate.py --only permissions --record-permissions internal/codex/testdata/permissions-0.172.0.jsonl
-python3 -B integrations/codex/protocol-gate.py --record internal/codex/testdata/protocol-0.172.0.jsonl
-python3 -B integrations/codex/protocol-gate.py --record-stream internal/codex/testdata/stream-0.172.0.jsonl
+python3 -B integrations/codex/protocol-gate.py --only permissions --record-permissions internal/codex/testdata/permissions-0.173.0.jsonl
+python3 -B integrations/codex/protocol-gate.py --record internal/codex/testdata/protocol-0.173.0.jsonl
+python3 -B integrations/codex/protocol-gate.py --record-stream internal/codex/testdata/stream-0.173.0.jsonl
 python3 -B integrations/codex/turn-gate.py
 python3 -B integrations/codex/daemon-smoke.py
 python3 -B integrations/codex/daemon-smoke.py --self-test

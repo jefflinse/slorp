@@ -54,7 +54,7 @@ type initializeResult struct {
 	CodexHome string `json:"codexHome"`
 }
 
-// agentOf splits a user agent such as "codex-tui/0.172.0 (Mac OS) ..." into
+// agentOf splits a user agent such as "codex-tui/0.173.0 (Mac OS) ..." into
 // the name the daemon carries and the Codex version.
 func agentOf(userAgent string) (name, version string) {
 	first, _, _ := strings.Cut(userAgent, " ")

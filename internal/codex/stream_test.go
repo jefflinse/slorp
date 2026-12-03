@@ -12,11 +12,11 @@ import (
 	"github.com/jefflinse/slorp/internal/hub"
 )
 
-// recordedStream reads the streamed turn recorded from Codex 0.172.0: every
+// recordedStream reads the streamed turn recorded from Codex 0.173.0: every
 // notification its subscriber received for the thread, in order.
 func recordedStream(t *testing.T) []message {
 	t.Helper()
-	file, err := os.Open("testdata/stream-0.172.0.jsonl")
+	file, err := os.Open("testdata/stream-0.173.0.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

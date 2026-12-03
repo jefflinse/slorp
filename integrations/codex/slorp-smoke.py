@@ -205,7 +205,7 @@ def smoke(codex):
             slorp = Slorp(root, env, codex)
             wait_for(lambda: slorp.state()['plugins'].get('codex', {}).get('running'), 60, 'Slorp to connect to Codex')
             plugin = slorp.state()['plugins']['codex']
-            assert plugin['daemon'] == 'codex-tui' and plugin['version'] == '0.172.0', plugin
+            assert plugin['daemon'] == 'codex-tui' and plugin['version'] == '0.173.0', plugin
             passed('Slorp connects to the daemon a terminal started, after the terminal named it')
 
             terminal.enter('note warming up ;; say hello from the terminal')

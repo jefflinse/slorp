@@ -403,10 +403,10 @@ func TestStartNeedsConsentWhenNoServerRuns(t *testing.T) {
 	}
 }
 
-// Every frame recorded from Codex 0.172.0 decodes into the types the adapter
+// Every frame recorded from Codex 0.173.0 decodes into the types the adapter
 // reads, and the approvals in it are classified as the plan expects.
 func TestRecordedFramesDecode(t *testing.T) {
-	file, err := os.Open("testdata/protocol-0.172.0.jsonl")
+	file, err := os.Open("testdata/protocol-0.173.0.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestRecordedFramesDecode(t *testing.T) {
 		if rec.Shape == "recv response:initialize" {
 			var res initializeResult
 			_ = json.Unmarshal(m.Result, &res)
-			if name, version := agentOf(res.UserAgent); name == "" || version != "0.172.0" {
+			if name, version := agentOf(res.UserAgent); name == "" || version != "0.173.0" {
 				t.Errorf("user agent %q read as %q %q", res.UserAgent, name, version)
 			}
 		}

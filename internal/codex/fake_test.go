@@ -115,7 +115,7 @@ func ready(t *testing.T, a *Adapter) {
 func (p *peer) handshake() {
 	p.t.Helper()
 	m := p.expect("initialize")
-	p.reply(m, map[string]any{"userAgent": "codex-tui/0.172.0 (Mac OS 15; arm64) xterm (codex-tui; 0.172.0)", "codexHome": "/x"})
+	p.reply(m, map[string]any{"userAgent": "codex-tui/0.173.0 (Mac OS 15; arm64) xterm (codex-tui; 0.173.0)", "codexHome": "/x"})
 	p.expect("initialized")
 }
 
@@ -318,7 +318,7 @@ func th(id string, fields ...any) map[string]any {
 
 const commandApproval = "item/commandExecution/requestApproval"
 
-// approval is a command approval of threadA as Codex 0.172.0 asks one,
+// approval is a command approval of threadA as Codex 0.173.0 asks one,
 // changed by set's kv.
 func approval(item string, kv ...any) map[string]any {
 	return set(map[string]any{
