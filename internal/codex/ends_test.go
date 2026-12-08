@@ -174,11 +174,75 @@ func TestEachTurnsEndIsFiledAsTurnCompletedTellsIt(t *testing.T) {
 		if s.Status != c.shows {
 			t.Errorf("case %d: status %s with its end, want %s", i, s.Status, c.shows)
 		}
+		if c.status == "failed" && s.WaitingFor != "it went wrong" {
+			t.Errorf("case %d: failure reason %q, want the turn's message", i, s.WaitingFor)
+		}
 		ends := h.Ends(threadA)
 		is(t, ends[len(ends)-1], hub.Ended{Turn: turn, Replies: []string{r.ID}, Prompt: r.Text, Outcome: c.outcome})
 	}
 	if ends := h.Ends(threadA); len(ends) != hub.EndsKept {
 		t.Errorf("%d ends kept, want %d", len(ends), hub.EndsKept)
+	}
+}
+
+func TestTurnFailureBeforeThreadStatusAndThenRecovery(t *testing.T) {
+	f := newFake(t)
+	a, h := adapter(t, f)
+	p := f.accept()
+	p.connect()
+	ready(t, a)
+	owned(t, a, p, hub.Launch{Dir: t.TempDir(), Prompt: "try it"})
+	p.begins(turn1)
+	p.prompts(turn1, "u1", "", "try it")
+	completion := map[string]any{"threadId": threadA, "turn": map[string]any{
+		"id": turn1, "status": "failed", "error": failure("other"),
+	}}
+	p.notify("turn/completed", completion)
+	filed(t, h, threadA, 1)
+	p.notify("thread/status/changed", map[string]any{"threadId": threadA, "status": map[string]any{"type": "systemError"}})
+	session(t, h, threadA, "the failed turn's reason", func(s hub.Session) bool {
+		return s.Status == hub.Failed && s.WaitingFor == "it went wrong"
+	})
+
+	p.begins(turn2)
+	p.prompts(turn2, "u2", "", "try again")
+	p.finishes(turn2, "failed")
+	session(t, h, threadA, "the generic reason for the turn with no error", func(s hub.Session) bool {
+		return s.Status == hub.Failed && s.WaitingFor == "Codex reported a system error" && len(s.Ends) == 2
+	})
+
+	third := turnN(0)
+	p.begins(third)
+	p.prompts(third, "u3", "", "try once more")
+	p.finishes(third, "completed", "items", answered("Recovered."))
+	p.notify("turn/completed", completion)
+	p.notify("thread/name/updated", map[string]any{"threadId": threadA, "threadName": "Updated"})
+	session(t, h, threadA, "the successful turn after a stale failure", func(s hub.Session) bool {
+		return s.Title == "Updated" && s.Status == hub.Idle && s.WaitingFor == "" && s.LastReply == "Recovered."
+	})
+}
+
+func TestAnUnobservedFailureReadsTheLatestTurn(t *testing.T) {
+	f := newFake(t)
+	a, h := adapter(t, f)
+	p := f.accept()
+	p.connect(th(threadA, "status", map[string]any{"type": "systemError"}))
+	read := p.expect("thread/turns/list")
+	if param(read, "itemsView") != "summary" {
+		t.Fatalf("unexpected failure read: %s", read.Params)
+	}
+	p.reply(read, map[string]any{"data": []any{
+		map[string]any{"id": turn1, "status": "failed", "error": failure("other")},
+	}})
+	p.reply(p.expect("thread/items/list"), map[string]any{"data": []any{
+		map[string]any{"turnId": turn1, "item": userItem("u1", "try it", time.Now().UnixMilli())},
+	}})
+	ready(t, a)
+	session(t, h, threadA, "the reason and prompt recovered from history", func(s hub.Session) bool {
+		return s.Status == hub.Failed && s.WaitingFor == "it went wrong" && s.LastPrompt == "try it"
+	})
+	if ends := h.Ends(threadA); len(ends) != 0 {
+		t.Fatalf("catch-up reported workflow ends: %+v", ends)
 	}
 }
 

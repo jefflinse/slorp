@@ -363,7 +363,7 @@ class Model:
       run CMD             exec_command
       escalate CMD        exec_command asking to run unsandboxed
       patch NAME          apply_patch adding file NAME
-      ask                 request_user_input with one two-option question
+      ask [QUESTIONS]     request_user_input with a JSON list, or one two-option question by default
       spawn TASK          spawn a subagent whose prompt is TASK
       wait                wait for the spawned agents
       hold N              answer after N seconds
@@ -536,10 +536,11 @@ class Model:
             patch = f'*** Begin Patch\n*** Add File: {rest}\n+fixture line\n*** End Patch\n'
             items.append(self.call(call, 'exec_command', {'cmd': f"apply_patch <<'EOF'\n{patch}EOF"}))
         elif verb == 'ask':
-            items.append(self.call(call, 'request_user_input', {'questions': [{
+            questions = json.loads(rest) if rest else [{
                 'id': 'choice', 'header': 'Fixture', 'question': 'Which fixture option?',
                 'options': [{'label': 'Alpha', 'description': 'The first.'},
-                            {'label': 'Beta', 'description': 'The second.'}]}]}))
+                            {'label': 'Beta', 'description': 'The second.'}]}]
+            items.append(self.call(call, 'request_user_input', {'questions': questions}))
         elif verb == 'spawn':
             items.append(self.call(call, 'spawn_agent', {'message': rest}, 'multi_agent_v1'))
         elif verb == 'wait':

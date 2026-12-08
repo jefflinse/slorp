@@ -187,6 +187,30 @@ def ended(slorp, sid, reply_id, what):
     return end
 
 
+def answer_terminal_question(slorp, terminal, model, sid):
+    mark = terminal.mark()
+    terminal.enter('/plan')
+    terminal.wait('for Plan mode.', mark)
+    start = len(model.captured())
+    terminal.enter('ask ;; say back from the question')
+    s = slorp.until(sid, 'an answerable Plan-mode question',
+                    lambda s: (s.get('pending') or {}).get('answerable') and s['pending']['question'])
+    url = f"/api/permissions/{s['pending']['id']}"
+    mark = terminal.mark()
+    status, _ = slorp.post(url, {'selections': [['Beta']]})
+    assert status == 204, status
+    terminal.wait('back from the question', mark)
+    slorp.until(sid, 'the turn to finish after the page answers',
+                lambda s: s['lastReply'] == 'back from the question' and s['status'] == 'idle' and not s.get('pending'))
+    status, _ = slorp.post(url, {'selections': [['Alpha']]})
+    assert status == 409, status
+    outputs = [item['output'] for req in model.captured()[start:] if req.get('body')
+               for item in req['body'].get('input', []) if item.get('type') == 'function_call_output']
+    expected = {'answers': {'choice': {'answers': ['Beta']}}}
+    assert outputs and json.loads(outputs[-1]) == expected, outputs[-1:]
+    passed('a terminal Plan-mode question answered through Slorp reaches the model and rejects a second answer')
+
+
 def smoke(codex):
     with workspace() as root:
         env = environment(root)
@@ -248,6 +272,17 @@ def smoke(codex):
             passed('a turn a reply began in a terminal\'s idle session, which Slorp follows only once it is working, '
                    'interrupted in the terminal, ends interrupted, naming the reply')
 
+            time.sleep(LINGER)
+            terminal.enter('fail invalid_prompt')
+            slorp.until(sid, 'the failed terminal turn and its reason',
+                        lambda s: s['status'] == 'failed' and s['lastPrompt'] == 'fail invalid_prompt'
+                        and s.get('waitingFor') == 'fixture failure invalid_prompt')
+            terminal.enter('say recovered in terminal')
+            slorp.until(sid, 'the terminal turn that succeeds after a failure',
+                        lambda s: s['lastReply'] == 'recovered in terminal' and s['status'] == 'idle'
+                        and not s.get('waitingFor'))
+            passed('Slorp shows the reason from a failed terminal turn and clears it after the next success')
+
             status, started = slorp.post('/api/sessions', {'agent': 'codex', 'dir': str(work), 'prompt': 'note starting ;; say started by slorp',
                                                            'requestId': str(uuid.uuid4())})
             assert status == 202, (status, started)
@@ -285,11 +320,13 @@ def smoke(codex):
                 failing = reply(slorp, new, f'fail {code}')
                 end = ended(slorp, new, failing, f'the end of the turn that fails with {code}')
                 assert end['outcome'] == outcome and end['replies'] == [failing], end
-                slorp.until(new, f'the session to show the turn that failed with {code}', lambda s: s['status'] == 'failed')
+                slorp.until(new, f'the session to show the turn that failed with {code}',
+                            lambda s: s['status'] == 'failed' and s.get('waitingFor') == f'fixture failure {code}')
             recovered = reply(slorp, new, 'say recovered')
             end = ended(slorp, new, recovered, 'the end of the turn after the failures')
             assert end['outcome'] == 'answered', end
-            slorp.until(new, 'the answer after the failures', lambda s: s['lastReply'] == 'recovered' and s['status'] == 'idle')
+            slorp.until(new, 'the answer after the failures',
+                        lambda s: s['lastReply'] == 'recovered' and s['status'] == 'idle' and not s.get('waitingFor'))
             passed('a turn that fails ends failed, and one that fails for policy ends refused, each naming its reply; '
                    'the next turn ends answered')
 
@@ -367,6 +404,7 @@ def smoke(codex):
             assert not s.get('saying'), s
             passed('an answer Slorp joined half-way is not shown in part, and is said whole when it ends')
 
+            answer_terminal_question(slorp, terminal, model, sid)
             terminal.close()
             wait_for(lambda: slorp.session(sid) is None, UNLOAD + 30, 'the terminal\'s session to leave once it quit')
             passed('a session whose terminal quit leaves Slorp once Codex unloads it')

@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from fixture import (Client, Model, NotOurs, Terminal, configure, daemon_sockets, environment, installed_under,
-                     own_endpoint, policy_text, processes, real_control, version, wait_for, workspace)
+                     own_endpoint, policy, processes, real_control, version, wait_for, workspace)
 
 
 UNLOAD = 3
@@ -92,6 +92,7 @@ def terminal_first(codex, root, env, work, socket, fail):
         'thread/resume', {'threadId': thread, 'excludeTurns': True})) else None)
     ours = slorp.call('thread/start', {'cwd': str(work)})
     assert set(theirs['approvalPolicy']) == {'granular'} and theirs['sandbox']['type'] == 'workspaceWrite', theirs
+    assert theirs['approvalsReviewer'] == 'user', theirs
     assert ours['approvalPolicy'] == 'on-request' and ours['approvalsReviewer'] == 'user', ours
     assert ours['sandbox'] == {'type': 'readOnly', 'networkAccess': False}, ours
     mine, mark = ours['thread']['id'], slorp.mark()
@@ -99,10 +100,11 @@ def terminal_first(codex, root, env, work, socket, fail):
     done = slorp.wait('turn/completed', mine, mark)['params']['turn']
     assert done['items'][-1]['text'] == 'tried' and not (work/'unasked').exists(), done
     assert not slorp.seen(mark, 'item/commandExecution/requestApproval', mine)
-    slorp.call('thread/unsubscribe', {'threadId': mine})
-    passed(f'a plain terminal sets a policy of its own on its session ({policy_text(theirs)}); thread/start with no '
-           f'overrides takes the configuration\'s: read-only with no network, asking a person before anything '
-           f'more, and a write in the directory does not happen')
+    released = slorp.mark()
+    assert slorp.call('thread/unsubscribe', {'threadId': mine}) == {'status': 'unsubscribed'}
+    passed('a plain terminal starts with granular approval reviewed by the user and workspace-write. '
+           'thread/start with no overrides uses read-only with no network and approvals reviewed by the user. '
+           'The attempted write fails without an approval request')
 
     mark = slorp.mark()
     assert slorp.call('thread/unsubscribe', {'threadId': thread}) == {'status': 'unsubscribed'}
@@ -114,6 +116,17 @@ def terminal_first(codex, root, env, work, socket, fail):
     slorp.wait('thread/closed', thread, mark, UNLOAD + 5)
     passed('an idle terminal keeps a thread loaded after the other client lets go; '
            'it unloads once the terminal has quit, with no notice of the quit itself')
+
+    slorp.wait('thread/closed', mine, released, UNLOAD + 5)
+    for thread_id, original in ((mine, ours), (thread, theirs)):
+        reopened = slorp.call('thread/resume', {'threadId': thread_id, 'excludeTurns': True})
+        assert reopened['thread']['id'] == thread_id and reopened['thread']['cwd'] == str(work), reopened
+        assert reopened['approvalPolicy'] == original['approvalPolicy'], policy(reopened)
+        assert reopened['approvalsReviewer'] == original['approvalsReviewer'], policy(reopened)
+        assert reopened['sandbox'] == original['sandbox'], (policy(original), policy(reopened))
+        assert slorp.call('thread/unsubscribe', {'threadId': thread_id}) == {'status': 'unsubscribed'}
+    passed('Reopen with no overrides keeps each closed session\'s effective approval policy, reviewer and whole sandbox '
+           'under the fixture configuration')
     return slorp
 
 

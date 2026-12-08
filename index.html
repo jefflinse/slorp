@@ -399,6 +399,7 @@ h1 .pen:hover { color: var(--accent); background: var(--sel); }
 .asked button.opt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .asked button.opt.on .k { color: var(--accent); }
 .asked .opt span:last-child { color: var(--ink2); font-size: 13px; }
+.asked textarea.opt { width: 100%; resize: vertical; }
 .role { display: inline-flex; align-items: center; white-space: nowrap; padding: 0 7px; border-radius: 99px; border: 1px solid var(--ink3); color: var(--ink2); font-size: 11.5px; font-weight: 500; line-height: 1.5; }
 .role .spark { margin-right: 4px; }
 .subs { display: inline-flex; align-items: center; white-space: nowrap; color: var(--ink3); font-size: 12px; }
@@ -3251,7 +3252,8 @@ function askedQuestions(p) {
 const picksFor = id => state.picks[id] || {};
 const selectionsFor = (p, qs) => qs.map((q, n) => {
   const picks = picksFor(p.id), selected = (picks[n] || []).map(i => q.options[i]?.label).filter(Boolean);
-  const text = p.ordered && q.custom ? (picks.custom?.[n] || '').trim() : '';
+  const text = p.ordered && (q.custom || q.notes) ? (picks.custom?.[n] || '').trim() : '';
+  if (q.notes) return selected.length && text ? [...selected, text] : selected;
   return text ? (q.multiSelect ? [...new Set([...selected, text])] : [text]) : selected;
 });
 
@@ -3263,10 +3265,11 @@ function questionBox(qs, p) {
       <p class="q">${esc(q.question)}</p>
       ${(Array.isArray(q.options) ? q.options : []).map((o, i) => {
         const inner = `<span class="k">${i + 1}</span><b>${esc(o.label ?? '')}</b><span>${esc(o.description ?? '')}</span>`;
-        return p ? `<button class="opt ${(picks[n] || []).includes(i) ? 'on' : ''}" data-act="pick" data-id="${p.id}" data-q="${n}" data-o="${i}" data-many="${q.multiSelect ? 1 : 0}" aria-pressed="${(picks[n] || []).includes(i)}">${inner}</button>`
+        return p ? `<button class="opt ${(picks[n] || []).includes(i) ? 'on' : ''}" data-act="pick" data-id="${p.id}" data-q="${n}" data-o="${i}" data-many="${q.multiSelect ? 1 : 0}" data-notes="${q.notes ? 1 : 0}" aria-pressed="${(picks[n] || []).includes(i)}">${inner}</button>`
           : `<div class="opt">${inner}</div>`;
       }).join('')}
       ${p?.ordered && q.custom ? `<input class="opt" data-question-custom="${p.id}" data-q="${n}" data-many="${q.multiSelect ? 1 : 0}" data-keep="answer-${p.id}-${n}" value="${esc(picks.custom?.[n] || '')}" maxlength="8000" placeholder="Or type your own answer…" aria-label="Your answer to ${esc(q.question)}">` : ''}
+      ${p?.ordered && q.notes ? `<textarea class="opt" data-question-custom="${p.id}" data-q="${n}" data-notes="1" data-keep="answer-${p.id}-${n}" maxlength="8000" rows="2" placeholder="Add a note (optional)" aria-label="Note for ${esc(q.question)}">${esc(picks.custom?.[n] || '')}</textarea>` : ''}
       ${q.multiSelect ? '<div class="none" style="margin-top:6px">More than one may be chosen.</div>' : ''}</div>`).join('');
 }
 
@@ -3285,10 +3288,11 @@ function promptBox(s) {
   const inTerminal = `<div class="none" style="margin-top:10px">Answer in the session's terminal. Slorp cannot pick an option for you.</div>`;
   if (qs && p.answerable) {
     const ready = selectionsFor(p, qs).every(a => a.length);
+    const how = p.ordered && qs.some(q => q.notes) ? ' and add notes if you like.' : p.ordered && qs.some(q => q.custom) ? ' using the options or your own text.' : '. To type something else, answer in the terminal.';
     return `${questionBox(qs, p)}<div class="replies" style="margin-top:12px">
       <button class="btn go" data-act="liveAnswer" data-id="${p.id}" ${ready ? '' : 'disabled'}>Send Answer</button>
       ${p.ordered && !p.noDismiss ? `<button class="btn" data-act="livePermit" data-id="${p.id}" data-behavior="deny">Dismiss</button>` : ''}
-      <span class="none" style="align-self:center">${ready ? 'The terminal is asking too; whichever you answer first decides.' : `Answer ${qs.length === 1 ? 'the question' : 'each question'}${p.ordered && qs.some(q => q.custom) ? ' using the options or your own text.' : '. To type something else, answer in the terminal.'}`}</span></div>`;
+      <span class="none" style="align-self:center">${ready ? 'The terminal is asking too. Whichever you answer first decides.' : `Answer ${qs.length === 1 ? 'the question' : 'each question'}${how}`}</span></div>`;
   }
   if (qs) return questionBox(qs) + inTerminal;
   if (p.question) return `<div class="asked"><p class="q" style="white-space:pre-wrap">${esc(p.input || p.summary)}</p></div>${inTerminal}`;
@@ -6241,7 +6245,7 @@ const actions = {
   pick: d => {
     const all = state.picks[d.id] ||= {}, mine = all[d.q] || [], o = Number(d.o);
     all[d.q] = d.many === '1' ? (mine.includes(o) ? mine.filter(x => x !== o) : mine.concat(o)) : [o];
-    if (d.many !== '1') {
+    if (d.many !== '1' && d.notes !== '1') {
       if (all.custom) delete all.custom[d.q];
       const input = document.querySelector(`[data-keep="answer-${d.id}-${d.q}"]`);
       if (input) input.value = '';
@@ -6448,7 +6452,7 @@ document.addEventListener('input', e => {
   if (e.target.dataset.questionCustom) {
     const d = e.target.dataset, picks = state.picks[d.questionCustom] ||= {};
     (picks.custom ||= {})[d.q] = e.target.value;
-    if (d.many !== '1' && e.target.value.trim()) picks[d.q] = [];
+    if (d.many !== '1' && d.notes !== '1' && e.target.value.trim()) picks[d.q] = [];
     save(); render();
     return;
   }

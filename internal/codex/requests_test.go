@@ -49,8 +49,6 @@ func TestClassify(t *testing.T) {
 		{"a diff held for another item", change, edit, &item{ID: "call_11", Type: itemFileChange, Changes: diff.Changes}, false, "decline", ""},
 		{"an item that is not a file change", change, edit, &item{ID: "call_10", Type: itemAgent, Text: "x"}, false, "decline", ""},
 		{"a file change with a member Slorp does not know", change, set(edit, "somethingNew", 1), &diff, false, "decline", ""},
-		{"a question", "item/tool/requestUserInput", map[string]any{"threadId": threadA, "turnId": turn1, "itemId": "q",
-			"questions": []any{map[string]any{"header": "", "question": "Which?", "isOther": false, "options": []any{map[string]any{"label": "A", "description": ""}}}}}, nil, false, "", ""},
 		{"more permissions asked for", "item/permissions/requestApproval", map[string]any{"threadId": threadA, "turnId": turn1, "itemId": "p"}, nil, false, "", ""},
 		{"a form from an MCP server", "mcpServer/elicitation/request", map[string]any{"threadId": threadA}, nil, false, "", ""},
 	} {

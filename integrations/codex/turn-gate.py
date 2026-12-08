@@ -247,6 +247,10 @@ def outcomes(gate, slorp):
             [], 'notLoaded'), failed
         told = [f['params'] for f in slorp.seen(mark, 'error', thread)]
         assert told == [{'threadId': thread, 'turnId': turn, 'error': failed['error'], 'willRetry': False}], told
+        assert failed['error']['message'], failed
+        latest, = slorp.call('thread/turns/list', {'threadId': thread, 'limit': 1, 'sortDirection': 'desc',
+                                                    'itemsView': 'summary'})['data']
+        assert (latest['id'], latest['status'], latest['error']) == (turn, 'failed', failed['error']), latest
         assert status(slorp, thread) == {'type': 'systemError'}
     kept, = full(slorp, thread)
     assert ('agentMessage', None, 'partial', 'final_answer') in shape(kept['items']), kept
@@ -255,6 +259,7 @@ def outcomes(gate, slorp):
     passed('a failed turn ends with status failed and error {message, codexErrorInfo, additionalDetails, '
            'misalignment}, after one error notification for its turn with willRetry false; the thread is then '
            'systemError, and turn/completed carries no items even when it had given a final answer')
+    passed('the error message survives in the latest turn read back in summary view after a failure')
     passed('a response that fails with a policy code (cyber_policy, bio_policy, misalignment_policy_violation) is a '
            'failed turn like any other, told apart only by codexErrorInfo: cyberPolicy, bioPolicy, '
            'misalignmentPolicyViolation')

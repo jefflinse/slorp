@@ -32,7 +32,7 @@ Summaries, suggested replies, automatic filing and the journal are written by a 
 
 The [OpenCode plugin](integrations/opencode/README.md) is bundled in the Slorp executable, so installation needs no repository checkout. It discovers opened and resumed conversations in local terminals and `opencode attach` even before you send a message, reports model and usage information, and lets you answer permissions and structured questions from Slorp. Settings offers updates when the installed plugin differs from the bundled copy.
 
-For [Codex](integrations/codex/README.md), Slorp is one more client of the app server that every interactive `codex` session runs on, beside your terminals. It lists those sessions, follows their turns, delivers replies and answers command and file-change prompts, and starts, stops and reopens sessions of its own. Sessions started with `codex --no-daemon` or `codex exec` do not run on that server and are not shown. `-codex ""` or the switch under **Settings → Integrations** keeps Slorp from connecting.
+For [Codex](integrations/codex/README.md), Slorp is one more client of the app server that every interactive `codex` session runs on, beside your terminals. It lists those sessions, follows their turns, delivers replies, answers Plan-mode questions and handles command and file-change prompts, and starts, stops and reopens sessions of its own. Sessions started with `codex --no-daemon` or `codex exec` do not run on that server and are not shown. `-codex ""` or the switch under **Settings → Integrations** keeps Slorp from connecting.
 
 ## Features
 

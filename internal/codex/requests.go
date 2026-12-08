@@ -21,9 +21,10 @@ type request struct {
 	params json.RawMessage
 	// answerable is whether Slorp may answer it, and deny what a Deny
 	// sends: "decline", "cancel", or empty for none.
-	answerable bool
-	deny       string
-	pending    hub.Pending
+	answerable  bool
+	deny        string
+	pending     hub.Pending
+	questionIDs []string
 	// shown is the hub's id for it once it is on show.
 	shown string
 	// terminal is set once the hub said Slorp will not answer it.
@@ -77,7 +78,7 @@ var answeredRequests = map[string]bool{
 	"item/commandExecution/requestApproval": true,
 	"item/fileChange/requestApproval":       true,
 	"item/permissions/requestApproval":      true,
-	"item/tool/requestUserInput":            true,
+	userInputRequest:                        true,
 	"mcpServer/elicitation/request":         true,
 }
 
@@ -233,45 +234,8 @@ func (a *Adapter) classify(req *request, r *record) {
 		}
 		req.answerable = null(in.GrantRoot) && strings.TrimSpace(diff.String()) != "" && !unknown(req.params, fileChangeFields)
 		req.deny = "decline"
-	case "item/tool/requestUserInput":
-		var in struct {
-			Questions []struct {
-				Header   string `json:"header"`
-				Question string `json:"question"`
-				IsOther  bool   `json:"isOther"`
-				Options  []struct {
-					Label       string `json:"label"`
-					Description string `json:"description"`
-				} `json:"options"`
-			} `json:"questions"`
-		}
-		_ = json.Unmarshal(req.params, &in)
-		type option struct {
-			Label       string `json:"label"`
-			Description string `json:"description,omitempty"`
-		}
-		type question struct {
-			Header   string   `json:"header,omitempty"`
-			Question string   `json:"question"`
-			Options  []option `json:"options"`
-			Custom   bool     `json:"custom,omitempty"`
-		}
-		var qs []question
-		for _, q := range in.Questions {
-			out := question{Header: q.Header, Question: q.Question, Custom: q.IsOther}
-			for _, o := range q.Options {
-				out.Options = append(out.Options, option(o))
-			}
-			qs = append(qs, out)
-		}
-		b, _ := json.Marshal(map[string]any{"questions": qs})
-		p.Tool, p.Question, p.Ordered, p.Input = "Question", true, true, string(b)
-		if len(qs) > 0 {
-			p.Summary = head(qs[0].Question, 300)
-		}
-		// Questions are answered in the terminal until answering them from
-		// the page has been tried against Codex.
-		req.answerable = false
+	case userInputRequest:
+		req.classifyQuestions()
 	case "item/permissions/requestApproval":
 		p.Tool, p.Summary, p.Input = "Permissions", "more permissions", "Codex asks for more permissions; answer in the terminal."
 	case "mcpServer/elicitation/request":
@@ -350,7 +314,11 @@ func (a *Adapter) decided(root *record, req *request, epoch int, dec hub.Decisio
 	}
 	switch dec.Behavior {
 	case hub.Allow:
-		a.respond(req.id, map[string]any{"decision": "accept"})
+		if req.method == userInputRequest {
+			a.respond(req.id, req.questionAnswer(dec.Selections))
+		} else {
+			a.respond(req.id, map[string]any{"decision": "accept"})
+		}
 	case hub.Deny:
 		if req.deny == "" {
 			return

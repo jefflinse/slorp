@@ -15,6 +15,8 @@ const keptTurns = 2
 // fields are computed from it alone.
 type transcript struct {
 	turns []*turnState
+	// priorFailure is the last failure superseded by a new active turn.
+	priorFailure string
 }
 
 type turnState struct {
@@ -124,7 +126,9 @@ func (t *transcript) started(tu turn) {
 	if at := unixSeconds(tu.StartedAt); !at.IsZero() {
 		ts.startedAt = at
 	}
-	ts.status = tu.Status
+	if ts.status == "" || ts.status == "inProgress" {
+		ts.status = tu.Status
+	}
 }
 
 // completed records a turn ending, with the items it reported.
@@ -134,12 +138,39 @@ func (t *transcript) completed(tu turn, now time.Time) {
 	if ts == nil {
 		return
 	}
-	ts.err = ""
+	ts.finish(tu)
+	for _, it := range tu.Items {
+		t.live(tu.ID, it, now)
+	}
+}
+
+func (ts *turnState) finish(tu turn) {
+	ts.status, ts.err = tu.Status, ""
 	if tu.Error != nil {
 		ts.err = tu.Error.Message
 	}
-	for _, it := range tu.Items {
-		t.live(tu.ID, it, now)
+}
+
+// readFailure fills a missing completion from history. Live completions
+// and newer turns take precedence.
+func (t *transcript) readFailure(tu turn) bool {
+	if tu.ID <= t.priorFailure || tu.Status != "failed" {
+		return false
+	}
+	if n := len(t.turns); n > 0 && tu.ID < t.turns[n-1].id {
+		return false
+	}
+	ts := t.turnAt(tu.ID)
+	if ts.status != "" && ts.status != "inProgress" {
+		return false
+	}
+	ts.finish(tu)
+	return true
+}
+
+func (t *transcript) resumedAfterFailure() {
+	if n := len(t.turns); n > 0 && t.turns[n-1].status == "failed" {
+		t.priorFailure = t.turns[n-1].id
 	}
 }
 
@@ -303,7 +334,8 @@ type said struct {
 	reply     string
 	active    time.Time
 	compacted *hub.Compaction
-	failed    string
+	failed    bool
+	failure   string
 }
 
 // view computes what the transcript says of the latest exchange: the latest
@@ -344,11 +376,8 @@ func (t *transcript) view() said {
 			}
 		}
 	}
-	if n := len(t.turns); n > 0 && t.turns[n-1].status == "failed" {
-		v.failed = t.turns[n-1].err
-		if v.failed == "" {
-			v.failed = "the turn failed"
-		}
+	if n := len(t.turns); n > 0 && t.turns[n-1].status == "failed" && t.turns[n-1].id > t.priorFailure {
+		v.failed, v.failure = true, t.turns[n-1].err
 	}
 	return v
 }

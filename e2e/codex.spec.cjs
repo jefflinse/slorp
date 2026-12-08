@@ -105,6 +105,44 @@ test('a Codex prompt offers only what Codex can be told', async t => {
   assert.equal(await pane.getByRole('button', { name: /^Deny/ }).count(), 0)
 })
 
+test('a Plan-mode form sends one choice and an optional note for each question', async t => {
+  const prompt = { id: 'plan', tool: 'Question', summary: 'Which?', question: true, ordered: true, answerable: true, noDismiss: true,
+    input: JSON.stringify({ questions: [
+      { header: 'Pace', question: 'Which?', notes: true, options: [{ label: 'Fast, with review' }, { label: 'None of the above' }] },
+      { header: 'Name', question: 'Which?', notes: true, options: [{ label: 'Maple' }, { label: 'Cedar' }, { label: 'None of the above' }] }
+    ] }), at }
+  const asking = session('asking', { status: 'waiting', waitingFor: 'question', pending: prompt })
+  const o = await world(t, [asking])
+  await o.select('asking')
+  const pane = o.page.locator('.pane.detail'), first = pane.locator('.asked').nth(0), second = pane.locator('.asked').nth(1)
+  const send = pane.getByRole('button', { name: 'Send Answer', exact: true })
+  await send.waitFor()
+  assert.equal(await send.isDisabled(), true)
+  await second.getByRole('textbox', { name: 'Note for Which?' }).fill(' Another name, with punctuation. ')
+  await first.getByRole('button', { name: /Fast, with review/ }).click()
+  assert.equal(await send.isDisabled(), true)
+  await second.getByRole('button', { name: /None of the above/ }).click()
+  assert.equal(await send.isEnabled(), true)
+  const note = second.getByRole('textbox', { name: 'Note for Which?' })
+  await o.tick()
+  assert.equal(await note.inputValue(), ' Another name, with punctuation. ')
+  o.post = async (_, res) => { delete asking.pending; res.writeHead(204).end() }
+  await send.click()
+  await send.waitFor({ state: 'detached' })
+  assert.deepEqual(o.calls.filter(c => c.path === '/api/permissions/plan').map(c => c.body), [
+    { selections: [['Fast, with review'], ['None of the above', 'Another name, with punctuation.']] }
+  ])
+
+  asking.pending = { ...prompt, id: 'terminal-only', answerable: false }
+  await o.tick()
+  await pane.getByText("Answer in the session's terminal.", { exact: false }).waitFor()
+  assert.equal(await send.count(), 0)
+  assert.equal(await pane.getByRole('textbox', { name: 'Note for Which?' }).count(), 0)
+  delete asking.pending
+  await o.tick()
+  await pane.getByText("Answer in the session's terminal.", { exact: false }).waitFor({ state: 'detached' })
+})
+
 test('starting Codex while its app server is down needs the choice to start it', async t => {
   const o = await world(t)
   await o.page.locator('#tools').getByRole('button', { name: 'New Session', exact: true }).click()

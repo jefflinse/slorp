@@ -629,6 +629,13 @@ type Pending struct {
 	questions []asked
 }
 
+func (p Pending) waitingFor() string {
+	if p.Question {
+		return "question"
+	}
+	return "permission prompt"
+}
+
 // asked is one question put to the user and the options it offers, by label.
 type asked struct {
 	text   string
@@ -636,6 +643,7 @@ type asked struct {
 	// many is true when more than one option may be picked.
 	many   bool
 	custom bool
+	notes  bool
 }
 
 // questionsIn reads the questions a prompt's input holds. It returns nil
@@ -647,6 +655,7 @@ func questionsIn(input string, ordered bool) []asked {
 			Question    string `json:"question"`
 			MultiSelect bool   `json:"multiSelect"`
 			Custom      bool   `json:"custom"`
+			Notes       bool   `json:"notes"`
 			Options     []struct {
 				Label string `json:"label"`
 			} `json:"options"`
@@ -657,7 +666,8 @@ func questionsIn(input string, ordered bool) []asked {
 	}
 	var out []asked
 	for _, q := range in.Questions {
-		a := asked{text: q.Question, many: q.MultiSelect, custom: ordered && q.Custom}
+		a := asked{text: q.Question, many: q.MultiSelect, custom: ordered && q.Custom,
+			notes: ordered && q.Notes && !q.MultiSelect && !q.Custom}
 		for _, o := range q.Options {
 			if o.Label == "" || slices.Contains(a.labels, o.Label) {
 				return nil
@@ -679,7 +689,8 @@ type Decision struct {
 	// Answers holds, for a question, what the user picked for each of its
 	// questions by its text; several picks are joined with ", ".
 	Answers map[string]string `json:"answers,omitempty"`
-	// Selections preserves answers by question position for ordered prompts.
+	// Selections preserves answers by question position for ordered prompts,
+	// including a note after the selected label where the question takes one.
 	Selections [][]string `json:"selections,omitempty"`
 }
 
@@ -1253,7 +1264,7 @@ func (h *Hub) SetRosterRead(agent string, live []Session, read time.Time) {
 			// answered. A request it has not caught up with yet, posted since
 			// the read began or within the grace, is kept.
 			if p := old.Pending; p != nil && (s.Status == Waiting || time.Since(p.At) < pendingGrace) {
-				s.Pending, s.Status, s.WaitingFor = p, Waiting, "permission prompt"
+				s.Pending, s.Status, s.WaitingFor = p, Waiting, p.waitingFor()
 			} else if p != nil {
 				h.settle(p.ID)
 			}
@@ -1497,7 +1508,7 @@ func (h *Hub) Ask(agent, sessionID string, p Pending, canAnswer bool) Pending {
 			p.questions = questionsIn(p.Input, p.Ordered)
 		}
 		p.Answerable = canAnswer && h.settings.AnswerPermissions && (!p.Question || p.questions != nil)
-		s.Pending, s.Status, s.WaitingFor, s.ActiveAt = &p, Waiting, "permission prompt", p.At
+		s.Pending, s.Status, s.WaitingFor, s.ActiveAt = &p, Waiting, p.waitingFor(), p.At
 		s.Tell(TellsStatus)
 		if p.Answerable {
 			h.waiters[p.ID] = make(chan Decision, 1)
@@ -1633,7 +1644,7 @@ func (h *Hub) Answer(requestID string, picks map[string][]string) bool {
 }
 
 // AnswerSelections answers an ordered question prompt, retaining each label
-// and allowing custom text only for questions that explicitly accept it.
+// and allowing custom text or a note only where the question accepts it.
 func (h *Hub) AnswerSelections(requestID string, picks [][]string) bool {
 	return h.decide(requestID, func(p *Pending) (Decision, bool) {
 		if !p.Ordered || len(p.questions) == 0 || len(picks) != len(p.questions) {
@@ -1641,14 +1652,25 @@ func (h *Hub) AnswerSelections(requestID string, picks [][]string) bool {
 		}
 		answers := make([][]string, len(picks))
 		for i, q := range p.questions {
-			if len(picks[i]) == 0 || (!q.many && len(picks[i]) != 1) {
+			chosen := picks[i]
+			var note string
+			if q.notes && len(chosen) == 2 {
+				note, chosen = strings.TrimSpace(chosen[1]), chosen[:1]
+				if note == "" || len(note) > 8000 {
+					return Decision{}, false
+				}
+			}
+			if len(chosen) == 0 || (!q.many && len(chosen) != 1) {
 				return Decision{}, false
 			}
-			for _, label := range picks[i] {
+			for _, label := range chosen {
 				if strings.TrimSpace(label) == "" || len(label) > 8000 || (!q.custom && !slices.Contains(q.labels, label)) || slices.Contains(answers[i], label) {
 					return Decision{}, false
 				}
 				answers[i] = append(answers[i], label)
+			}
+			if note != "" {
+				answers[i] = append(answers[i], note)
 			}
 		}
 		return Decision{Behavior: Allow, Selections: answers}, true

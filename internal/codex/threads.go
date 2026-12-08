@@ -74,6 +74,8 @@ type record struct {
 	endsHeard  []string
 	usage      *tokenUsage
 	catchingUp bool
+	// failureRead invalidates a turn lookup when the thread moves on.
+	failureRead int
 	// blocked is set when a catch-up read went unanswered, and cleared when
 	// the thread next changes: the read is not repeated until then.
 	blocked   bool
@@ -310,7 +312,12 @@ func (a *Adapter) learn(th thread) *record {
 			}
 		}
 	}
+	catchFailure := th.Status.Type == statusSystemError && (r.refreshed != a.gen || r.meta.Status.Type != statusSystemError)
+	r.statusChanged(th.Status)
 	r.meta, r.refreshed = th, a.gen
+	if catchFailure {
+		a.catchFailure(r)
+	}
 	if fresh {
 		a.catchup(r)
 	}
@@ -413,7 +420,12 @@ func (a *Adapter) notification(m message) {
 			a.find(ev.ThreadID)
 			return
 		}
+		catchFailure := ev.Status.Type == statusSystemError && r.meta.Status.Type != statusSystemError && r.sub != subscribed
+		r.statusChanged(ev.Status)
 		r.meta.Status, r.refreshed = ev.Status, a.gen
+		if catchFailure {
+			a.catchFailure(r)
+		}
 		a.changedThread(r)
 		a.update(r)
 	case "thread/name/updated":
@@ -630,7 +642,7 @@ func (a *Adapter) fill(r *record, s *hub.Session) {
 		s.ActiveAt = active
 	}
 	if s.Pending == nil {
-		s.Status, s.WaitingFor = state(th.Status, v.failed)
+		s.Status, s.WaitingFor = state(th.Status, v.failed, v.failure)
 	}
 	r.file(s)
 	if v.prompt != "" {
@@ -677,7 +689,7 @@ func (a *Adapter) used(r *record) hub.Tokens {
 	return t
 }
 
-func state(st threadStatus, failed string) (hub.Status, string) {
+func state(st threadStatus, failed bool, failure string) (hub.Status, string) {
 	switch st.Type {
 	case statusActive:
 		switch {
@@ -687,11 +699,12 @@ func state(st threadStatus, failed string) (hub.Status, string) {
 			return hub.Waiting, "question"
 		}
 		return hub.Working, ""
-	case statusSystemError:
-		return hub.Failed, "Codex reported a system error"
 	}
-	if failed != "" {
-		return hub.Failed, head(failed, 200)
+	if failed || st.Type == statusSystemError {
+		if reason := head(failure, 200); reason != "" {
+			return hub.Failed, reason
+		}
+		return hub.Failed, "Codex reported a system error"
 	}
 	return hub.Idle, ""
 }
@@ -702,6 +715,16 @@ func head(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
+}
+
+func (r *record) statusChanged(next threadStatus) {
+	if r.meta.Status.Type != statusSystemError || next.Type == statusSystemError {
+		return
+	}
+	r.failureRead++
+	if next.Type == statusActive {
+		r.tx.resumedAfterFailure()
+	}
 }
 
 // wants reports whether Slorp needs a subscription to a thread: while it is
@@ -776,6 +799,28 @@ func (a *Adapter) unsubscribe(r *record, done func(string, error)) {
 			}
 		}
 		done(res.Status, err)
+	})
+}
+
+// catchFailure reads the latest turn when Slorp finds a failed thread or
+// misses the completion because it is still subscribing. The item pages
+// used for transcript catch-up carry no turn status or error.
+func (a *Adapter) catchFailure(r *record) {
+	if !r.own.shown() {
+		return
+	}
+	r.failureRead++
+	read, epoch, gen := r.failureRead, r.epoch, a.gen
+	params := map[string]any{"threadId": r.id, "itemsView": "summary", "sortDirection": "desc", "limit": 1}
+	a.call("thread/turns/list", params, func(raw json.RawMessage, err error) {
+		if err != nil || a.threads[r.id] != r || r.epoch != epoch || a.gen != gen ||
+			r.failureRead != read || r.meta.Status.Type != statusSystemError {
+			return
+		}
+		var p turnsPage
+		if json.Unmarshal(raw, &p) == nil && len(p.Data) == 1 && r.tx.readFailure(p.Data[0]) {
+			a.update(r)
+		}
 	})
 }
 
