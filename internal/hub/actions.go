@@ -25,6 +25,7 @@ const (
 	ActBrief    = "brief"
 	ActWrapup   = "wrapup"
 	ActBackfill = "backfill"
+	ActAsk      = "ask"
 )
 
 // Named is something an action was about, by its ID and the name it went
@@ -54,6 +55,8 @@ type Action struct {
 	Pulls      []WrapupPull `json:"pulls,omitempty"`
 	Workspaces []Named      `json:"workspaces,omitempty"`
 	Day        string       `json:"day,omitempty"`
+	// Days are the journal entries cited in an Ask answer.
+	Days []string `json:"days,omitempty"`
 	// Lookups names what the model looked up through an integration to do it.
 	Lookups []string `json:"lookups,omitempty"`
 }
@@ -94,7 +97,8 @@ func (h *Hub) Acted(a Action) {
 		if old.Kind != a.Kind || old.subject() != a.subject() {
 			continue
 		}
-		if a.Error != "" && old.Error != "" {
+		// Each Ask is a separate user question, even when its subjects match.
+		if a.Kind != ActAsk && a.Error != "" && old.Error != "" {
 			a.Tries = max(old.Tries, 1) + 1
 			h.warn(h.cache.Delete("action", old.ID))
 			h.actions = slices.Delete(h.actions, i, i+1)

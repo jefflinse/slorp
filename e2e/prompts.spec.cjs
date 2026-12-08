@@ -8,7 +8,7 @@ const { chromium } = require('playwright')
 /* Slorp's own instructions, as the service gives them. */
 const OWN = { describe: 'You write entries for a dashboard.\n\ntitle: at most 9 words.', lookup: 'Decide what to look up.', file: 'You file sessions under efforts.',
   role: 'You sort sessions by kind.', note: 'You write the status of one effort.', brief: 'You brief a developer on one pull request.',
-  wrapup: 'You write end-of-day notes.', backfill: 'Say where each exchange left things.' }
+  wrapup: 'You write end-of-day notes.', backfill: 'Say where each exchange left things.', ask: 'Answer questions using the session and journal evidence.' }
 
 /* The tasks a change to each prompt leaves what the model wrote behind for. */
 const BEHIND = { global: ['describe', 'brief'], describe: ['describe'], lookup: ['describe'], file: ['file'], role: ['role'], note: ['note'], brief: ['brief'] }
@@ -80,8 +80,8 @@ async function world(t, { defaults = true, rewrite = 'never' } = {}) {
 test('a task goes by Slorp\'s own instructions until others are saved for it, and back to them when reset', async t => {
   const w = await world(t)
   const { page, row, box } = w
-  assert.equal(await page.locator('#main .card.prompt').count(), 9)
-  assert.match(await page.locator('#main').innerText(), /Before Every Task[\s\S]*Session Summaries[\s\S]*Lookups[\s\S]*Filing[\s\S]*Role Guesses[\s\S]*Effort Notes[\s\S]*Pull Request Briefs[\s\S]*Wrap-ups[\s\S]*Earlier History/)
+  assert.equal(await page.locator('#main .card.prompt').count(), 10)
+  assert.match(await page.locator('#main').innerText(), /Before Every Task[\s\S]*Session Summaries[\s\S]*Lookups[\s\S]*Filing[\s\S]*Role Guesses[\s\S]*Effort Notes[\s\S]*Pull Request Briefs[\s\S]*Wrap-ups[\s\S]*Earlier History[\s\S]*Ask/)
   assert.equal(await page.locator('#main .card.prompt .tag').count(), 0)
   assert.equal(w.reads, 0, 'Slorp\'s own instructions are not read until a task is opened')
 
@@ -161,9 +161,10 @@ test('with rewriting left to be asked, a save that leaves writing behind asks, a
   const how = page.getByRole('group', { name: 'When a Prompt Changes' })
   assert.equal(await how.locator('button.on').innerText(), 'Ask')
 
-  await row('wrapup').getByRole('button', { name: 'Edit' }).click()
-  await box('wrapup').fill('Write the day up.')
-  await w.save('wrapup')
+  await row('ask').getByRole('button', { name: 'Edit' }).click()
+  assert.equal(await box('ask').inputValue(), OWN.ask)
+  await box('ask').fill('Give a two-sentence answer.')
+  await w.save('ask')
   await w.saved(1)
   assert.equal(await dialog.count(), 0, 'nothing is kept written for a task done only when asked for')
 

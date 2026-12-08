@@ -132,6 +132,16 @@ func TestWorkThatKeepsFailingIsListedOnce(t *testing.T) {
 	}
 }
 
+func TestFailedAskActionsRemainSeparate(t *testing.T) {
+	h, _, _ := newHub(t)
+	for range 2 {
+		h.Acted(Action{Kind: ActAsk, Error: "No model loaded"})
+	}
+	if got := h.Actions(); len(got) != 2 || got[0].ID == got[1].ID || got[0].Tries != 0 {
+		t.Errorf("failed questions = %+v, want two distinct actions", got)
+	}
+}
+
 func TestActionsOutliveARestartUpToALimit(t *testing.T) {
 	h, k, st := newHub(t)
 	began := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)

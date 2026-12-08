@@ -21,7 +21,7 @@ func (f *fakeLLM) told() (plan, last string) {
 
 func TestEveryTaskHasInstructionsOfItsOwn(t *testing.T) {
 	own := Defaults()
-	tasks := []string{hub.ActDescribe, hub.PromptLookup, hub.ActFile, hub.ActRole, hub.ActNote, hub.ActBrief, hub.ActWrapup, hub.ActBackfill}
+	tasks := []string{hub.ActDescribe, hub.PromptLookup, hub.ActFile, hub.ActRole, hub.ActNote, hub.ActBrief, hub.ActWrapup, hub.ActBackfill, hub.ActAsk}
 	if len(own) != len(tasks) {
 		t.Errorf("Defaults has %d tasks, want %d", len(own), len(tasks))
 	}

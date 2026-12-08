@@ -134,6 +134,22 @@ test('a long log is shown a hundred at a time', async t => {
   assert.equal(await page.getByRole('button', { name: /Show .* More/ }).count(), 0)
 })
 
+test('the Ask filter shows successful and failed questions with their logged subjects', async t => {
+  const { page, rows } = await world(t, [
+    act(1, 'ask', { outcome: 'Answered', days: ['2026-11-20', '2026-11-19'], sessions: [{ id: 'open', name: 'Retry the upload' }] }),
+    act(2, 'ask', { error: 'Could not complete the lookup' }),
+    act(3, 'describe', { outcome: 'Summarized the session' }),
+  ])
+  await page.locator('#worked summary').click()
+  await page.getByRole('button', { name: 'See Everything It Has Done' }).click()
+  await page.locator('#main .kbnav').getByRole('button', { name: /Ask\s*2/ }).click()
+  assert.equal(await rows.count(), 2)
+  assert.match(await rows.nth(0).innerText(), /Answered[\s\S]*Friday 20 November[\s\S]*Thursday 19 November[\s\S]*Retry the upload[\s\S]*fixture-model · 2\.1s/)
+  assert.equal(await rows.nth(0).getByRole('button', { name: 'Friday 20 November' }).count(), 1)
+  assert.equal(await rows.nth(0).getByRole('button', { name: 'Thursday 19 November' }).count(), 0)
+  assert.match(await rows.nth(1).innerText(), /Failed: Could not complete the lookup/)
+})
+
 test('before the model has done anything the top bar and the log say so, and Settings leads to the log', async t => {
   const { page, menu } = await world(t, [])
   await menu.locator('summary').click()

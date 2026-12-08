@@ -39,17 +39,28 @@ type Hit struct {
 // appears in one place: the name, the model's summary, a moment of the
 // timeline, or an open session's last exchange. The latest come first.
 func (h *Hub) Search(query string) []Hit {
+	hits, _ := h.SearchPassages(query)
+	return hits
+}
+
+// SearchPassages also reports whether the session or overall limit hid a match.
+func (h *Hub) SearchPassages(query string) ([]Hit, bool) {
 	words := strings.Fields(strings.ToLower(query))
 	out := []Hit{}
 	if len(words) == 0 {
-		return out
+		return out, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	more := false
 	in := func(base Hit, name string, insight *Insight, timeline []Moment, extra ...Hit) {
 		var found []Hit
 		try := func(where, text, line string, at time.Time) {
-			if snippet, ok := match(text, words); ok && len(found) < sessionHits {
+			if snippet, ok := match(text, words); ok {
+				if len(found) == sessionHits {
+					more = true
+					return
+				}
 				hit := base
 				hit.Where, hit.Text, hit.Line, hit.At = where, snippet, line, cmp.Or(at, base.At)
 				found = append(found, hit)
@@ -83,7 +94,7 @@ func (h *Hub) Search(query string) []Hit {
 	slices.SortFunc(out, func(a, b Hit) int {
 		return cmp.Or(b.At.Compare(a.At), cmp.Compare(a.SessionID, b.SessionID), cmp.Compare(a.Where, b.Where))
 	})
-	return out[:min(len(out), searchHits)]
+	return out[:min(len(out), searchHits)], more || len(out) > searchHits
 }
 
 // match reports whether every word appears in text, whatever its case, and

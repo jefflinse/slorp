@@ -269,8 +269,8 @@ func Page(built []byte, path string) http.Handler {
 // New serves the page and its API. history, launchers, plugins and delegates are by
 // agent; an agent with no history keeps no record Slorp can read, one with
 // no launcher has sessions Slorp can only watch, and one with no delegates
-// has subagents Slorp knows nothing of. With no upgrader, Slorp cannot
-// upgrade itself.
+// has subagents Slorp knows nothing of. A prober that also answers questions
+// serves Ask. With no upgrader, Slorp cannot upgrade itself.
 func New(h *hub.Hub, k *kb.Store, m *integrations.Manager, feeds Feeds, history map[string]History, launchers map[string]Launcher, plugins map[string]PluginManager, delegates map[string]Delegates, prober Prober, terminals Terminals, upgrader Upgrader, page http.Handler) http.Handler {
 	return Handler(NewStarter(h, k, launchers, ""), m, feeds, history, plugins, delegates, prober, terminals, upgrader, page)
 }
@@ -312,6 +312,8 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		capabilities[agent] = c
 	}
 	lifecycleRoutes(mux, h, k, launchers, terminals)
+	answerer, _ := prober.(QuestionAnswerer)
+	mux.HandleFunc("POST /api/ask", askHandler(h, answerer))
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

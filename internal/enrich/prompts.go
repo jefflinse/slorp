@@ -17,6 +17,7 @@ var defaults = map[string]string{
 	hub.ActBrief:     briefSystem,
 	hub.ActWrapup:    wrapupSystem,
 	hub.ActBackfill:  backfillSystem,
+	hub.ActAsk:       askSystem,
 }
 
 // Defaults returns Slorp's own instructions to the local model for each
@@ -33,7 +34,10 @@ func (e *Enricher) instructions(task string) string {
 	if e.Hub == nil {
 		return defaults[task]
 	}
-	p := e.Hub.Settings().Prompts
+	return instructionsFor(e.Hub.Settings().Prompts, task)
+}
+
+func instructionsFor(p hub.Prompts, task string) string {
 	told := cmp.Or(strings.TrimSpace(p.Tasks[task]), defaults[task])
 	if global := strings.TrimSpace(p.Global); global != "" {
 		return global + "\n\n" + told

@@ -129,6 +129,18 @@ h1, h2, h3, p { margin: 0; }
 .modal.search input { display: block; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font-size: 16px; }
 .modal.search .hits { max-height: 56vh; margin-top: 8px; overflow-y: auto; }
 .modal.search .mfoot { margin-top: 10px; padding-top: 10px; }
+.ask-dialog .ask-head, .ask-dialog form { display: flex; align-items: center; gap: 10px; }
+.ask-dialog .ask-head { justify-content: space-between; }
+.ask-dialog form { margin-top: 16px; }
+.ask-dialog input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font-size: 16px; }
+.ask-dialog .ask-log { display: grid; gap: 16px; max-height: 53vh; margin-top: 10px; padding: 4px; overflow-y: auto; }
+.ask-dialog .ask-turn { display: grid; gap: 8px; }
+.ask-dialog .ask-question { justify-self: end; max-width: 90%; padding: 7px 11px; border-radius: 9px; background: var(--sel); }
+.ask-dialog :is(.ask-question, .ask-answer, .ask-error) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-dialog .ask-sources { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; }
+.ask-dialog .ask-sources li { margin: 0; color: var(--ink2); font-size: 13px; overflow-wrap: anywhere; }
+.ask-dialog .ask-error, .ask-dialog .ask-unavailable { margin-top: 12px; font-size: 14px; }
+.ask-dialog .ask-error { color: var(--err); }
 .hit { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; text-align: left; }
 .hit:hover, .hit.sel { background: var(--sel); }
 .hit .hl { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -167,7 +179,7 @@ h1, h2, h3, p { margin: 0; }
 .msg .tx > :first-child { margin-top: 0; } .msg .tx > :last-child { margin-bottom: 0; }
 .lim { color: var(--ink3); font-size: 12px; }
 .lim .meter { width: 44px; }
-.tools:has(.provider-limit) { min-width: 0; }
+.tools:has(.provider-limit) { min-width: 0; gap: 7px; }
 .tools:has(.provider-limit) > :not(.provider-limits) { flex-shrink: 0; }
 .provider-limits { display: flex; align-items: center; gap: 12px; max-width: min(36vw, 520px); overflow-x: auto; scrollbar-width: thin; }
 .provider-limits:empty { display: none; }
@@ -1176,6 +1188,9 @@ let modal = null;
 let journal = [], journalQuery = '', journalFound = null, journalTag = '', journalSeq = 0, journalTimer, journalDocs = {}, journalAsked = {};
 /* The search in the overlay: what is being looked for, what it found, which hit is picked. */
 let query = '', hits = [], hitSel = 0, searchSeq = 0, searchTimer, modalFocus = false;
+/* Ask belongs to this page, including the draft and any request that outlives its overlay. */
+const askTurns = [];
+let askDraft = '', askPending = '', askError = '', askOpener = null, askReturn = null, askReveal = false;
 /* The session whose name is being edited, and whether its box still wants the cursor. */
 let renaming = null, renameFocus = false;
 
@@ -1653,6 +1668,79 @@ function searchModal() {
     <div class="hits">${rows || `<div class="none" style="padding:14px 4px 6px">${empty}</div>`}</div>
     <div class="mfoot"><span>↑ ↓ to move · Enter to open · Esc to close</span><span>${hits.length ? plural(hits.length, 'place') : ''}</span></div>
   </div></div>`;
+}
+
+function openAsk(opener = document.activeElement) {
+  askOpener = opener;
+  modal = 'ask';
+  modalFocus = askReveal = true;
+}
+function closeModal() {
+  if (modal === 'ask') {
+    askReturn = askOpener;
+    askOpener = null;
+  }
+  modal = null;
+}
+const askSourceVisible = (kind, id) => kind === 'session' ? live.some(s => s.id === id) || archive.some(s => s.id === id)
+  : kind === 'journal' && (id === dayKey(0) || journal.some(d => d.day === id));
+function openAskSource(d) {
+  if (!askSourceVisible(d.kind, d.id)) return false;
+  closeModal();
+  if (d.kind === 'session') showSession(d.id);
+  else { clearJournalSearch(); actions.journalOpen(d); }
+  save(); render();
+  $('#main .row.sel')?.focus();
+  return false;
+}
+function askTurn({ question, answer, sources = [] }, i) {
+  const cited = sources.map(s => `<li>${askSourceVisible(s.kind, s.id)
+    ? `<button type="button" class="link" data-act="askSource" data-kind="${esc(s.kind)}" data-id="${esc(s.id)}">${esc(s.label)}</button>`
+    : esc(s.label)}</li>`).join('');
+  return `<div class="ask-turn" data-id="${i}"><p class="ask-question">${esc(question)}</p>
+    ${answer ? `<p class="ask-answer prose">${esc(answer)}</p>` : '<p class="none" role="status">Looking up an answer…</p>'}
+    ${cited ? `<div class="label">Sources</div><ul class="ask-sources" aria-label="Sources">${cited}</ul>` : ''}</div>`;
+}
+function askModal() {
+  const off = modelless(), pending = !!askPending;
+  const transcript = askTurns.map(askTurn).join('') + (pending ? askTurn({ question: askPending }, askTurns.length) : '');
+  return `<div class="veil" data-act="modalClose"><div class="modal ask-dialog" data-act="noop" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+    <div class="ask-head"><h2 id="ask-title">Ask Slorp</h2><button type="button" class="icon" aria-label="Close Ask" data-act="modalClose">×</button></div>
+    <div class="ask-log" id="ask-transcript" data-scroll="ask-transcript" role="log" aria-label="Conversation">
+      ${transcript || (off ? '' : '<p class="none">Ask what’s waiting on you, what moved on a particular day, or where you discussed a topic.</p>')}
+    </div>
+    ${off ? `<p class="ask-unavailable">${NO_MODEL}. Choose one in <button type="button" class="link" data-act="askSettings">Settings → Local Model</button>.</p>` : ''}
+    ${askError ? `<p class="ask-error" role="alert">${esc(askError)}</p>` : ''}
+    <form data-form="ask"><input id="ask-question" data-first aria-label="Your question" placeholder="${askTurns.length ? 'Ask a follow-up…' : 'Ask a question…'}"
+        autocomplete="off" value="${esc(askDraft)}" required ${off || pending ? 'readonly' : ''}>
+      <button type="submit" class="btn go" ${off || pending ? 'disabled' : ''}>${askError ? 'Retry' : 'Ask'}</button>
+    </form>
+  </div></div>`;
+}
+async function submitAsk(box) {
+  const question = box.value.trim();
+  if (!question || askPending || modelless()) return;
+  if ([...question].length > 2000) { askError = 'Use 2,000 characters or fewer.'; render(); return; }
+  const history = askTurns.slice(-3);
+  askPending = question;
+  askError = askDraft = box.value = '';
+  modalFocus = askReveal = true;
+  render();
+  try {
+    const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question, history }) });
+    if (!res.ok) throw new Error((await res.text()).trim() || `The request failed (${res.status}).`);
+    const { answer, sources = [] } = await res.json();
+    if (typeof answer !== 'string' || !answer.trim() || !Array.isArray(sources)) throw new Error('Slorp returned an unreadable answer.');
+    askTurns.push({ question, answer, sources });
+  } catch (err) {
+    askError = err instanceof TypeError ? 'Could not reach the Slorp service.' : err.message;
+    askDraft = question;
+    if (modal === 'ask' && $('#ask-question')) $('#ask-question').value = askDraft;
+  } finally {
+    askPending = '';
+    askReveal = true;
+    if (modal === 'ask') render();
+  }
 }
 
 /* A session and the pull request made from the branch it is on. */
@@ -4067,7 +4155,7 @@ function viewKnowledge() {
 
 /* The kinds of work the local model does: what its page calls each, and what an action of that kind is tagged. */
 const ACT_KINDS = { describe: ['Descriptions', 'described'], file: ['Filings', 'filed'], role: ['Role Guesses', 'role'], note: ['Effort Notes', 'note'],
-  brief: ['Pull Request Briefs', 'briefed'], wrapup: ['Wrap-ups', 'wrapped up'], backfill: ['Earlier History', 'filled in'] };
+  brief: ['Pull Request Briefs', 'briefed'], wrapup: ['Wrap-ups', 'wrapped up'], backfill: ['Earlier History', 'filled in'], ask: ['Ask', 'ask'] };
 const MOCK_ACTS = [
   { id: 'd1', kind: 'describe', at: minsAgo(6), millis: 2140, model: 'qwen3:14b', outcome: 'Wants to run the integration suite against your local Postgres',
     sessions: [{ id: 's4', name: 'Bringing the work fork up to v0.14' }], efforts: [{ id: 'fork', name: 'Work fork catch-up' }] },
@@ -4104,8 +4192,9 @@ function actAbout(a, most) {
     ? `<button class="echip" data-act="effort" data-id="${esc(e.id)}" title="Open this effort">${effortMark(effortById(e.id), 's')}${esc(e.name)}</button>`
     : `<span class="echip" title="This effort is no longer there">${esc(e.name)}</span>`;
   const space = w => `<span>in ${live && knowledge.workspaces.some(x => x.id === w.id) ? `<button class="link" data-act="workspaces" title="A workspace of yours">${esc(w.name)}</button>` : esc(w.name)}</span>`;
-  const day = a.day ? [`<button class="link" data-act="journalOpen" data-id="${esc(a.day)}" title="Open this day of the journal">${esc(dayName(a.day))}</button>`] : [];
-  return day.concat(upTo(a.efforts, effort), upTo(a.pulls, journalPull), upTo(a.sessions, s => journalSession({ id: s.id, label: s.name })), upTo(a.workspaces, space)).join('');
+  const day = id => `<button class="link" data-act="journalOpen" data-id="${esc(id)}" title="Open this day of the journal">${esc(dayName(id))}</button>`;
+  const days = (a.day ? [day(a.day)] : []).concat(upTo(a.days, id => askSourceVisible('journal', id) ? day(id) : `<span>${esc(dayName(id))}</span>`));
+  return days.concat(upTo(a.efforts, effort), upTo(a.pulls, journalPull), upTo(a.sessions, s => journalSession({ id: s.id, label: s.name })), upTo(a.workspaces, space)).join('');
 }
 const actTag = a => `<span class="tag whenever">${esc(ACT_KINDS[a.kind]?.[1] || a.kind)}</span>`;
 const actSaid = (a, n) => a.error ? `Failed${a.tries > 1 ? ` ${num(a.tries)} times in a row` : ''}: ${esc(clip(a.error, n))}` : esc(clip(a.outcome || 'Done', n));
@@ -4135,12 +4224,13 @@ function viewLog() {
   fetchWorkLog();
   const all = live ? (workLog || acted) : MOCK_ACTS;
   const of = k => k === 'all' ? all : k === 'failed' ? all.filter(a => a.error) : all.filter(a => a.kind === k);
-  if (state.logKind !== 'all' && state.logKind !== 'failed' && !ACT_KINDS[state.logKind]) state.logKind = 'all';
+  const kinds = Object.entries(ACT_KINDS).filter(([kind]) => live || kind !== 'ask');
+  if (state.logKind !== 'all' && state.logKind !== 'failed' && !kinds.some(([kind]) => kind === state.logKind)) state.logKind = 'all';
   const pick = (k, name) => `<button class="${state.logKind === k ? 'on' : ''}" data-act="logKind" data-k="${k}">${name}<span>${of(k).length || ''}</span></button>`;
   const list = of(state.logKind), shown = list.slice(0, logShown), left = list.length - shown.length;
   const none = all.length ? 'Nothing of this kind is in the log.' : modelless() ? `${NO_MODEL}, so nothing has been done.` : 'Nothing yet. What the local model does for Slorp is listed here as it does it.';
   return `<div class="split narrow">
-    <section class="pane list kbnav"><div class="label">Local Model</div>${pick('all', 'Everything')}${Object.entries(ACT_KINDS).map(([k, [name]]) => pick(k, name)).join('')}${pick('failed', 'Failed')}</section>
+    <section class="pane list kbnav"><div class="label">Local Model</div>${pick('all', 'Everything')}${kinds.map(([k, [name]]) => pick(k, name)).join('')}${pick('failed', 'Failed')}</section>
     <section class="pane detail" data-scroll="log"><div class="inner"><h1>What the Local Model Has Done</h1>
       <p class="lede">Each piece of work the local model did for Slorp, the latest first, with the sessions, efforts, pull requests and workspaces it was about. Slorp keeps the last thousand.</p>
       ${shown.map(actRow).join('') || `<div class="none">${none}</div>`}
@@ -5675,6 +5765,7 @@ const PROMPT_TASKS = [
   ['brief', 'Pull Request Briefs', 'Where a pull request stands, and what each point waiting on you comes to.'],
   ['wrapup', 'Wrap-ups', 'A day\'s page of the journal.'],
   ['backfill', 'Earlier History', 'How each of a session\'s earlier exchanges came out.'],
+  ['ask', 'Ask', 'Answers to questions about your sessions and journal, with sources.'],
 ];
 /* What the user has the local model told: ahead of every task, and in place of Slorp's own instructions for each. */
 const prompts = () => ({ global: settings.prompts?.global || '', tasks: settings.prompts?.tasks || {}, rewrite: settings.prompts?.rewrite || 'ask' });
@@ -5758,7 +5849,8 @@ function promptsBody() {
 }
 
 const keys = () => [[`1 – ${nav().length}`, nav().map(v => VIEW_NAMES[v] || cap(v)).join(', ')], [',', 'Settings'], ['j  k', `Next and previous in the ${listOf(['Home', 'Sessions'].concat(live ? 'Workflows' : [], pullsOff() ? [] : 'PRs', 'Journal'))} lists`], ['e', 'Dismiss the selected item'], ['s', 'Snooze the selected item for an hour'],
-  ['r', 'Fluent or raw'], [onMac() ? '/  ⌘K' : '/  Ctrl+K', 'Search sessions'], [onMac() ? 'n  ⌃N' : 'n', 'Start a session'], ['w', "Today's page of the journal"], [onMac() ? '⌘↵' : 'Ctrl+↵', 'Send what is in a message box'], ['Esc', 'Close a menu, a dialog, or a rename']];
+  ['r', 'Fluent or raw'], [onMac() ? '/  ⌘K' : '/  Ctrl+K', 'Search sessions'], ...(live ? [['?', 'Ask Slorp about your sessions and journal']] : []),
+  [onMac() ? 'n  ⌃N' : 'n', 'Start a session'], ['w', "Today's page of the journal"], [onMac() ? '⌘↵' : 'Ctrl+↵', 'Send what is in a message box'], ['Esc', 'Close a menu, a dialog, or a rename']];
 
 const SETTINGS_LEDE = {
   general: 'How this page looks and behaves.',
@@ -5931,6 +6023,7 @@ function draw() {
     <span class="seg" role="group" aria-label="Voice" title="Fluent shows what the model wrote. Raw shows what the sources said. (r)">
       <button class="${state.fluent ? 'on' : ''}" data-act="fluent" data-on="1">Fluent</button><button class="${state.fluent ? '' : 'on'}" data-act="fluent" data-on="0">Raw</button></span>
     ${live ? `<button class="btn new" data-act="startOpen" data-id="" title="Start a session (n${onMac() ? ' or ⌃N' : ''})">${ICONS.plus}New Session</button>
+    <button class="icon" id="open-ask" data-act="askOpen" aria-label="Ask Slorp" aria-haspopup="dialog" title="Ask Slorp (?)">?</button>
     <button class="icon" data-act="searchOpen" title="Search sessions (/ or ${onMac() ? '⌘K' : 'Ctrl+K'})" aria-label="Search sessions">${ICONS.search}</button>` : ''}
     ${state.look === 'slorp' ? '<button class="icon" data-act="theme" title="Light or dark" aria-label="Toggle theme">◐</button>' : ''}
     <button class="icon ${state.view === 'settings' ? 'on' : ''}" data-act="view" data-view="settings" title="Settings (,)" aria-label="Settings">${ICONS.settings}</button>
@@ -5943,7 +6036,8 @@ function draw() {
   document.documentElement.style.setProperty('--notice', `${44 * notices.length}px`);
   redraw($('#notice'), notices.join(''));
   redraw($('#main'), main);
-  redraw($('#modal'), modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : modal === 'run' ? runModal() : '');
+  redraw($('#modal'), modal === 'ask' ? askModal() : modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : modal === 'run' ? runModal() : '');
+  for (const region of [$('.top'), $('#notice'), $('#main')]) region.inert = modal === 'ask';
   if (had !== document.activeElement && had?.isConnected && had !== document.body) had.focus({ preventScroll: true });
   if (modalFocus) { modalFocus = false; $('#q, #modal [data-first]')?.focus(); }
   // The toggle shows only where there is more of what the user said to see.
@@ -5957,6 +6051,11 @@ function draw() {
     if (top && el.scrollTop !== top) el.scrollTop = top;
     if (left && el.scrollLeft !== left) el.scrollLeft = left;
   });
+  if (modal === 'ask' && askReveal) {
+    const transcript = $('#ask-transcript');
+    transcript.scrollTop = transcript.scrollHeight;
+    askReveal = false;
+  }
   document.querySelectorAll('[data-keep]').forEach(el => {
     if (!el.closest('[data-form="start"]') && el.dataset.keep in drafts && el.value !== drafts[el.dataset.keep]) el.value = drafts[el.dataset.keep];
     if (el.dataset.keep === focused && el !== document.activeElement) { el.focus(); if (el.setSelectionRange && caret[0] != null) el.setSelectionRange(caret[0], caret[1]); }
@@ -5966,6 +6065,11 @@ function draw() {
   if (card) document.querySelector(`.ecard[data-id="${CSS.escape(card)}"]`)?.focus({ preventScroll: true });
   if (editFocus) { editFocus = false; $('.eedit input')?.focus(); $('.eedit input')?.select(); }
   if (addFocus) { addFocus = false; $('.ecard.mini.new input')?.focus(); }
+  if (askReturn) {
+    const trigger = askReturn.isConnected && askReturn !== document.body ? askReturn : $('#open-ask');
+    askReturn = null;
+    trigger?.focus({ preventScroll: true });
+  }
   if (reveal) { reveal = false; $('.ecard.sel')?.scrollIntoView({ block: 'nearest' }); }
   wfWatch();
   if (wfFocus) {
@@ -5995,7 +6099,10 @@ const actions = {
   noop: () => false,
   searchOpen: () => { openSearch(); },
   hitOpen: d => { openHit(hits[+d.i]); return false; },
-  modalClose: () => { modal = null; },
+  askOpen: (d, el) => { openAsk(el); },
+  askSource: d => openAskSource(d),
+  askSettings: () => { closeModal(); actions.setGo({ s: 'model' }); },
+  modalClose: closeModal,
   wrapOpen: () => { openToday(); },
   wrapAsk: d => { api('POST', `/api/journal/${d.day}`, {}); return false; },
   journalSel: d => { state.journalSel = d.id; },
@@ -6441,6 +6548,7 @@ document.addEventListener('click', e => {
   if (actions[el.dataset.act](el.dataset, el) !== false) { save(); render(); }
 });
 document.addEventListener('input', e => {
+  if (e.target.id === 'ask-question') { askDraft = e.target.value; return; }
   if (e.target.closest('[data-form="run"]')) { captureRun(); if (e.target.name === 'dir') runDraft.typing = true; return; }
   if (e.target.closest('[data-form="start"]')) {
     captureStart();
@@ -6521,6 +6629,7 @@ document.addEventListener('submit', e => {
   const form = e.target.closest('[data-form]');
   if (!form) return;
   e.preventDefault();
+  if (form.dataset.form === 'ask') { submitAsk($('#ask-question', form)); return; }
   const f = Object.fromEntries(new FormData(form)), sec = form.dataset.form, id = sec[0] + (++state.seq);
   const clear = () => form.querySelectorAll('input').forEach(el => { el.value = ''; });
   if (sec === 'name') { api('POST', `/api/sessions/${form.dataset.id}/name`, { name: f.name }); renaming = null; render(); return; }
@@ -6618,9 +6727,17 @@ document.addEventListener('submit', e => {
   save(); render();
 });
 document.addEventListener('keydown', e => {
+  if (modal === 'ask' && e.isComposing) return;
   if (e.key === 'Escape' && e.target.closest('.rename')) { renaming = null; render(); return; }
   if (e.key === 'Escape' && e.target.closest('.eedit, .ecard.mini.new')) { editing = null; adding = false; render(); return; }
-  if (e.key === 'Escape' && modal) { modal = null; render(); return; }
+  if (e.key === 'Escape' && modal) { closeModal(); render(); return; }
+  if (modal === 'ask') {
+    if (e.key === 'Tab') {
+      const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input')], first = controls[0], last = controls.at(-1);
+      if (e.target === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    }
+    return;
+  }
   if (e.key === 'Escape' && $('#acts')?.open) { $('#acts').removeAttribute('open'); return; }
   if (e.key === 'Escape' && $('#worked')?.open) { $('#worked').removeAttribute('open'); return; }
   if (e.key === 'Escape' && wfDrag) { wfDrag = null; render(); return; }
@@ -6657,6 +6774,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === ',') go('settings');
   else if (e.key === 'r') state.fluent = !state.fluent;
   else if (e.key === 'w') openToday();
+  else if (e.key === '?' && live && !e.isComposing && !e.target.isContentEditable) openAsk();
   else if (e.key === '/' && live) openSearch();
   else if (e.key === 'n' && live) openStart('');
   else if (att && (e.key === 'j' || e.key === 'k')) {

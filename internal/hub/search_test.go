@@ -66,6 +66,12 @@ func TestSearchKeepsToAFewPlacesInEachSessionAndInAll(t *testing.T) {
 			at := now.Add(time.Duration(s)*time.Hour + time.Duration(m)*time.Minute)
 			h.SetRoster("agent-"+id, []Session{{ID: id, Agent: "agent-" + id, Status: Idle, Title: "Quiet", LastPrompt: "needle " + strconv.Itoa(m), PromptAt: at, ActiveAt: at}})
 		}
+		if s == 0 {
+			hits, more := h.SearchPassages("needle")
+			if len(hits) != sessionHits || !more {
+				t.Fatalf("one session returned %d hits, more %t; want %d and more", len(hits), more, sessionHits)
+			}
+		}
 	}
 	got := h.Search("needle")
 	if len(got) != searchHits {

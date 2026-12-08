@@ -557,12 +557,16 @@ func (e *Enricher) note(ctx context.Context, model string, w hub.Unnoted) (hub.N
 // A server that does not say what is loaded has its model taken when it
 // lists just the one. Either way the server has to answer.
 func (e *Enricher) model(ctx context.Context) (string, error) {
-	l, err := e.list(ctx, e.BaseURL)
+	return e.modelAt(ctx, Config{URL: e.BaseURL, Model: e.Model})
+}
+
+func (e *Enricher) modelAt(ctx context.Context, cfg Config) (string, error) {
+	l, err := e.list(ctx, cfg.URL)
 	if err != nil {
 		return "", err
 	}
-	if e.Model != "" {
-		return e.Model, nil
+	if cfg.Model != "" {
+		return cfg.Model, nil
 	}
 	return l.pick()
 }
@@ -835,13 +839,17 @@ func (e *Enricher) ask(ctx context.Context, model, task, user, name string, sche
 }
 
 type message struct {
-	Content   string `json:"content"`
-	ToolCalls []struct {
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	} `json:"tool_calls"`
+	Content   string     `json:"content"`
+	ToolCalls []toolCall `json:"tool_calls"`
+}
+
+type toolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
 }
 
 // chat sends one chat completion request to the server at base and returns
