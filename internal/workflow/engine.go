@@ -333,8 +333,13 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			return nil
 		}
 		w := k.Workflows[i]
-		if from != nil && !slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.ID == from.Node && n.End == "" && n.Label == from.Label }) {
-			return ErrNodeChanged
+		var boundLane string
+		if from != nil {
+			i := slices.IndexFunc(w.Nodes, func(n kb.Node) bool { return n.ID == from.Node && n.End == "" && n.Label == from.Label })
+			if i < 0 {
+				return ErrNodeChanged
+			}
+			boundLane = w.Nodes[i].Lane
 		}
 		for _, p := range kb.Check(w, k) {
 			if p.Level == kb.ProblemError {
@@ -354,7 +359,9 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 		}
 		var profiles []kb.Profile
 		for _, p := range k.Profiles {
-			if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.Profile == p.ID && (from == nil || n.ID != from.Node) }) {
+			if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool {
+				return w.ProfileFor(n) == p.ID && (from == nil || (n.ID != from.Node && (boundLane == "" || n.Lane != boundLane)))
+			}) {
 				profiles = append(profiles, p)
 			}
 		}

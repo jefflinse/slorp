@@ -773,6 +773,13 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 .wcanvas { position: relative; transform-origin: 0 0; user-select: none; -webkit-user-select: none; background-image: radial-gradient(circle, var(--line) 1.2px, transparent 1.6px); background-size: 22px 22px; }
 .wcanvas.run { margin-top: 0; }
 .wcanvas.panning { cursor: grabbing; }
+.wlane { position: absolute; pointer-events: none; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--sel) 45%, transparent); }
+.wlane header { position: relative; z-index: 1; pointer-events: auto; padding: 10px 12px 0; }
+.wlane header div { display: flex; align-items: center; gap: 5px; }
+.wlane strong, .wlane small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wlane strong { font-size: 13px; line-height: 16px; }
+.wlane small { margin-top: 3px; color: var(--ink2); font-size: 11px; line-height: 14px; }
+.wpanel textarea { width: 100%; resize: vertical; min-height: 65px; padding: 8px 10px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
 .wcanvas > svg { position: absolute; inset: 0; overflow: visible; }
 .wedge { fill: none; stroke: var(--ink3); stroke-width: 1.5; }
 .wedge.warn { stroke: var(--warn); stroke-dasharray: 6 4; }
@@ -824,7 +831,24 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 .wprob { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13px; line-height: 1.45; text-align: left; }
 .wprob .wmark { position: relative; top: 2px; }
 button.wprob:hover { color: var(--accent); }
-.wnew { padding: 12px 18px; }
+.wfprofilemodal fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.wfprofilemodal .pedit { margin: 12px 0 0; padding: 0; border: 0; }
+.wfprofilemodal .card.set { flex-wrap: wrap; }
+.wfprofilemodal .card.set .body { min-width: min(180px, 100%); }
+.wfprofilemodal .card.set :is(input, select, .pick, .seg) { max-width: 100%; }
+.wfprofilemodal .seg { flex-wrap: wrap; }
+.wmode { padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.wmode .seg { display: flex; }
+.wmode button { flex: 1; text-align: center; }
+.wprofiles { padding: 18px; border-bottom: 1px solid var(--line); }
+.wprofiles .gline { margin: 7px 0 12px; padding: 0; }
+.wprofile { width: 100%; display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 8px 10px; text-align: left; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); cursor: grab; }
+.wprofile:hover { border-color: var(--ink3); }
+.wprofiletext { flex: 1; min-width: 0; }
+.wprofiletext :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wprofiletext small, .wgrip { color: var(--ink3); }
+.wprofiles > .btn { display: inline-flex; align-items: center; gap: 6px; margin-top: 5px; }
+.wnew { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 18px; }
 :is(.wnew, .wempty) .btn { display: inline-flex; align-items: center; gap: 6px; }
 .kbnav button .wmark { margin-right: 6px; vertical-align: -2px; }
 /* A run on the canvas: what it holds marked in the accent, each card's status beneath its profile, and the panel's
@@ -1169,9 +1193,13 @@ const nav = () => VIEWS.filter(v => viewOn(v) && v !== 'settings' && v !== 'log'
 const VIEW_NAMES = { pulls: 'PRs' };
 const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, phraseSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
   handled: {}, moved: {}, sessMoved: {}, extra: [], arrived: {}, collapsed: {}, left: {}, showHandled: false, variant: {}, rawOpen: {},
-  actSel: null, pullSel: null, journalSel: null, wfSel: null, wfRun: null, wfPick: null, wfZoom: {}, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
+  actSel: null, pullSel: null, journalSel: null, wfMode: 'editor', wfSel: null, wfRun: null, wfPick: null, wfZoom: {}, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
 let state = fresh();
-try { Object.assign(state, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* storage unavailable: run in memory */ }
+try {
+  const kept = JSON.parse(localStorage.getItem(KEY) || '{}');
+  Object.assign(state, kept);
+  if (!kept.wfMode && kept.wfRun) state.wfMode = 'runs';
+} catch (e) { /* storage unavailable: run in memory */ }
 /* The view a name leads to, whether it is one or what one used to be called. */
 const viewNamed = v => viewOn(v) ? v : { activity: 'sessions', attention: 'home' }[v];
 state.view = viewNamed(state.view) || 'home';
@@ -1304,7 +1332,7 @@ function resolve(id, how, note, opts = {}) {
 }
 
 /* What is selected in each view, kept with a history entry so Back restores it. */
-const place = () => ({ sel: state.sel, effortSel: state.effortSel, kbSel: state.kbSel, actSel: state.actSel, setSel: state.setSel, pullSel: state.pullSel, journalSel: state.journalSel, wfSel: state.wfSel, wfRun: state.wfRun });
+const place = () => ({ sel: state.sel, effortSel: state.effortSel, kbSel: state.kbSel, actSel: state.actSel, setSel: state.setSel, pullSel: state.pullSel, journalSel: state.journalSel, wfMode: state.wfMode, wfSel: state.wfSel, wfRun: state.wfRun });
 
 function go(view) {
   if (view === state.view) return;
@@ -1676,6 +1704,11 @@ function openAsk(opener = document.activeElement) {
   modalFocus = askReveal = true;
 }
 function closeModal() {
+  if (modal === 'wfProfile') {
+    if (wfProfileSaving) return;
+    wfProfileDraft = null;
+    wfFocus = ['[data-act="wfNewProfile"]'];
+  }
   if (modal === 'ask') {
     askReturn = askOpener;
     askOpener = null;
@@ -2691,7 +2724,7 @@ async function refresh(force) {
     knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
     problems = data.problems || {};
     runs = Array.isArray(data.runs) ? data.runs : [];
-    if (runOf(runAwait)) { Object.assign(state, { wfRun: runAwait, wfSel: runOf(runAwait).graph.id, wfPick: null }); runAwait = null; }
+    if (runOf(runAwait)) { Object.assign(state, { wfRun: runAwait, wfMode: 'runs' }); runAwait = null; }
     settleWorkflows(read);
     adoptStartDefaults();
     integrations = data.integrations || [];
@@ -4265,6 +4298,8 @@ function generalBody() {
    place of a workspace being chosen. */
 let profileDirTyping = false, adopting = false;
 const profileById = id => knowledge.profiles.find(p => p.id === id);
+let wfProfileDraft = null, wfProfileSaving = false, wfProfileError = '';
+const profileBeingEdited = id => id ? profileById(id) : wfProfileDraft;
 const defaultProfile = () => knowledge.profiles.find(p => p.default);
 const serviceSaid = err => toast(err instanceof TypeError ? 'Could not reach the Slorp service' : `That did not work: ${err.message}`);
 /* Changes a profile, here at once and then in the service, which is told only what changed, and says why when
@@ -4273,6 +4308,7 @@ const serviceSaid = err => toast(err instanceof TypeError ? 'Could not reach the
 function setProfile(p, changes) {
   if (untaken(changes).length) { toast(OLDER_PERMISSIONS); return; }
   Object.assign(p, changes);
+  if (p === wfProfileDraft) return;
   if (changes.default) for (const o of knowledge.profiles) o.default = o === p;
   const id = p.id;
   written(true);
@@ -4285,15 +4321,46 @@ function setProfile(p, changes) {
       refresh(true);
     });
 }
-/* Adds a profile and opens it to be edited. */
+async function createProfile(profile) {
+  if (untaken(profile).length) throw new Error(OLDER_PERMISSIONS);
+  const res = await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ engine: 'claude', thinking: true, ...profile }) });
+  if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+  return (await res.json()).id;
+}
+/* Adds a profile in Settings and opens it to be edited. */
 function addProfile(profile, done) {
-  return fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ engine: 'claude', thinking: true, ...profile }) })
-    .then(async res => {
-      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
-      state.profileSel = (await res.json()).id; profileDirTyping = false; save();
-      if (done) done();
-      refresh(true);
-    }).catch(serviceSaid);
+  return createProfile(profile).then(id => {
+    state.profileSel = id; profileDirTyping = false; save();
+    if (done) done();
+    refresh(true);
+  }).catch(serviceSaid);
+}
+function wfProfileModal() {
+  return `<div class="veil"><div class="modal wfprofilemodal" data-act="noop" role="dialog" aria-modal="true" aria-labelledby="wf-profile-title">
+    <h2 id="wf-profile-title">New Session Profile</h2>
+    <form data-form="wfProfile"><fieldset ${wfProfileSaving ? 'disabled' : ''}>${profileEdit(wfProfileDraft)}
+      ${wfProfileError ? `<p role="alert">${esc(wfProfileError)}</p>` : ''}
+      <div class="mfoot"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go">${wfProfileSaving ? 'Creating…' : 'Create Profile'}</button></div>
+    </fieldset></form></div></div>`;
+}
+async function saveWorkflowProfile() {
+  if (wfProfileSaving || !wfProfileDraft) return;
+  const profile = { ...wfProfileDraft };
+  delete profile.id;
+  wfProfileSaving = true;
+  wfProfileError = '';
+  render();
+  try {
+    const made = await createProfile(profile);
+    await refresh(true);
+    modal = wfProfileDraft = null;
+    wfFocus = [`[data-act="wfAddProfileNode"][data-id="${CSS.escape(made)}"]`];
+  } catch (err) {
+    wfProfileError = err instanceof TypeError ? 'Could not reach the Slorp service' : err.message;
+  } finally {
+    wfProfileSaving = false;
+    render();
+  }
 }
 /* Carries the New Session defaults this browser kept before there were profiles into a default profile, once,
    where the service has no profiles yet and the defaults say anything. */
@@ -4311,16 +4378,23 @@ function adoptStartDefaults() {
   fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Default', default: true, ...kept }) })
     .then(res => { if (res.ok || res.status === 400) { forget(); refresh(true); } }).catch(() => {});
 }
+function profileEffort(p) {
+  if (p.engine === 'local') return p.thinking ? 'thinking' : 'no thinking';
+  if (p.engine === 'opencode') return p.opencodeVariant;
+  if (p.engine === 'codex') return p.codexEffort && `${p.codexEffort} reasoning`;
+  const level = START_EFFORTS.find(([v]) => v && v === p.effortLevel)?.[1];
+  return level && `${level.toLowerCase()} effort`;
+}
 /* What a profile sets, in a few words: what it runs on and how, then where, under which effort and in which
    role. */
 function profileSays(p) {
   const named = (list, v) => v && list.find(([id]) => id === v)?.[1];
   const e = openEfforts().find(x => x.id === p.effort), r = knowledge.roles.find(x => x.id === p.role), w = p.dir && workspaceAt(p.dir);
   const says = (v, takes) => takes() && v && PERMISSION_SAYS[v];
-  const runs = p.engine === 'local' ? [localName() || 'Local model', p.thinking ? 'thinking' : 'no thinking', p.temperature != null && `temperature ${p.temperature}`, says(p.permissionMode, takesModes)]
-    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, p.opencodeVariant]
-    : p.engine === 'codex' ? ['Codex', p.codexModel, p.codexEffort && `${p.codexEffort} reasoning`, says(p.codexSandbox, takesSandbox), says(p.codexApprovals, takesSandbox)]
-    : ['Claude Code', named(START_MODELS, p.model), named(START_EFFORTS, p.effortLevel) && `${named(START_EFFORTS, p.effortLevel).toLowerCase()} effort`, says(p.permissionMode, takesModes)];
+  const runs = p.engine === 'local' ? [localName() || 'Local model', profileEffort(p), p.temperature != null && `temperature ${p.temperature}`, says(p.permissionMode, takesModes)]
+    : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, profileEffort(p)]
+    : p.engine === 'codex' ? ['Codex', p.codexModel, profileEffort(p), says(p.codexSandbox, takesSandbox), says(p.codexApprovals, takesSandbox)]
+    : ['Claude Code', named(START_MODELS, p.model), profileEffort(p), says(p.permissionMode, takesModes)];
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -4333,10 +4407,10 @@ function profileEdit(p) {
   const pick = (key, about, options, off = []) => `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="${about}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (p[key] || '') ? 'selected' : ''} ${off.includes(v) ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const perm = (name, key, options, off) => setting(name, PERMISSION_HELP[key][p[key] || ''] || '', pick(key, `Profile ${name.toLowerCase()}`, options, off));
   const older = `<div class="none">${OLDER_PERMISSIONS}</div>`;
-  const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
+  const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button type="button" class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
   const onOff = (key, about) => seg(key, p[key] ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], about);
   return `<div class="pedit">
-    ${setting('Name', 'What the profile is called where it is chosen.', `<input data-change="profileSet" ${at} data-key="name" data-keep="profile-${p.id}-name" value="${esc(p.name)}" maxlength="60" required autocomplete="off" aria-label="Profile name">`)}
+    ${setting('Name', 'What the profile is called where it is chosen.', `<input data-change="profileSet" ${at} data-key="name" data-keep="profile-${p.id}-name" value="${esc(p.name)}" maxlength="60" required autocomplete="off" aria-label="Profile name" ${p === wfProfileDraft ? 'data-first' : ''}>`)}
     ${setting('Default', 'Whether the New Session dialog opens with this profile. Only one profile is the default.', onOff('default', 'Default profile'))}
     ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ...(capabilities.codex ? [['codex', 'Codex']] : []), ['local', local || 'Local Model']], 'What a session runs on'))}
     ${setting('Directory', 'Where a session starts, unless it is started from an effort that has a directory of its own. Left open, it is chosen when the session is started.', knowledge.workspaces.length
@@ -4379,17 +4453,55 @@ function profileOpenCode(p, at) {
     + `<div class="none" role="status">${c.loading ? 'Loading what OpenCode offers…' : c.error ? `${esc(c.error)} <button type="button" class="btn" data-act="profileCatalogRetry" data-dir="${esc(dir)}">Retry Launch Options</button>`
       : `These are what OpenCode offers in ${p.dir ? `<span class="mono">${esc(dir)}</span>` : 'your home directory'}. A session started elsewhere may be offered others.`}</div>`;
 }
+const importButton = '<button class="btn" type="button" data-act="definitionsImport">Import Definitions…</button>';
+function exportButton(kind, id, label = 'Export') {
+  const saving = kind === 'workflow' ? wfLocal[id] : kind === 'all' && Object.keys(wfLocal).length;
+  return `<button class="btn" type="button" data-act="definitionsExport" data-kind="${kind}" data-id="${esc(id)}" ${saving ? 'disabled title="Saving workflow changes"' : ''}>${label}</button>`;
+}
+async function exportDefinitions(kind, id) {
+  try {
+    const res = await fetch('/api/definitions/export?' + new URLSearchParams({ kind, id }));
+    if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement('a');
+    const name = ({ workflow: workflowOf(id), profile: profileById(id), handoff: handoffById(id) })[kind]?.name || 'definitions';
+    link.href = url;
+    link.download = (name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || kind) + '.slorp.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) { serviceSaid(err); }
+}
+function chooseDefinitions() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      const res = await fetch('/api/definitions/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file });
+      if (!res.ok) throw new Error((await res.text()).trim() || res.status);
+      const result = await res.json();
+      await refresh(true);
+      if (result.workflow && state.view === 'workflows' && state.wfMode === 'editor') {
+        state.wfSel = result.workflow; state.wfPick = null; save(); render();
+      }
+      toast(`Imported ${plural(result.added, 'definition')}. Reused ${result.reused}.`);
+    } catch (err) { serviceSaid(err); }
+  };
+  input.click();
+}
 function profilesBody() {
   if (!profileById(state.profileSel)) state.profileSel = null;
   const cards = knowledge.profiles.map(p => {
     const open = state.profileSel === p.id;
     return `<div class="card profile"><span class="glyph">${esc(p.name[0].toUpperCase())}</span>
       <div class="body"><div class="nm">${esc(p.name)}${p.default ? ' <span class="tag whenever">Default</span>' : ''}${profileMark(p)}</div>${profileSays(p)}</div>
-      <span class="does"><button class="btn" data-act="profileSel" data-id="${p.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button><button class="btn" data-act="startFrom" data-id="${p.id}">New Session</button></span>
+      <span class="does"><button class="btn" data-act="profileSel" data-id="${p.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button><button class="btn" data-act="startFrom" data-id="${p.id}">New Session</button>${exportButton('profile', p.id)}</span>
       <button class="x" data-act="profileRemove" data-id="${p.id}" title="Remove" aria-label="Remove">×</button></div>${open ? profileEdit(p) : ''}`;
   }).join('');
   return `${cards || '<div class="none">No profiles yet. Without one, the New Session dialog opens with nothing chosen.</div>'}
-    <form class="add" data-form="profiles"><input name="name" data-keep="profiles-name" placeholder="Name, such as Reviews" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Profile</button></form>`;
+    <form class="add" data-form="profiles"><input name="name" data-keep="profiles-name" placeholder="Name, such as Reviews" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Profile</button>${importButton}</form>`;
 }
 
 /* The handoffs: messages that carry what one session last said to another. What a handoff's text names between
@@ -4433,11 +4545,11 @@ function handoffsBody() {
     const open = state.handoffSel === h.id;
     return `<div class="card profile" data-handoff="${h.id}"><span class="glyph">${esc(h.name[0].toUpperCase())}</span>
       <div class="body"><div class="nm">${esc(h.name)}</div><div class="why">${esc(clip(h.text.replace(/\s+/g, ' '), 150))}</div></div>
-      <span class="does"><button class="btn" data-act="handoffSel" data-id="${h.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button></span>
+      <span class="does"><button class="btn" data-act="handoffSel" data-id="${h.id}" aria-expanded="${open}">${open ? 'Done' : 'Edit'}</button>${exportButton('handoff', h.id)}</span>
       <button class="x" data-act="handoffRemove" data-id="${h.id}" title="Remove" aria-label="Remove">×</button></div>${open ? handoffForm(h) : ''}`;
   }).join('');
   return `${cards || '<div class="none">No handoffs yet. Without one, Send To sends a response just as it was written, unless you change it first.</div>'}
-    <form class="add" data-form="handoffs"><input name="name" data-keep="handoffs-name" placeholder="Name, such as Review Request" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Handoff</button></form>`;
+    <form class="add" data-form="handoffs"><input name="name" data-keep="handoffs-name" placeholder="Name, such as Review Request" maxlength="60" required autocomplete="off" aria-label="Name"><button class="btn go">Add Handoff</button>${importButton}</form>`;
 }
 
 /* The phrases: lines of text a handoff asks a session to end its response with, each named in a handoff's text
@@ -4487,8 +4599,9 @@ function phrasesBody() {
    every position is kept. The canvas is zoomed in these steps, Fit leaves the margin round what it shows, and the pane
    scrolls past the canvas's bottom by the room the buttons over it take, their height and their distance from the edge. */
 const WF_W = 4000, WF_H = 2400, NODE_W = 196, NODE_H = 72, END_W = 168, END_H = 52, CHIP_H = 22, CHIP_MAX = 380;
+const WF_LANE_HEADER = 56;
 const WF_ZOOMS = [0.2, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5], WF_FIT_MARGIN = 56, WF_ROOM = 64;
-const WF_LEDE = 'A workflow is sessions joined by handoffs. Each node starts a session from a profile, and each edge carries what one session last said on to another, wrapped in a handoff, always or only when the response ends with a phrase. An edge goes on its own so many times, and then asks you or stops.';
+const WF_LEDE = 'A workflow is sessions joined by handoffs. Steps in a lane share one session started from its profile, and each edge carries what one session last said on to another, wrapped in a handoff, always or only when the response ends with a phrase. An edge goes on its own so many times, and then asks you or stops.';
 /* What the check says of each workflow, by its id, as the service last said. */
 let problems = {};
 /* The workflows changed here, by id, each drawn in place of the service's copy until a read of the service begun
@@ -4514,14 +4627,40 @@ const wfNodeId = () => 'n' + crypto.randomUUID().replaceAll('-', '').slice(0, 16
 const wfNewId = (prefix, list) => { let i = list.length + 1; while (list.some(x => x.id === prefix + i)) i++; return prefix + i; };
 const wfInt = (v, most) => Math.max(0, Math.min(most, Math.round(+v) || 0));
 /* How far a workflow's canvas is zoomed, kept in the browser and not in the workflow: 1 where it never was. A run's is its workflow's. */
+const wfCanvasId = () => state.wfMode === 'runs' ? runOf(state.wfRun)?.graph.id : state.wfSel;
 const wfZoomOf = id => state.wfZoom[id] || 1;
 /* The size of a node's card, which is smaller for an end. */
 const wfSize = n => n?.end ? { w: END_W, h: END_H } : { w: NODE_W, h: NODE_H };
-const wfClamp = (x, y, n) => { const s = wfSize(n); return { x: Math.max(0, Math.min(WF_W - s.w, Math.round(x))), y: Math.max(0, Math.min(WF_H - s.h, Math.round(y))) }; };
+const wfClamp = (x, y, n) => { const s = wfSize(n); return { x: Math.max(0, Math.min(WF_W - s.w, Math.round(x))), y: Math.max(n?.lane ? WF_LANE_HEADER : 0, Math.min(WF_H - s.h, Math.round(y))) }; };
 /* Where a node's card is: where it is being dragged to, or where it is kept. */
-const wfAt = n => wfDrag?.node === n.id ? wfClamp(wfDrag.x, wfDrag.y, n) : wfClamp(n.x, n.y, n);
+const wfAt = n => wfDrag?.positions?.[n.id] || wfClamp(n.x, n.y, n);
 const wfCentre = n => { const p = wfAt(n), s = wfSize(n); return { x: p.x + s.w / 2, y: p.y + s.h / 2, w: s.w, h: s.h }; };
 const wfLabel = n => n?.label || 'Unnamed Node';
+const wfLane = (w, id) => id && w.lanes?.find(lane => lane.id === id);
+const wfStepName = (w, n) => [wfLane(w, n?.lane)?.name, wfLabel(n)].filter(Boolean).join(' · ');
+const wfProfileId = (w, n) => wfLane(w, n.lane)?.profile || n.profile;
+function wfSessionOf(run, step) {
+  if (!step) return '';
+  if (!step.lane) return run.nodes[step.id]?.session;
+  const owner = run.graph.nodes.find(n => n.lane === step.lane && run.nodes[n.id]?.session);
+  return owner && run.nodes[owner.id].session;
+}
+function wfBounds(nodes, inLane) {
+  const boxes = nodes.map(n => ({ ...wfAt(n), ...wfSize(n) }));
+  const pad = inLane ? 12 : 0;
+  return {
+    left: Math.min(...boxes.map(p => p.x)) - pad,
+    top: Math.min(...boxes.map(p => p.y)) - (inLane ? WF_LANE_HEADER : 0),
+    right: Math.max(...boxes.map(p => p.x + p.w)) + pad,
+    bottom: Math.max(...boxes.map(p => p.y + p.h)) + pad,
+  };
+}
+function wfLaneBounds(w, lane) {
+  const steps = w.nodes.filter(n => n.lane === lane.id);
+  if (!steps.length) return '';
+  const { left, top, right, bottom } = wfBounds(steps, true);
+  return `left:${left}px;top:${top}px;width:${right - left}px;height:${bottom - top}px`;
+}
 /* What an end is, in a word, and its mark: a tick for success and a cross for failure. */
 const wfEndKind = n => n.end === 'failure' ? 'Failure' : 'Success';
 const wfEndMark = n => `<i class="wk" aria-hidden="true">${n.end === 'failure' ? '✕' : '✓'}</i>`;
@@ -4529,6 +4668,18 @@ const wfThing = pick => `#wf${pick.kind === 'node' ? 'n' : 'c'}-${CSS.escape(pic
 /* What a profile runs on, and the model where it names one. */
 const profileOn = p => p.engine === 'local' ? [localName() || 'Local model'] : [KINDS[p.engine] || KINDS.claude,
   p.engine === 'opencode' ? p.opencodeModel : p.engine === 'codex' ? p.codexModel : START_MODELS.find(([v]) => v && v === p.model)?.[1]].filter(Boolean);
+function wfLaneHeader(w, lane, run) {
+  const profile = (run ? run.profiles : knowledge.profiles).find(p => p.id === lane.profile);
+  const owner = run && w.nodes.filter(n => n.lane === lane.id).map(n => run.nodes[n.id]).find(n => n?.bound);
+  let details = lane.profile ? 'Its profile is gone' : 'No profile';
+  if (owner) {
+    const session = live.find(s => s.id === owner.session) || archive.find(s => s.id === owner.session);
+    details = `Your session · ${session?.label || owner.name || 'gone'}`;
+  } else if (profile) {
+    details = [...profileOn(profile), profileEffort(profile)].filter(Boolean).join(' · ');
+  }
+  return `<header><div><strong title="${esc(lane.name)}">${esc(lane.name)}</strong>${profileMark(owner ? null : profile)}</div><small title="${esc(details)}">${esc(details)}</small></header>`;
+}
 /* What an edge's chip says: its handoff, the phrase it waits on, and how often it goes on its own before it asks or
    stops; in a run, from the run's own copies, and how often it has gone against that. An edge into an end says
    its closing handoff where it has one, and its phrase or Always. */
@@ -4626,11 +4777,11 @@ function wfCanvas(w, run) {
   }).join('');
   const cards = w.nodes.map(n => {
     if (run) return wfRunCard(run, n, heldOn('node', n.id));
-    const p = wfAt(n), mine = about('node', n.id), level = wfLevel(mine), sel = picked('node', n.id), prof = profileById(n.profile);
+    const p = wfAt(n), mine = about('node', n.id), level = wfLevel(mine), sel = picked('node', n.id), prof = !n.lane && profileById(n.profile);
     if (n.end) return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm">${wfEndKind(n)}</span></button>`;
     const runs = prof ? profileOn(prof).join(' · ') : n.profile ? 'Its profile is gone' : 'No profile';
     const tags = (n.id === w.entry ? '<span class="tag entry">Entry</span>' : '') + (n.gather ? '<span class="tag whenever">Gathers</span>' : '');
-    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(prof)}${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
+    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(prof)}${wfMark(level, mine.map(x => x.text).join(' '))}</span>${n.lane ? '' : `<span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>`}${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
   }).join('');
   const chips = drawn.map(e => {
     const mine = about('edge', e.id), sel = picked('edge', e.id), text = wfChipText(e, run, w), where = `left:${g[e.id].x}px;top:${g[e.id].y}px`, title = `${named(e.from)} to ${named(e.to)}: ${text}`;
@@ -4641,8 +4792,9 @@ function wfCanvas(w, run) {
     }
     return `<button id="wfc-${esc(e.id)}" class="wchip ${wfLevel(mine)} ${sel ? 'sel' : ''}" data-act="wfEdge" data-id="${esc(e.id)}" style="${where}" title="${esc(title)}" aria-pressed="${sel}">${wfMark(wfLevel(mine), mine.map(x => x.text).join(' '))}${esc(text)}</button>`;
   }).join('');
+  const lanes = (w.lanes || []).map(lane => `<div class="wlane" id="wfl-${esc(lane.id)}" style="${wfLaneBounds(w, lane)}">${wfLaneHeader(w, lane, run)}</div>`).join('');
   const z = wfZoomOf(w.id);
-  return `<div class="wsize" style="width:${WF_W * z}px;height:${WF_H * z + WF_ROOM}px"><div class="wcanvas ${run ? 'run' : ''} ${wfPan?.moved && !wfPan.done ? 'panning' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px${z === 1 ? '' : `;transform:scale(${z})`}"><svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div></div>`;
+  return `<div class="wsize" style="width:${WF_W * z}px;height:${WF_H * z + WF_ROOM}px"><div class="wcanvas ${run ? 'run' : ''} ${wfPan?.moved && !wfPan.done ? 'panning' : ''}" id="wfcanvas" style="width:${WF_W}px;height:${WF_H}px${z === 1 ? '' : `;transform:scale(${z})`}">${lanes}<svg width="${WF_W}" height="${WF_H}" ${run ? '' : 'data-act="wfPick"'} aria-hidden="true"><defs>${markers}</defs>${paths}<path id="wfband" d="${run ? '' : wfBand(w)}" marker-end="url(#wfm-band)"/></svg>${cards}${chips}</div></div>`;
 }
 /* The buttons over a corner of the canvas's pane: zoom out, how far it is zoomed, which returns it to 100%, zoom in,
    Fit and, on a workflow and not a run, Arrange. */
@@ -4653,7 +4805,7 @@ function wfBar(w, run) {
     <button class="btn" data-act="wfZoom" data-to="reset" title="Back to 100%" aria-label="${pct}%, Back to 100%">${pct}%</button>
     <button class="btn" data-act="wfZoom" data-to="in" title="Zoom In" aria-label="Zoom In">+</button>
     <button class="btn" data-act="wfFit" title="Show every card">Fit</button>
-    ${run ? '' : `<button class="btn" data-act="wfArrange" ${w.nodes.length < 2 ? 'disabled title="Needs two nodes"' : 'title="Place every node, left to right from the entry"'}>Arrange</button>`}</div>`;
+    ${run ? '' : `<button class="btn" data-act="wfArrange" ${w.nodes.length < 2 ? 'disabled title="Needs two nodes"' : w.lanes?.length ? 'title="Group steps by session lane"' : 'title="Place every node, left to right from the entry"'}>Arrange</button>`}</div>`;
 }
 /* Sets where the cards, curves and chips of the workflow shown are, as the canvas would draw them, without drawing the page. */
 function wfPlace() {
@@ -4663,6 +4815,7 @@ function wfPlace() {
     const el = at(`wfn-${n.id}`), p = wfAt(n);
     if (el) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; el.classList.toggle('drop', wfDrag?.over === n.id && !!wfDrag.moved); }
   }
+  for (const lane of w.lanes || []) at(`wfl-${lane.id}`)?.setAttribute('style', wfLaneBounds(w, lane));
   for (const [id, e] of Object.entries(g)) {
     at(`wfe-${id}`)?.setAttribute('d', e.d);
     const chip = at(`wfc-${id}`);
@@ -4698,15 +4851,18 @@ function wfPanel(w) {
       <span><button class="btn" data-act="wfNodeRemove" ${at}>Remove End</button></span>`;
   }
   if (n) {
-    const at = `data-id="${esc(n.id)}"`;
-    return `${back}<div class="label">Node</div>
+    const at = `data-id="${esc(n.id)}"`, lane = wfLane(w, n.lane);
+    return `${back}${lane ? `<div class="label">Session lane</div>
+      <label><span>Lane name</span><input data-change="wfLaneSet" data-id="${esc(lane.id)}" data-key="name" data-keep="wf-${esc(w.id)}-lane-${esc(lane.id)}" value="${esc(lane.name)}" required maxlength="80"></label>
+      <label><span>Session Profile</span><select class="btn" data-change="wfLaneSet" data-id="${esc(lane.id)}" data-key="profile">${wfOptions('No Profile', knowledge.profiles, lane.profile)}</select></label>
+      <span><button class="btn" data-act="wfAddStep" ${at}>${ICONS.plus}Add Step</button></span><div class="label">Step</div>` : '<div class="label">Node</div>'}
       <label><span>Label</span><input data-change="wfNodeSet" ${at} data-key="label" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-label" value="${esc(n.label)}" maxlength="80" placeholder="Such as Reviewer" autocomplete="off"></label>
-      <label><span>Profile <i>what its session starts on</i></span><select class="btn" data-change="wfNodeSet" ${at} data-key="profile">${wfOptions('No Profile', knowledge.profiles, n.profile, p => `${p.name}${p.default ? ' (default)' : ''}`)}</select></label>
+      ${lane ? `<label><span>Step instructions</span><textarea data-change="wfNodeSet" ${at} data-key="instructions" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-instructions" placeholder="What should this session do on this step?">${esc(n.instructions || '')}</textarea></label>` : `<label><span>Profile <i>what its session starts on</i></span><select class="btn" data-change="wfNodeSet" ${at} data-key="profile">${wfOptions('No Profile', knowledge.profiles, n.profile, p => `${p.name}${p.default ? ' (default)' : ''}`)}</select></label><span><button class="btn" data-act="wfAddStep" ${at}>${ICONS.plus}Add Step in This Session</button></span>`}
       <div class="field"><span>Entry <i>where a run's input goes; a workflow has one</i></span>${wfSeg('wfNodeTo', n.id, 'entry', w.entry === n.id ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Entry')}</div>
       <div class="field"><span>Gathers <i>waits for all that is on its way to it, and takes it as one message</i></span>${wfSeg('wfNodeTo', n.id, 'gather', n.gather ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Gathers')}</div>
-      <select class="btn" data-change="wfLink" ${at} aria-label="Add Handoff To"><option value="" selected disabled>Add Handoff To…</option>${w.nodes.map(x => `<option value="${esc(x.id)}">${esc(wfLabel(x))}${x.id === n.id ? ' (itself)' : ''}</option>`).join('')}</select>
+      <select class="btn" data-change="wfLink" ${at} aria-label="Add Handoff To"><option value="" selected disabled>Add Handoff To…</option>${w.nodes.map(x => `<option value="${esc(x.id)}">${esc(wfStepName(w, x))}${x.id === n.id ? ' (itself)' : ''}</option>`).join('')}</select>
       ${wfProblemList(w, { kind: 'node', id: n.id })}
-      <span><button class="btn" data-act="wfNodeRemove" ${at}>Remove Node</button></span>`;
+      <span><button class="btn" data-act="wfNodeRemove" ${at}>Remove ${lane ? 'Step' : 'Node'}</button></span>`;
   }
   if (e) {
     const at = `data-id="${esc(e.id)}"`, h = handoffById(e.handoff), from = wfLabel(w.nodes.find(x => x.id === e.from)), closing = w.nodes.find(x => x.id === e.to)?.end;
@@ -4728,37 +4884,53 @@ function wfPanel(w) {
     <label><span>Ceiling <i>handoffs a run sends before it asks; empty is 50</i></span><input type="number" min="0" max="500" step="1" ${set} data-key="ceiling" data-keep="wf-${esc(w.id)}-ceiling" value="${w.ceiling || ''}" placeholder="50"></label>
     <span class="bar"><button class="btn" data-act="wfAddNode">${ICONS.plus}Add Node</button><button class="btn" data-act="wfAddEnd">${ICONS.plus}Add End</button></span>
     <div class="label">Problems</div>${wfProblemList(w)}
-    <span><button class="btn" data-act="wfRemove">Remove Workflow</button></span>`;
+    <span class="bar">${exportButton('workflow', w.id, 'Export Workflow')}<button class="btn" data-act="wfRemove">Remove Workflow</button></span>`;
 }
-/* What the left of the view lists, top to bottom: each workflow and under it its runs, the latest first and the
-   first few unless all are asked for, then the runs of workflows since removed under the name each had. */
+/* The run browser groups snapshots by workflow, including workflows since removed. */
 const RUNS_SHOWN = 5;
 function wfEntries() {
-  const all = workflows(), out = [], of = {};
-  for (const r of runs) (of[r.graph?.id] ||= []).push(r);
-  const add = (id, list) => {
-    const all = state.expanded['wfruns:' + id], cut = list.length > RUNS_SHOWN;
-    list.forEach((r, i) => { if (all || i < RUNS_SHOWN || r.id === state.wfRun) out.push(['r', r.id, r]); });
-    if (cut) out.push(['more', id, list.length]);
-  };
-  for (const w of all) { out.push(['w', w.id, w]); add(w.id, of[w.id] || []); }
-  for (const [id, list] of Object.entries(of)) if (!all.some(w => w.id === id)) { out.push(['gone', id, list[0].graph]); add(id, list); }
+  if (state.wfMode !== 'runs') return workflows().map(w => ['w', w.id, w]);
+  const out = [], groups = new Map();
+  for (const r of runs) {
+    if (!groups.has(r.graph.id)) groups.set(r.graph.id, []);
+    groups.get(r.graph.id).push(r);
+  }
+  for (const [id, list] of groups) {
+    const saved = workflowOf(id), expanded = state.expanded['wfruns:' + id];
+    out.push([saved ? 'group' : 'gone', id, saved || list[0].graph]);
+    list.forEach((r, i) => { if (expanded || i < RUNS_SHOWN || r.id === state.wfRun) out.push(['r', r.id, r]); });
+    if (list.length > RUNS_SHOWN) out.push(['more', id, list.length]);
+  }
   return out;
+}
+function wfPalette() {
+  const cards = knowledge.profiles.map(p => `<button class="wprofile" data-act="wfAddProfileNode" data-id="${esc(p.id)}" draggable="true" title="Add ${esc(p.name)} to the workflow">
+    <span class="wgrip" aria-hidden="true">⠿</span><span class="wprofiletext"><b>${esc(p.name)}</b><small>${esc(profileOn(p).join(' · '))}</small></span>${profileMark(p)}</button>`).join('');
+  return `<div class="wprofiles"><div class="label">Session Profiles</div>
+    <p class="gline">${cards ? 'Drag or click a profile to add a session lane.' : 'Create a profile to add a session to this workflow.'}</p>
+    ${cards}<button class="btn" data-act="wfNewProfile">${ICONS.plus}New Profile</button></div>`;
 }
 function viewWorkflows() {
   if (!live) return `<div class="full"><div class="pane detail"><div class="inner"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p>
     <div class="none">Workflows are run by the Slorp service, which this demo is not connected to.</div></div></div></div>`;
-  const all = workflows(), run = runOf(state.wfRun);
-  if (!run) state.wfRun = null;
-  if (!run && !all.some(w => w.id === state.wfSel)) { state.wfSel = all[0]?.id || null; state.wfPick = null; }
-  const w = run ? run.graph : workflowOf(state.wfSel), pick = state.wfPick;
-  if (pick && (run || !w?.[pick.kind === 'node' ? 'nodes' : 'edges'].some(x => x.id === pick.id))) state.wfPick = null;
+  const all = workflows(), watching = state.wfMode === 'runs';
+  const run = watching ? runOf(state.wfRun) || runs[0] : null;
+  if (watching) state.wfRun = run?.id || null;
+  if (!all.some(w => w.id === state.wfSel)) { state.wfSel = all[0]?.id || null; state.wfPick = null; }
+  const w = watching ? run?.graph : workflowOf(state.wfSel), pick = state.wfPick;
+  if (!watching && pick && !w?.[pick.kind === 'node' ? 'nodes' : 'edges'].some(x => x.id === pick.id)) state.wfPick = null;
+  const modes = `<div class="wmode"><div class="seg" role="group" aria-label="Workflow mode">${[['editor', 'Editor'], ['runs', 'Runs']].map(([mode, label]) =>
+    `<button data-act="wfMode" data-to="${mode}" class="${state.wfMode === mode ? 'on' : ''}" aria-pressed="${state.wfMode === mode}">${label}</button>`).join('')}</div></div>`;
   const rows = wfEntries().map(([kind, id, x]) => kind === 'w'
     ? `<button class="${id === state.wfSel && !run ? 'on' : ''}" data-act="wfSel" data-id="${esc(id)}">${esc(x.name)}<span title="${plural(x.nodes.length, 'node')}">${wfMark(wfProblems(x).some(p => p.level === 'error') ? 'err' : '', 'It has errors')}${x.nodes.length}</span></button>`
     : kind === 'r' ? `<button class="wrun ${id === state.wfRun ? 'on' : ''}" data-act="wfRun" data-id="${esc(id)}" title="Began ${esc(wfWhen(x.startedAt, true))}">${esc(wfWhen(x.startedAt))}<span>${wfRunMark(x)}${esc(wfHow(x))}</span></button>`
     : kind === 'more' ? `<button class="wrun wmore" data-act="expand" data-id="wfruns:${esc(id)}" aria-expanded="${!!state.expanded['wfruns:' + id]}">${state.expanded['wfruns:' + id] ? 'Show Fewer Runs' : `Show All ${x} Runs`}</button>`
-    : `<div class="wgone">${esc(x.name)}<span>removed</span></div>`).join('');
-  const list = `<section class="pane list" data-scroll="wf-list"><div class="kbnav"><div class="label">Workflows</div>${rows || '<p class="gline">No workflows yet.</p>'}</div>${w ? `<div class="wnew"><button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button></div>` : ''}</section>`;
+    : `<div class="wgone">${esc(x.name)}${kind === 'gone' ? '<span>removed</span>' : ''}</div>`).join('');
+  const list = `<section class="pane list" data-scroll="wf-list-${state.wfMode}">${modes}
+    ${!watching && w ? wfPalette() : ''}
+    <div class="kbnav"><div class="label">${watching ? 'Workflow Runs' : 'Definitions'}</div>${rows || (!watching ? '<p class="gline">No workflows yet.</p>' : '')}</div>
+    ${!watching ? `<div class="wnew">${w ? `<button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button>` : ''}${importButton}${exportButton('all', '', 'Export All Definitions')}</div>` : ''}</section>`;
+  if (watching && !run) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner"><h1>No runs yet</h1><p class="lede">Start a run from the workflow editor to follow its progress here.</p></div></section></div>`;
   if (!w) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner wempty"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p><button class="btn go" data-act="wfNew">${ICONS.plus}New Workflow</button></div></section></div>`;
   if (run) return `<div class="split narrow">${list}<section class="wf"><div class="wpane">${wfBar(w, run)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
   const on = state.wfPick ? `-${state.wfPick.kind}-${state.wfPick.id}` : '';
@@ -4799,7 +4971,7 @@ function wfRunCard(run, n, held) {
     const got = !!run.reached?.some(x => x.end === n.id), said = got ? 'reached' : 'not reached';
     return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${got ? 'reached' : ''}" data-act="wfResult" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${wfEndKind(n)}, ${said}.`)}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b></span><span class="wm">${wfEndKind(n)} · ${said}</span></button>`;
   }
-  const nr = run.nodes?.[n.id] || { state: 'fresh', entered: 0 }, prof = run.profiles.find(x => x.id === n.profile);
+  const nr = run.nodes?.[n.id] || { state: 'fresh', entered: 0 }, prof = !n.lane && run.profiles.find(x => x.id === n.profile);
   const s = nr.session && live.find(x => x.id === nr.session), gone = !s && nr.session && archive.some(a => a.id === nr.session);
   const [dot, word] = s ? statusOf(s) : gone ? LIVE_STATUS.done : ['', { fresh: 'not started', starting: 'starting', sending: 'sending' }[nr.state] || nr.state];
   const doing = [nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
@@ -4807,7 +4979,7 @@ function wfRunCard(run, n, held) {
   const entered = `${nr.entered || 0}×`, yours = nr.bound && `Your session · ${s?.label || archive.find(a => a.id === nr.session)?.label || 'gone'}`;
   return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : wfAtWork(run).includes(n.id) ? 'live' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} ${nr.bound ? 'Your session, not started by the run. ' : ''}Entered ${plural(nr.entered || 0, 'time')}.`)}">
     <span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(nr.bound ? null : prof)}${stuck ? wfMark('err', stuck[1]) : held.map(wfHeldMark).join('')}<span class="wn" aria-label="Entered ${plural(nr.entered || 0, 'time')}">${entered}</span></span>
-    <span class="wm ${prof || yours ? '' : 'off'}">${esc(yours || (prof ? profileOn(prof).join(' · ') : 'No profile'))}</span><span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
+    ${n.lane ? '' : `<span class="wm ${prof || yours ? '' : 'off'}">${esc(yours || (prof ? profileOn(prof).join(' · ') : 'No profile'))}</span>`}<span class="wr ${stuck ? 'stuck' : ''}">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(line)}</span></button>`;
 }
 /* The nodes a held thing is from and to: for a message that failed, the node it was going to is the second. */
 function heldEnds(r, h) {
@@ -4868,7 +5040,7 @@ function wfResultRow(r, x, i, read) {
     <span class="bar"><button class="btn" data-act="copyText" data-text="${esc(text ?? '')}" ${text != null ? '' : 'disabled'}>Copy</button>${text == null && read.why ? `<button class="btn" data-act="wfResultRead" data-id="${esc(r.id)}">Read It Again</button>` : ''}</span></div>`;
 }
 function wfRunPanel(r) {
-  const w = r.graph, saved = workflowOf(w.id), label = id => wfLabel(w.nodes.find(n => n.id === id)), ended = r.state === 'finished' || r.state === 'stopped';
+  const w = r.graph, saved = workflowOf(w.id), label = id => wfStepName(w, w.nodes.find(n => n.id === id)), ended = r.state === 'finished' || r.state === 'stopped';
   const back = saved ? `<button class="back" data-act="wfSel" data-id="${esc(w.id)}" title="Back to the workflow">‹ ${esc(saved.name)}</button>` : '';
   const out = r.outcome === 'incomplete' ? '<span class="wout">Incomplete</span>' : r.outcome && `<span class="wout ${esc(r.outcome)}">${wfEndMark({ end: r.outcome })}${esc(label(r.end))}</span>`;
   const read = r.reached?.length ? wfResults(r) : null, lost = r.outcome && r.outcome !== 'success' ? (r.lost || []).map(x => wfLost(r, x)).filter(Boolean) : [];
@@ -4888,8 +5060,16 @@ function wfRunPanel(r) {
       <p>This session was yours before the run began, and the run did not start it.${still ? ' It is still at work: the run is stopped, but Slorp did not stop the session.' : ''}</p>
       <span class="bar"><button class="btn" data-act="wfRunNode" data-id="${esc(n.id)}">Open Session</button></span></div>`;
   }).join('');
+  const steps = w.lanes?.length && wfAtWork(r).map(id => {
+    const next = w.edges.filter(e => e.from === id);
+    return `<div class="wheld"><b>${esc(label(id))}</b>${next.map(e => {
+      const phrase = r.phrases.find(p => p.id === e.when);
+      return `<p>${esc(phrase?.text || 'Always')} → ${esc(label(e.to))}</p>`;
+    }).join('')}</div>`;
+  }).join('');
   return `${back}<div class="label">Run</div><h2>${esc(w.name)}</h2>
     <dl class="wfacts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${paused}
+    ${steps ? `<div class="label">Active steps and next handoffs</div>${steps}` : ''}
     ${yours ? `<div class="label">Your Session</div>${yours}` : ''}
     ${read ? `<div class="label">Result</div>${r.reached.map((x, i) => wfResultRow(r, x, i, read)).join('')}` : ''}
     ${lost.length ? `<div class="label">Lost</div><ul class="wlost">${lost.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}
@@ -4901,7 +5081,7 @@ function wfRunPanel(r) {
 function selectRun(id) {
   const r = runOf(id);
   if (!r) return;
-  state.wfRun = id; state.wfSel = r.graph.id; state.wfPick = null;
+  state.wfMode = 'runs'; state.wfRun = id;
   go('workflows');
 }
 /* Goes to what a run's item under Attention is about: a held message opens in the Send To dialog over its run, a
@@ -4966,7 +5146,10 @@ function openHeld(runId, heldId) {
 /* The dialog a run is started from: the workflow, the directory chosen as New Session chooses one, the effort its
    sessions are filed under, its input, whether to start Codex's app server, and what kept the last try from starting. */
 let runDraft = null;
-const wfOnCodex = (w, bound) => w.nodes.some(n => n.id !== bound && profileById(n.profile)?.engine === 'codex');
+const wfOnCodex = (w, bound) => {
+  const lane = bound && w.nodes.find(n => n.id === bound)?.lane;
+  return w.nodes.some(n => n.id !== bound && !(lane && n.lane === lane) && profileById(wfProfileId(w, n))?.engine === 'codex');
+};
 function openRun(w) {
   if (!w) return;
   if (runDraft?.workflow !== w.id || runDraft.from) runDraft = { workflow: w.id, name: w.name, dir: '', typing: false, effort: '', input: '', startRuntime: false, problems: [], sending: false };
@@ -5012,7 +5195,7 @@ function runModal() {
       <label><span>File Under <i>its sessions</i></span><select class="btn" name="effort">${efforts.map(([id, name]) => `<option value="${esc(id)}" ${id === d.effort ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
       ${wfOnCodex(w, d.from?.node) && !codexRunning() ? `<label class="wide tick"><input type="checkbox" name="startRuntime" ${d.startRuntime ? 'checked' : ''}><span>Start Codex's app server. A node of this workflow runs on Codex, which is not running. Started from here, Slorp is the first to connect to it, so every session on it, terminals opened later included, carries Slorp's name until it restarts.</span></label>` : ''}
       ${d.problems.length ? `<div class="none wide" role="alert"><b>It did not start:</b><ul class="wwhy">${d.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
-      <div class="mfoot wide"><span>${d.from ? 'Each other node' : 'Each node'} starts a session in this directory when a message first reaches it.</span>
+      <div class="mfoot wide"><span>${w.lanes?.length ? 'Steps in a lane share one session in this directory. Each lane starts on its first handoff or input, unless it already has your session.' : (d.from ? 'Each other node' : 'Each node') + ' starts a session in this directory when a message first reaches it.'}</span>
         <span class="bar"><button type="button" class="btn" data-act="modalClose">Cancel</button><button class="btn go" ${d.sending ? 'disabled' : ''}>${d.sending ? 'Starting…' : 'Start Run'}</button></span></div>
     </form>
   </div></div>`;
@@ -5038,7 +5221,7 @@ function startRun() {
       }
       if (!res.ok) throw new Error((await res.text()).trim() || res.status);
       runAwait = (await res.json()).id;
-      if (state.view !== 'workflows') { state.wfSel = d.workflow; state.wfRun = null; go('workflows'); }
+      if (state.view !== 'workflows') { state.wfSel = d.workflow; state.wfPick = null; state.wfMode = 'runs'; go('workflows'); }
       if (runDraft === d) runDraft = null;
       if (modal === 'run') modal = null;
       toast('The run has begun');
@@ -5100,7 +5283,7 @@ function addWorkflow() {
     .then(made => {
       knowledge.workflows = [...(knowledge.workflows || []), { ...w, id: made.id }];
       problems[made.id] = made.problems || [];
-      state.wfSel = made.id; state.wfPick = null; save();
+      state.wfMode = 'editor'; state.wfSel = made.id; state.wfPick = null; save();
       wfFocus = [`[data-keep="wf-${CSS.escape(made.id)}-name"]`, true];
       render();
     })
@@ -5142,6 +5325,21 @@ const WF_MARGIN = 60;
    the labels and loops need. Where a label would be drawn over a card, the card is moved clear of it. Nothing but the order the nodes had top to bottom is taken from where they are, so that what has been
    arranged is arranged again to where it is. */
 function wfLayout(w, wide) {
+  if (w.lanes?.length) {
+    const groups = w.lanes.map(lane => w.nodes.filter(n => n.lane === lane.id)).concat(w.nodes.filter(n => !n.lane).map(n => [n]));
+    const gap = Math.max(100, ...Object.values(wide)) + 48, positions = {};
+    let x = WF_MARGIN, y = WF_MARGIN, rowHeight = 0;
+    for (const group of groups) {
+      if (x + NODE_W + WF_MARGIN > WF_W) { x = WF_MARGIN; y += rowHeight + 90; rowHeight = 0; }
+      const pitch = Math.min(NODE_H + 56, Math.floor((WF_H - 2 * WF_MARGIN - NODE_H) / Math.max(1, group.length - 1)));
+      const height = (group.length - 1) * pitch + NODE_H;
+      if (y + height + WF_MARGIN > WF_H) return 'space';
+      group.forEach((n, i) => { positions[n.id] = { x, y: y + i * pitch }; });
+      x += NODE_W + gap;
+      rowHeight = Math.max(rowHeight, height);
+    }
+    return positions;
+  }
   const by = Object.fromEntries(w.nodes.map(n => [n.id, n])), next = {}, loops = {};
   for (const e of w.edges) if (by[e.from] && by[e.to]) {
     if (e.from === e.to) loops[e.from] = (loops[e.from] || 0) + 1;
@@ -5352,15 +5550,39 @@ function arrangeNodes() {
   wfFit();
   toast('Arranged the nodes', () => wfChange(w.id, x => { for (const n of x.nodes) if (was[n.id]) Object.assign(n, was[n.id]); }));
 }
-/* Adds a node to the workflow shown, on the default profile, or an end, a success, and opens it with its label
-   ready to be typed over. The first node of a workflow that is not an end is its entry. */
-function addNode(end) {
-  const w = workflowOf(state.wfSel), id = w && wfNodeId(), at = w && wfSpot(w, end && { end: 'success' });
-  if (!w) return;
+/* The first session node becomes the entry. A palette drop centers the card on the pointer,
+   and a click places it in view. In either case its label is ready to edit. */
+function addNode(end, profile, point, previous) {
+  const w = workflowOf(state.wfSel);
+  if (!w || state.wfMode !== 'editor') return;
+  const id = wfNodeId(), at = point ? wfClamp(point.x - NODE_W / 2, point.y - NODE_H / 2) : wfSpot(w, end && { end: 'success' });
   wfChange(w.id, x => {
     if (end) { x.nodes.push({ id, label: 'Done', end: 'success', ...at }); return; }
     if (!x.nodes.some(n => !n.end)) x.entry = id;
-    x.nodes.push({ id, label: `Node ${x.nodes.length + 1}`, profile: defaultProfile()?.id || '', gather: false, ...at });
+    const sibling = previous && x.nodes.find(n => n.id === previous);
+    if (!profile && !sibling) {
+      x.nodes.push({ id, label: `Node ${x.nodes.length + 1}`, profile: defaultProfile()?.id || '', gather: false, ...at });
+      return;
+    }
+    let lane = wfLane(x, sibling?.lane);
+    if (!lane) {
+      lane = { id: wfNodeId(), name: profile?.name || wfLabel(sibling), profile: profile?.id || sibling.profile };
+      (x.lanes ||= []).push(lane);
+      if (sibling) { sibling.lane = lane.id; sibling.profile = ''; }
+    }
+    const steps = x.nodes.filter(n => n.lane === lane.id);
+    if (steps.length) {
+      at.x = steps[0].x;
+      at.y = Math.max(...steps.map(n => wfAt(n).y)) + NODE_H + 42;
+      if (at.y > WF_H - NODE_H - 12) {
+        const pitch = Math.min(NODE_H + 42, Math.floor((WF_H - WF_LANE_HEADER - 12 - NODE_H) / steps.length));
+        at.y = WF_H - NODE_H - 12;
+        steps.forEach((step, i) => { step.y = at.y - (steps.length - i) * pitch; });
+      }
+    }
+    at.y = Math.max(WF_LANE_HEADER, Math.min(WF_H - NODE_H - 12, at.y));
+    at.x = Math.max(12, Math.min(WF_W - NODE_W - 12, at.x));
+    x.nodes.push({ id, lane: lane.id, label: `Step ${steps.length + 1}`, profile: '', gather: false, ...at });
   });
   state.wfPick = { kind: 'node', id };
   wfFocus = [`[data-keep="wf-${CSS.escape(w.id)}-n-${CSS.escape(id)}-label"]`, true];
@@ -5379,6 +5601,7 @@ function wfTakeOut(kind, id) {
   wfChange(w.id, x => {
     if (kind === 'edge') { x.edges = x.edges.filter(e => e.id !== id); return; }
     x.nodes = x.nodes.filter(n => n.id !== id);
+    if (x.lanes) x.lanes = x.lanes.filter(lane => x.nodes.some(n => n.lane === lane.id));
     x.edges = x.edges.filter(e => e.from !== id && e.to !== id);
     if (x.entry === id) x.entry = '';
   });
@@ -5386,6 +5609,30 @@ function wfTakeOut(kind, id) {
   toast(kind === 'node' ? `Removed ${wfLabel(w.nodes.find(n => n.id === id))}` : 'Removed the edge', () => wfChange(was.id, x => Object.assign(x, was)));
 }
 
+let wfProfileDrag = null;
+document.addEventListener('dragstart', e => {
+  const card = e.target.closest?.('.wprofile');
+  if (!card) return;
+  wfProfileDrag = { workflow: state.wfSel, profile: card.dataset.id };
+  e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.setData('application/x-slorp-profile', card.dataset.id);
+});
+const wfCanDrop = e => wfProfileDrag?.workflow === state.wfSel && e.dataTransfer.types.includes('application/x-slorp-profile')
+  && e.target.closest?.('#wfcanvas:not(.run)');
+document.addEventListener('dragover', e => {
+  if (!wfCanDrop(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('drop', e => {
+  if (!wfCanDrop(e)) return;
+  e.preventDefault();
+  const profile = profileById(wfProfileDrag.profile);
+  wfProfileDrag = null;
+  if (profile) addNode(false, profile, wfPoint(e));
+  save(); render();
+});
+document.addEventListener('dragend', () => { wfProfileDrag = null; });
 /* A card is moved by pressing on it and dragging, and an edge drawn by dragging from the handle on a card's side to
    another card, or back onto the same one for a loop. A press let go without moving is a click. */
 const wfPoint = e => { const r = $('#wfcanvas').getBoundingClientRect(), z = wfZoomOf(state.wfSel); return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z }; };
@@ -5393,30 +5640,38 @@ const wfOver = e => document.elementsFromPoint(e.clientX, e.clientY).find(el => 
 document.addEventListener('pointerdown', e => {
   const card = e.target.closest?.('#wfcanvas .wnode'), n = card && workflowOf(state.wfSel)?.nodes.find(x => x.id === card.dataset.id);
   if (!n || e.button !== 0 || wfDrag || card.closest('.run')) return;
-  const at = wfPoint(e), p = wfAt(n);
+  const at = wfPoint(e);
   if (e.target.closest('.whandle')) {
     e.preventDefault();
     wfDrag = { edge: n.id, ...at, from: at, over: n.id, moved: false };
     $('#wfcanvas').setPointerCapture(e.pointerId);
-  } else wfPress = { id: n.id, cx: e.clientX, cy: e.clientY, dx: at.x - p.x, dy: at.y - p.y, pointer: e.pointerId };
+  } else wfPress = { id: n.id, cx: e.clientX, cy: e.clientY, x: at.x, y: at.y, pointer: e.pointerId };
 });
 document.addEventListener('pointermove', e => {
   if (wfPress && Math.hypot(e.clientX - wfPress.cx, e.clientY - wfPress.cy) > 4 && $('#wfcanvas')) {
-    wfDrag = { node: wfPress.id, dx: wfPress.dx, dy: wfPress.dy };
+    const w = workflowOf(state.wfSel), node = w.nodes.find(n => n.id === wfPress.id);
+    if (!node) { wfPress = null; return; }
+    const group = node.lane ? w.nodes.filter(n => n.lane === node.lane) : [node];
+    const origins = group.map(n => ({ id: n.id, ...wfAt(n) }));
+    wfDrag = { node: node.id, x: wfPress.x, y: wfPress.y, origins, bounds: wfBounds(group, !!node.lane) };
     $('#wfcanvas').setPointerCapture(wfPress.pointer);
     wfPress = null;
   }
   if (!wfDrag || !$('#wfcanvas')) return;
   const at = wfPoint(e);
-  if (wfDrag.node) Object.assign(wfDrag, { x: at.x - wfDrag.dx, y: at.y - wfDrag.dy });
-  else Object.assign(wfDrag, at, { over: wfOver(e), moved: wfDrag.moved || Math.hypot(at.x - wfDrag.from.x, at.y - wfDrag.from.y) * wfZoomOf(state.wfSel) > 4 });
+  if (wfDrag.node) {
+    const { origins, bounds } = wfDrag;
+    const dx = Math.max(-bounds.left, Math.min(WF_W - bounds.right, Math.round(at.x - wfDrag.x)));
+    const dy = Math.max(-bounds.top, Math.min(WF_H - bounds.bottom, Math.round(at.y - wfDrag.y)));
+    wfDrag.positions = Object.fromEntries(origins.map(n => [n.id, { x: n.x + dx, y: n.y + dy }]));
+  } else Object.assign(wfDrag, at, { over: wfOver(e), moved: wfDrag.moved || Math.hypot(at.x - wfDrag.from.x, at.y - wfDrag.from.y) * wfZoomOf(state.wfSel) > 4 });
   wfPlace();
 });
 document.addEventListener('pointerup', e => {
   const held = wfDrag;
   wfPress = wfDrag = null;
   if (!held) return;
-  if (held.node) wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === held.node); Object.assign(n || {}, wfClamp(held.x, held.y, n)); });
+  if (held.node) wfChange(state.wfSel, w => { for (const n of w.nodes) if (held.positions?.[n.id]) Object.assign(n, held.positions[n.id]); });
   else if (held.moved && wfOver(e)) wfLinkNodes(held.edge, wfOver(e));
   save(); render();
 });
@@ -5448,7 +5703,7 @@ const wfLimit = z => Math.max(WF_ZOOMS[0], Math.min(WF_ZOOMS.at(-1), z)), wfRoun
 /* Zooms the canvas shown to z, within its steps' range and in whole percents, and scrolls it so that the canvas point
    (cx, cy) is at (px, py) from the corner of the pane. */
 function wfView(z, cx, cy, px, py) {
-  const id = state.wfSel;
+  const id = wfCanvasId();
   z = wfRound(z);
   if (!id || !$('.wscroll')) return;
   if (z !== wfZoomOf(id)) { state.wfZoom[id] = z; save(); render(); }
@@ -5460,25 +5715,25 @@ function wfView(z, cx, cy, px, py) {
    workflow ends it, and the next pinch begins afresh. */
 let wfPinch = null;
 const WF_PAUSE = 250;
-const wfPinched = at => wfPinch?.id === state.wfSel && at.timeStamp - wfPinch.time < WF_PAUSE ? wfPinch : null;
+const wfPinched = at => wfPinch?.id === wfCanvasId() && at.timeStamp - wfPinch.time < WF_PAUSE ? wfPinch : null;
 /* Zooms to z about a point of the screen, so that what is under it stays under it, or, with no point, about the middle of
    the pane as it is. Steps of a pinch too small to show add up, and the point kept is the one the pinch began on while the
    pointer and the pane stay put, even where the pane could not scroll to hold it. */
 function wfZoomTo(z, at) {
-  const box = $('.wscroll'), r = box?.getBoundingClientRect(), zoom = wfZoomOf(state.wfSel), g = at && wfPinched(at);
+  const box = $('.wscroll'), r = box?.getBoundingClientRect(), zoom = wfZoomOf(wfCanvasId()), g = at && wfPinched(at);
   if (!box) return;
   const px = at ? at.clientX - r.left : box.clientWidth / 2, py = at ? at.clientY - r.top : box.clientHeight / 2;
   const kept = g && g.px === px && g.py === py && g.left === box.scrollLeft && g.top === box.scrollTop;
   const cx = kept ? g.cx : (box.scrollLeft + px) / zoom, cy = kept ? g.cy : (box.scrollTop + py) / zoom;
   wfView(z, cx, cy, px, py);
-  wfPinch = at ? { id: state.wfSel, z: wfLimit(z), cx, cy, px, py, left: $('.wscroll').scrollLeft, top: $('.wscroll').scrollTop, time: at.timeStamp } : null;
+  wfPinch = at ? { id: wfCanvasId(), z: wfLimit(z), cx, cy, px, py, left: $('.wscroll').scrollLeft, top: $('.wscroll').scrollTop, time: at.timeStamp } : null;
 }
 /* Zooms the canvas shown to no more than 100%, as far as shows every card and chip with a margin, and scrolls to them. */
 function wfFit() {
-  const box = $('.wscroll'), canvas = $('#wfcanvas'), z = wfZoomOf(state.wfSel);
+  const box = $('.wscroll'), canvas = $('#wfcanvas'), z = wfZoomOf(wfCanvasId());
   wfPinch = null;
   if (!box || !canvas) return;
-  const c = canvas.getBoundingClientRect(), r = [...canvas.querySelectorAll('.wnode, .wchip')].map(el => el.getBoundingClientRect());
+  const c = canvas.getBoundingClientRect(), r = [...canvas.querySelectorAll('.wnode, .wchip, .wlane')].map(el => el.getBoundingClientRect());
   if (!r.length) { wfView(1, 0, 0, 0, 0); return; }
   const x0 = Math.min(...r.map(b => b.left - c.left)) / z, x1 = Math.max(...r.map(b => b.right - c.left)) / z;
   const y0 = Math.min(...r.map(b => b.top - c.top)) / z, y1 = Math.max(...r.map(b => b.bottom - c.top)) / z;
@@ -5498,9 +5753,9 @@ function wfWatch() {
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-    wfZoomTo((wfPinched(e)?.z ?? wfZoomOf(state.wfSel)) * Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.005), e);
+    wfZoomTo((wfPinched(e)?.z ?? wfZoomOf(wfCanvasId())) * Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.005), e);
   }, { passive: false });
-  pane.addEventListener('gesturestart', e => { e.preventDefault(); pinch = wfZoomOf(state.wfSel); wfPinch = null; });
+  pane.addEventListener('gesturestart', e => { e.preventDefault(); pinch = wfZoomOf(wfCanvasId()); wfPinch = null; });
   pane.addEventListener('gesturechange', e => { e.preventDefault(); wfZoomTo(pinch * e.scale, e); });
 }
 
@@ -6036,8 +6291,8 @@ function draw() {
   document.documentElement.style.setProperty('--notice', `${44 * notices.length}px`);
   redraw($('#notice'), notices.join(''));
   redraw($('#main'), main);
-  redraw($('#modal'), modal === 'ask' ? askModal() : modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : modal === 'run' ? runModal() : '');
-  for (const region of [$('.top'), $('#notice'), $('#main')]) region.inert = modal === 'ask';
+  redraw($('#modal'), modal === 'ask' ? askModal() : modal === 'search' ? searchModal() : modal === 'start' ? startModal() : modal === 'resumeError' ? retainedSessionModal(partialResume) : modal === 'effortDelete' ? deleteModal() : modal === 'effortMerge' ? mergeModal() : modal === 'upgrade' ? upgradeModal() : modal === 'rewrite' ? rewriteModal() : modal === 'handoff' ? handoffModal() : modal === 'run' ? runModal() : modal === 'wfProfile' ? wfProfileModal() : '');
+  for (const region of [$('.top'), $('#notice'), $('#main')]) region.inert = modal === 'ask' || modal === 'wfProfile';
   if (had !== document.activeElement && had?.isConnected && had !== document.body) had.focus({ preventScroll: true });
   if (modalFocus) { modalFocus = false; $('#q, #modal [data-first]')?.focus(); }
   // The toggle shows only where there is more of what the user said to see.
@@ -6128,19 +6383,20 @@ const actions = {
   themeTo: d => { state.theme = d.to; },
   attentionTo: d => { state.legacyAttention = d.to === 'on'; },
   profileSel: d => { state.profileSel = state.profileSel === d.id ? null : d.id; profileDirTyping = false; profileCatalog = {}; },
-  profileTo: d => { const p = profileById(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on', ...(d.key === 'engine' && d.to === 'local' && p.permissionMode === 'auto' && takesModes() ? { permissionMode: '' } : {}) }); },
+  profileTo: d => { const p = profileBeingEdited(d.id); if (p) setProfile(p, { [d.key]: d.key === 'engine' ? d.to : d.to === 'on', ...(d.key === 'engine' && d.to === 'local' && p.permissionMode === 'auto' && takesModes() ? { permissionMode: '' } : {}) }); },
   profileCatalogRetry: d => { loadProfileCatalog(d.dir, true); },
   profileRemove: d => { api('DELETE', `/api/profiles/${d.id}`, null, () => toast('Removed')); return false; },
   handoffSel: d => { state.handoffSel = state.handoffSel === d.id ? null : d.id; },
   handoffRemove: d => { api('DELETE', `/api/handoffs/${d.id}`, null, () => toast('Removed')); return false; },
   phraseSel: d => { state.phraseSel = state.phraseSel === d.id ? null : d.id; },
   phraseRemove: d => { removePhrase(d.id); return false; },
-  wfSel: d => { state.wfRun = null; if (state.wfSel !== d.id) { state.wfSel = d.id; state.wfPick = null; } },
+  wfMode: d => { state.wfMode = d.to; wfFocus = [`[data-act="wfMode"][data-to="${d.to}"]`]; },
+  wfSel: d => { state.wfMode = 'editor'; if (state.wfSel !== d.id) { state.wfSel = d.id; state.wfPick = null; } },
   wfRun: d => { selectRun(d.id); },
   wfRunOpen: () => { openRun(workflowOf(state.wfSel)); },
   wfRunNode: d => {
-    const n = runOf(state.wfRun)?.nodes?.[d.id];
-    if (n?.session && (live.some(s => s.id === n.session) || archive.some(s => s.id === n.session))) showSession(n.session);
+    const r = runOf(state.wfRun), session = r && wfSessionOf(r, r.graph.nodes.find(n => n.id === d.id));
+    if (session && (live.some(s => s.id === session) || archive.some(s => s.id === session))) showSession(session);
     else { toast('Its session has not started yet'); return false; }
   },
   wfHeld: d => { openHeld(d.run, d.held); },
@@ -6160,18 +6416,26 @@ const actions = {
     return false;
   },
   wfZoom: d => {
-    const z = wfZoomOf(state.wfSel);
+    const z = wfZoomOf(wfCanvasId());
     wfZoomTo(d.to === 'reset' ? 1 : d.to === 'in' ? WF_ZOOMS.find(s => s > z + 0.005) ?? z : WF_ZOOMS.findLast(s => s < z - 0.005) ?? z);
     return false;
   },
   wfFit: () => { wfFit(); return false; },
   wfArrange: () => { arrangeNodes(); return false; },
+  definitionsImport: () => { chooseDefinitions(); return false; },
+  definitionsExport: d => { exportDefinitions(d.kind, d.id); return false; },
   wfNew: () => { addWorkflow(); return false; },
   wfNode: d => { state.wfPick = { kind: 'node', id: d.id }; },
   wfEdge: d => { state.wfPick = { kind: 'edge', id: d.id }; },
   wfPick: d => { const was = state.wfPick; state.wfPick = null; if (was && d.back) wfFocus = [wfThing(was)]; },
   wfProblem: d => { state.wfPick = { kind: d.kind, id: d.id }; wfFocus = [wfThing(state.wfPick)]; },
+  wfNewProfile: () => {
+    wfProfileDraft = { id: '', name: '', engine: 'claude', thinking: true };
+    profileDirTyping = false; wfProfileError = ''; modal = 'wfProfile'; modalFocus = true;
+  },
+  wfAddProfileNode: d => { const p = profileById(d.id); if (p) addNode(false, p); },
   wfAddNode: () => { addNode(); },
+  wfAddStep: d => { addNode(false, null, null, d.id); },
   wfAddEnd: () => { addNode(true); },
   wfNodeTo: d => {
     wfChange(state.wfSel, w => {
@@ -6501,14 +6765,14 @@ const changes = {
   },
   terminalApp: (d, el) => { api('POST', '/api/settings', { terminal: el.value }); return false; },
   profileSet: (d, el) => {
-    const p = profileById(d.id), v = el.value.trim();
+    const p = profileBeingEdited(d.id), v = el.value.trim();
     if (!p) return false;
     if (!el.checkValidity() || (d.key === 'name' && !v)) { el.removeAttribute('data-keep'); return; }
     if (d.key === 'dir') profileDirTyping = false;
     setProfile(p, { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v, ...(d.key === 'opencodeModel' ? { opencodeVariant: '' } : {}), ...(d.key === 'codexSandbox' && v && !p.codexApprovals ? { codexApprovals: 'ask' } : {}) });
   },
   profileSpace: (d, el) => {
-    const p = profileById(d.id), w = knowledge.workspaces.find(x => x.id === el.value);
+    const p = profileBeingEdited(d.id), w = knowledge.workspaces.find(x => x.id === el.value);
     if (!p) return false;
     profileDirTyping = el.value === OTHER_DIR;
     setProfile(p, { dir: w ? w.dir : '' });
@@ -6516,6 +6780,10 @@ const changes = {
   },
   roleAttention: (d, el) => { api('POST', `/api/roles/${d.id}`, { attention: el.value }); return false; },
   wfSet: (d, el) => { wfChange(d.id, w => { w[d.key] = d.key === 'ceiling' ? wfInt(el.value, 500) : el.value.trim(); }); },
+  wfLaneSet: (d, el) => { wfChange(state.wfSel, w => {
+    const lane = wfLane(w, d.id);
+    if (lane) lane[d.key] = el.value.trim();
+  }); },
   wfNodeSet: (d, el) => { wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === d.id); if (n) n[d.key] = el.value.trim(); }); },
   wfEdgeSet: (d, el) => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e[d.key] = d.key === 'limit' ? wfInt(el.value, 20) : el.value; }); },
   wfLink: (d, el) => { if (!el.value) return false; wfLinkNodes(d.id, el.value); wfFocus = ['.wpanel select[data-key="handoff"]']; },
@@ -6621,10 +6889,10 @@ document.addEventListener('change', e => {
 /* A box that keeps what is typed in it while the page is drawn again under it cannot go by what the browser
    says of it: taken off the page it is said to have changed, and put back it is no longer said to when it does.
    It is taken as changed when Enter is pressed in it or it is left, holding other than it was drawn with. */
-const KEPT_BOX = 'input[data-change][data-keep]';
+const KEPT_BOX = 'input[data-change][data-keep], textarea[data-change][data-keep]';
 const boxChanged = el => { if (!drawing && el.matches?.(KEPT_BOX) && el.value !== el.defaultValue) changed(el); };
 document.addEventListener('focusout', e => boxChanged(e.target));
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) boxChanged(e.target); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.tagName !== 'TEXTAREA') boxChanged(e.target); });
 document.addEventListener('submit', e => {
   const form = e.target.closest('[data-form]');
   if (!form) return;
@@ -6703,6 +6971,7 @@ document.addEventListener('submit', e => {
     return;
   }
   if (sec === 'workspaces') { addWorkspace(f.name.trim(), f.dir, clear); return; }
+  if (sec === 'wfProfile') { saveWorkflowProfile(); return; }
   if (sec === 'profiles') { addProfile({ name: f.name.trim() }, clear); return; }
   if (sec === 'handoffs') { addHandoff(f.name.trim(), clear); return; }
   if (sec === 'handoff') {
@@ -6731,6 +7000,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && e.target.closest('.rename')) { renaming = null; render(); return; }
   if (e.key === 'Escape' && e.target.closest('.eedit, .ecard.mini.new')) { editing = null; adding = false; render(); return; }
   if (e.key === 'Escape' && modal) { closeModal(); render(); return; }
+  if (modal === 'wfProfile') return;
   if (modal === 'ask') {
     if (e.key === 'Tab') {
       const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input')], first = controls[0], last = controls.at(-1);
@@ -6742,7 +7012,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('#worked')?.open) { $('#worked').removeAttribute('open'); return; }
   if (e.key === 'Escape' && wfDrag) { wfDrag = null; render(); return; }
   if (e.key === 'Escape' && wfPan?.moved && !wfPan.done) { wfPan.done = true; $('#wfcanvas')?.classList.remove('panning'); return; }
-  if (e.key === 'Escape' && state.view === 'workflows' && state.wfPick) { boxChanged(e.target); actions.wfPick({ back: '1' }); save(); render(); return; }
+  if (e.key === 'Escape' && state.view === 'workflows' && state.wfMode === 'editor' && state.wfPick) { boxChanged(e.target); actions.wfPick({ back: '1' }); save(); render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === 'k' && live) { e.preventDefault(); openSearch(); render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === 'n' && live) { e.preventDefault(); if (modal !== 'start') { openStart(''); render(); } return; }
   /* ⌘↵ in a message box presses the button that sends it. */
@@ -6785,7 +7055,9 @@ document.addEventListener('keydown', e => {
     const order = (live ? liveShown() : actShown(...mockSessions())).map(x => x.id), i = order.indexOf(state.actSel) + (e.key === 'j' ? 1 : -1);
     if (order[i]) state.actSel = order[i];
   } else if (state.view === 'workflows' && (e.key === 'j' || e.key === 'k')) {
-    const order = wfEntries().filter(([kind]) => kind === 'w' || kind === 'r'), i = order.findIndex(([kind, id]) => state.wfRun ? id === state.wfRun : kind === 'w' && id === state.wfSel) + (e.key === 'j' ? 1 : -1);
+    const order = wfEntries().filter(([kind]) => kind === 'w' || kind === 'r');
+    const selected = state.wfMode === 'runs' ? state.wfRun : state.wfSel;
+    const i = order.findIndex(([, id]) => id === selected) + (e.key === 'j' ? 1 : -1);
     if (order[i]) actions[order[i][0] === 'r' ? 'wfRun' : 'wfSel']({ id: order[i][1] });
   } else if (state.view === 'pulls' && (e.key === 'j' || e.key === 'k')) {
     const order = pullsShown().map(pullKey), i = order.indexOf(state.pullSel) + (e.key === 'j' ? 1 : -1);

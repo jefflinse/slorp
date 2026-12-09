@@ -1331,3 +1331,76 @@ func TestAFinishedRunsItemSaysHowItEnded(t *testing.T) {
 		t.Errorf("the run routed was saved %q at %q", saved.Outcome, saved.End)
 	}
 }
+
+func TestReviewLoopKeepsOneConversationPerLane(t *testing.T) {
+	r := newRig(t)
+	w := kb.Workflow{Name: "Review loop", Entry: "implement",
+		Lanes: []kb.Lane{{ID: "builder", Name: "Builder", Profile: r.id["oc"]}, {ID: "reviewer", Name: "Pre-Reviewer", Profile: r.id["cx"]}},
+		Nodes: []kb.Node{
+			{ID: "implement", Lane: "builder", Instructions: "Implement the change."},
+			{ID: "review", Lane: "reviewer"},
+			{ID: "fix", Lane: "builder", Instructions: "Address the feedback."},
+			{ID: "recheck", Lane: "reviewer", Instructions: "Check the revision."},
+			{ID: "ok", End: kb.EndSuccess},
+		},
+		Edges: []kb.Edge{
+			{ID: "submit", From: "implement", To: "review", Handoff: r.id["review"], Limit: 1},
+			{ID: "reject", From: "review", To: "fix", When: r.id["changes_required"], Handoff: r.id["fix"], Limit: 3},
+			{ID: "approve", From: "review", To: "ok", When: r.id["work_approved"]},
+			{ID: "resubmit", From: "fix", To: "recheck", Handoff: r.id["review"], Limit: 3},
+			{ID: "rejectAgain", From: "recheck", To: "fix", When: r.id["changes_required"], Handoff: r.id["fix"], Limit: 3},
+			{ID: "accept", From: "recheck", To: "ok", When: r.id["work_approved"]},
+		},
+	}
+	id, problems, err := r.e.Begin(r.workflow(w), r.dir, "", "Add a cache", nil, true)
+	if err != nil || len(problems) > 0 {
+		t.Fatal(problems, err)
+	}
+	r.e.Settle()
+	builder := r.node(id, "implement").Session
+	r.answer(id, "implement", "v1")
+	reviewer := r.node(id, "review").Session
+	r.answer(id, "review", "Missing eviction.\nCHANGES REQUIRED")
+	if s := r.node(id, "fix").Session; s != builder || s == "" {
+		t.Fatalf("repair session %q, want %q", s, builder)
+	}
+	r.answer(id, "fix", "v2")
+	if s := r.node(id, "recheck").Session; s != reviewer || s == "" {
+		t.Fatalf("recheck session %q, want %q", s, reviewer)
+	}
+	r.answer(id, "recheck", "WORK APPROVED")
+	r.is(id, workflow.Finished)
+	equal(t, "OpenCode starts", r.oc.texts(), []string{"Implement the change.\n\nAdd a cache"})
+	equal(t, "Codex starts", r.cx.texts(), []string{review("v1")})
+	equal(t, "continued turns", r.sent(), []string{
+		builder + ": Address the feedback.\n\nFix: Missing eviction.\nCHANGES REQUIRED",
+		reviewer + ": Check the revision.\n\n" + review("v2"),
+	})
+	run := r.run(id)
+	if run.End != "ok" || run.Outcome != workflow.OutcomeSuccess || run.Sent["reject"] != 1 || run.Sent["resubmit"] != 1 {
+		t.Errorf("unexpected review outcome %q at %q, handoffs %v", run.Outcome, run.End, run.Sent)
+	}
+}
+
+func TestParallelHandoffsSerializeWithinOneLane(t *testing.T) {
+	r := newRig(t)
+	w := kb.Workflow{Name: "Parallel reviews", Entry: "submit",
+		Lanes: []kb.Lane{{ID: "reviewer", Name: "Reviewer", Profile: r.id["oc"]}},
+		Nodes: []kb.Node{{ID: "submit", Profile: r.id["oc"]}, {ID: "code", Lane: "reviewer"}, {ID: "tests", Lane: "reviewer"}},
+		Edges: []kb.Edge{{ID: "a", From: "submit", To: "code", Handoff: r.id["plain"], Limit: 1}, {ID: "b", From: "submit", To: "tests", Handoff: r.id["plain"], Limit: 1}},
+	}
+	id := r.begin(r.workflow(w), "build")
+	r.answer(id, "submit", "ready")
+	session := r.node(id, "code").Session
+	if n := r.node(id, "tests"); len(n.Waiting) != 1 || n.Session != "" || session == "" || session == r.node(id, "submit").Session {
+		t.Fatalf("second review should wait, got %+v", n)
+	}
+	r.answer(id, "code", "reviewed code")
+	if got := r.node(id, "tests").Session; got != session {
+		t.Fatalf("second review session %q, want %q", got, session)
+	}
+	r.answer(id, "tests", "reviewed tests")
+	r.is(id, workflow.Finished)
+	equal(t, "starts", r.oc.texts(), []string{"build", "ready"})
+	equal(t, "continuation", r.sent(), []string{session + ": ready"})
+}

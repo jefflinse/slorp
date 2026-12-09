@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -749,6 +750,40 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		p.Dir = dir
 		return err
 	}
+
+	mux.HandleFunc("GET /api/definitions/export", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		bundle, err := k.Export(q.Get("kind"), q.Get("id"))
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		enc.Encode(bundle)
+	})
+	mux.HandleFunc("POST /api/definitions/import", func(w http.ResponseWriter, r *http.Request) {
+		var bundle kb.Bundle
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&bundle); err != nil {
+			http.Error(w, "Invalid definitions file: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if dec.Decode(new(json.RawMessage)) != io.EOF {
+			http.Error(w, "Unexpected data after the definitions file", http.StatusBadRequest)
+			return
+		}
+		result, err := k.Import(bundle)
+		if err != nil {
+			http.Error(w, err.Error(), editFailed(err))
+			return
+		}
+		h.Touch()
+		writeJSON(w, http.StatusOK, result)
+	})
 
 	mux.HandleFunc("POST /api/profiles", func(w http.ResponseWriter, r *http.Request) {
 		var said json.RawMessage

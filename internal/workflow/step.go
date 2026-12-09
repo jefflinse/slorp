@@ -779,7 +779,7 @@ func (r *Run) advance(now time.Time) []Act {
 	var acts []Act
 	for _, node := range r.Graph.Nodes {
 		n := r.Nodes[node.ID]
-		if (n.State != Fresh && n.State != Resting) || len(n.Waiting) == 0 || r.failed(node.ID) {
+		if (n.State != Fresh && n.State != Resting) || len(n.Waiting) == 0 || r.failed(node.ID) || r.laneOccupied(node) {
 			continue
 		}
 		a, by := n.Waiting[0], via(n.Waiting[:1])
@@ -790,6 +790,9 @@ func (r *Run) advance(now time.Time) []Act {
 			a, by, n.Waiting = r.gathered(n.Waiting), via(n.Waiting), nil
 		default:
 			continue
+		}
+		if node.Instructions != "" {
+			a.Text = node.Instructions + "\n\n" + a.Text
 		}
 		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: by}, now)...)
 	}
@@ -818,12 +821,44 @@ func (r *Run) outcome() (string, string) {
 	return OutcomeIncomplete, ""
 }
 
+// A lane handles one turn at a time. A failed delivery reserves the lane
+// until the user retries or drops it, just as it does a standalone node.
+func (r *Run) laneOccupied(step kb.Node) bool {
+	if step.Lane == "" {
+		return false
+	}
+	return slices.ContainsFunc(r.Graph.Nodes, func(other kb.Node) bool {
+		return other.ID != step.ID && other.Lane == step.Lane && (r.Nodes[other.ID].busy() || r.failed(other.ID))
+	})
+}
+
+// Move the session identity to the step receiving the next turn. Keeping a
+// single owner lets stop, resume, session links and hub holds use the same
+// ownership rules as standalone nodes. Each step keeps its own messages.
+func (r *Run) enterLane(step kb.Node, n *NodeRun) {
+	if step.Lane == "" || n.Session != "" {
+		return
+	}
+	for _, other := range r.Graph.Nodes {
+		prev := r.Nodes[other.ID]
+		if other.Lane != step.Lane || prev.Session == "" {
+			continue
+		}
+		n.Session, n.Job, n.Bound, n.Agent = prev.Session, prev.Job, prev.Bound, prev.Agent
+		n.Name, n.Dir, n.Branch = prev.Name, prev.Dir, prev.Branch
+		prev.Session, prev.Job, prev.Bound, prev.Agent = "", "", false, ""
+		n.State = Resting
+		return
+	}
+}
+
 // deliver sends a message to a node that is fresh or resting: it starts the
 // node's session with it, or queues it as a reply. A message the session
 // cannot take, by its agent's rules or for a bound node its session's, is
 // held as failed.
 func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	n := r.Nodes[id]
+	r.enterLane(r.node(id), n)
 	m.Text, m.SentAt = strings.TrimSpace(m.Text), now
 	text := m.Text
 	agent := r.profile(id).Engine

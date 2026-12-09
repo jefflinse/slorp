@@ -34,6 +34,7 @@ type Workflow struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	About string `json:"about"`
+	Lanes []Lane `json:"lanes,omitempty"`
 	Nodes []Node `json:"nodes"`
 	Edges []Edge `json:"edges"`
 	// Entry is the node a run's input goes to, and Opening the handoff it is
@@ -45,11 +46,20 @@ type Workflow struct {
 	Ceiling int `json:"ceiling"`
 }
 
-// Node is a session a run starts, from a profile.
-type Node struct {
+// Lane owns one session for all its steps in a run.
+type Lane struct {
 	ID      string `json:"id"`
-	Label   string `json:"label"`
+	Name    string `json:"name"`
 	Profile string `json:"profile"`
+}
+
+// Node is a step in a session lane, a standalone session, or an end.
+type Node struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	Profile      string `json:"profile"` // standalone sessions
+	Lane         string `json:"lane,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
 	// Gather has the node wait for all that is on its way to it and take it
 	// as one message.
 	Gather bool `json:"gather"`
@@ -133,9 +143,28 @@ func (s *Store) RemoveWorkflow(id string) error {
 
 // clone returns w with lists of its own, empty rather than nil.
 func (w Workflow) clone() Workflow {
+	w.Lanes = slices.Clone(w.Lanes)
 	w.Nodes = append([]Node{}, w.Nodes...)
 	w.Edges = append([]Edge{}, w.Edges...)
 	return w
+}
+
+// Lane returns the session lane by ID, or its zero value for a standalone node.
+func (w Workflow) Lane(id string) Lane {
+	for _, lane := range w.Lanes {
+		if lane.ID == id {
+			return lane
+		}
+	}
+	return Lane{}
+}
+
+// ProfileFor is the profile that starts the session for this step.
+func (w Workflow) ProfileFor(n Node) string {
+	if n.Lane != "" {
+		return w.Lane(n.Lane).Profile
+	}
+	return n.Profile
 }
 
 // usedBy returns an error naming the first workflow for which uses is true.
@@ -150,7 +179,27 @@ func (f *file) usedBy(what string, uses func(Workflow) bool) error {
 func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 	w = w.clone()
 	w.Name, w.About = strings.TrimSpace(w.Name), strings.TrimSpace(w.About)
+	for i, lane := range w.Lanes {
+		if lane.ID == "" || slices.ContainsFunc(w.Lanes[:i], func(other Lane) bool { return other.ID == lane.ID }) {
+			return w, errors.New("session lanes need distinct IDs")
+		}
+		w.Lanes[i].Name = strings.TrimSpace(lane.Name)
+		if w.Lanes[i].Name == "" {
+			return w, errors.New("a session lane needs a name")
+		}
+		if !slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.Lane == lane.ID && n.End == "" }) {
+			return w, errors.New("a session lane needs a step")
+		}
+	}
 	for i := range w.Nodes {
+		n := &w.Nodes[i]
+		if n.Lane != "" {
+			if n.End != "" || w.Lane(n.Lane).ID == "" {
+				return w, errors.New("a step must belong to an existing session lane")
+			}
+			n.Profile = ""
+		}
+		n.Instructions = strings.TrimSpace(n.Instructions)
 		w.Nodes[i].Label = strings.TrimSpace(w.Nodes[i].Label)
 		if w.Nodes[i].End != "" {
 			w.Nodes[i].Profile, w.Nodes[i].Gather = "", false

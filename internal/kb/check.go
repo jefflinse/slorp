@@ -153,9 +153,9 @@ func (c *checker) errors() {
 	for _, n := range w.Nodes {
 		switch {
 		case n.End != "":
-		case n.Profile == "":
+		case w.ProfileFor(n) == "":
 			c.add(ProblemError, n.ID, "", "The node "+c.name(n.ID)+" has no profile.")
-		case !slices.ContainsFunc(c.k.Profiles, func(p Profile) bool { return p.ID == n.Profile }):
+		case !slices.ContainsFunc(c.k.Profiles, func(p Profile) bool { return p.ID == w.ProfileFor(n) }):
 			c.add(ProblemError, n.ID, "", "The profile of the node "+c.name(n.ID)+" is gone.")
 		}
 	}

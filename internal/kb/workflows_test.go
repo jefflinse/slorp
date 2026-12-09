@@ -413,3 +413,38 @@ func TestCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowLanesOwnTheirProfiles(t *testing.T) {
+	k := open(t)
+	p, err := k.AddProfile(kb.Profile{Name: "Builder", Engine: kb.EngineClaude})
+	must(t, err)
+	w := kb.Workflow{Name: "Build", Entry: "a", Lanes: []kb.Lane{{ID: "builder", Name: " Builder ", Profile: p}},
+		Nodes: []kb.Node{{ID: "a", Lane: "builder", Profile: "old", Instructions: "  Implement.  "}}}
+	id, err := k.AddWorkflow(w)
+	must(t, err)
+	kept := k.Knowledge().Workflows[0]
+	if kept.Lanes[0].Name != "Builder" || kept.Nodes[0].Profile != "" || kept.Nodes[0].Instructions != "Implement." || kept.ProfileFor(kept.Nodes[0]) != p {
+		t.Fatalf("saved workflow %+v", kept)
+	}
+	if err := k.RemoveProfile(p); err == nil {
+		t.Fatal("removed an in-use lane profile")
+	}
+	for _, change := range []func(*kb.Workflow){
+		func(x *kb.Workflow) { x.Lanes = append(x.Lanes, x.Lanes[0]) },
+		func(x *kb.Workflow) { x.Lanes[0].Name = " " },
+		func(x *kb.Workflow) { x.Nodes = nil },
+		func(x *kb.Workflow) { x.Nodes = append(x.Nodes, kb.Node{ID: "b", Lane: "missing"}) },
+		func(x *kb.Workflow) {
+			x.Nodes = append(x.Nodes, kb.Node{ID: "end", Lane: "builder", End: kb.EndSuccess})
+		},
+	} {
+		x := k.Knowledge().Workflows[0]
+		change(&x)
+		if err := k.ReplaceWorkflow(id, x); err == nil {
+			t.Errorf("accepted invalid lanes %+v with nodes %+v", x.Lanes, x.Nodes)
+		}
+	}
+	if got := k.Knowledge().Workflows[0].Lanes[0].Name; got != "Builder" {
+		t.Errorf("stored lane name %q", got)
+	}
+}

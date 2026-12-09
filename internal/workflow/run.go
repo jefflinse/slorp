@@ -278,6 +278,7 @@ func BeginFrom(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input stri
 
 // begin returns a run with every node fresh and nothing sent.
 func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, now time.Time) Run {
+	w.Lanes = slices.Clone(w.Lanes)
 	w.Nodes, w.Edges = slices.Clone(w.Nodes), slices.Clone(w.Edges)
 	r := Run{
 		ID: id, Graph: w, Dir: dir, Effort: effort, Input: input, State: Running,
@@ -297,7 +298,7 @@ func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 		}
 	}
 	for _, p := range k.Profiles {
-		if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return n.Profile == p.ID }) {
+		if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return w.ProfileFor(n) == p.ID }) {
 			r.Profiles = append(r.Profiles, p)
 		}
 	}
@@ -360,7 +361,7 @@ func (r *Run) handoff(id string) (kb.Handoff, bool) {
 }
 
 func (r *Run) profile(node string) kb.Profile {
-	id := r.node(node).Profile
+	id := r.Graph.ProfileFor(r.node(node))
 	if i := slices.IndexFunc(r.Profiles, func(p kb.Profile) bool { return p.ID == id }); i >= 0 {
 		return r.Profiles[i]
 	}
@@ -371,7 +372,7 @@ func (r *Run) profile(node string) kb.Profile {
 // label, cut to nameLimit runes.
 func (r *Run) name(node string) string {
 	n := r.node(node)
-	name := []rune(r.Graph.Name + " · " + cmp.Or(n.Label, n.ID))
+	name := []rune(r.Graph.Name + " · " + cmp.Or(r.Graph.Lane(n.Lane).Name, n.Label, n.ID))
 	return strings.TrimSpace(string(name[:min(len(name), nameLimit)]))
 }
 

@@ -434,3 +434,31 @@ func TestTheSnapshotsProblemsFollowAHandoffsText(t *testing.T) {
 		t.Errorf("problems once the opening asks for a phrase = %+v, want a warning about each edge", got)
 	}
 }
+
+func TestPortableDefinitionsOverHTTP(t *testing.T) {
+	source, team := newFixture(t), newFixture(t)
+	code, out := source.do(http.MethodPost, "/api/handoffs", `{"name":"Team review","text":"Review {{response}}."}`, nil)
+	var h kb.Handoff
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &h) != nil || h.ID == "" {
+		t.Fatal(code, out)
+	}
+	code, file := source.do(http.MethodGet, "/api/definitions/export?kind=handoff&id="+h.ID, "", nil)
+	if code != http.StatusOK {
+		t.Fatal(code, file)
+	}
+	code, out = team.do(http.MethodPost, "/api/definitions/import", file, nil)
+	var result kb.ImportResult
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &result) != nil || result.Added != 1 {
+		t.Fatal(code, out)
+	}
+	_, out = team.do(http.MethodGet, "/api/sessions", "", nil)
+	if !strings.Contains(out, "Review {{response}}.") {
+		t.Fatal("import missing from snapshot")
+	}
+	for _, bad := range []string{file + "{}", "{}", strings.Replace(file, `"version"`, `"verison"`, 1)} {
+		code, out = team.do(http.MethodPost, "/api/definitions/import", bad, nil)
+		if code != http.StatusBadRequest {
+			t.Fatalf("malformed bundle: %d %s", code, out)
+		}
+	}
+}

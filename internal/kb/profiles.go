@@ -161,7 +161,7 @@ func (s *Store) RemoveProfile(id string) error {
 			return errors.New("no such profile")
 		}
 		if err := f.usedBy("profile", func(w Workflow) bool {
-			return slices.ContainsFunc(w.Nodes, func(n Node) bool { return n.Profile == id })
+			return slices.ContainsFunc(w.Nodes, func(n Node) bool { return w.ProfileFor(n) == id })
 		}); err != nil {
 			return err
 		}
