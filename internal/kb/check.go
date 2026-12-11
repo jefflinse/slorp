@@ -151,6 +151,9 @@ func (c *checker) errors() {
 	}
 
 	for _, n := range w.Nodes {
+		if n.ReviewPasses != 0 {
+			c.checkReview(n)
+		}
 		switch {
 		case n.End != "":
 		case w.ProfileFor(n) == "":
@@ -189,6 +192,36 @@ func (c *checker) errors() {
 	}
 }
 
+func (c *checker) checkReview(n Node) {
+	var escalation Edge
+	for _, e := range c.w.Edges {
+		if e.From == n.ID && e.ID == n.ReviewEscalation {
+			escalation = e
+		}
+	}
+	if escalation.ID == "" || escalation.When == "" || escalation.To == n.ID {
+		c.add(ProblemError, n.ID, "", "Choose an outgoing escalation handoff with the changes-requested phrase and a different destination step.")
+		return
+	}
+	if !c.end(escalation.To) && escalation.Then == ThenStop {
+		c.add(ProblemError, n.ID, escalation.ID, "Use Ask Me on the escalation handoff so the decision is kept if its edge limit is reached.")
+	}
+	if dst, _ := c.node(escalation.To); dst.End == EndSuccess {
+		c.add(ProblemError, n.ID, "", "Unresolved reviews must go to a decision step or a failure end.")
+	}
+	if slices.ContainsFunc(c.w.Edges, func(e Edge) bool { return e.From == n.ID && e.When == "" }) {
+		c.add(ProblemError, n.ID, "", "Each handoff out of a review step needs a verdict phrase.")
+	}
+	if !slices.ContainsFunc(c.w.Edges, func(e Edge) bool {
+		return e.From == n.ID && e.ID != escalation.ID && e.When == escalation.When && e.To != escalation.To
+	}) {
+		c.add(ProblemError, n.ID, "", "The review needs a rework handoff with the same phrase as escalation and a different destination.")
+	}
+	if !slices.ContainsFunc(c.w.Edges, func(e Edge) bool { return e.From == n.ID && e.When != "" && e.When != escalation.When }) {
+		c.add(ProblemError, n.ID, "", "The review needs an approval handoff with its own phrase.")
+	}
+}
+
 // asks reports whether any of the handoffs asks for a phrase the knowledge
 // base has, and whether one asks for the phrase named.
 func (c *checker) asks(in []Handoff, name string) (some, named bool) {
@@ -206,6 +239,9 @@ func (c *checker) asks(in []Handoff, name string) (some, named bool) {
 
 func (c *checker) warnings() {
 	for _, e := range c.w.Edges {
+		if source, _ := c.node(e.From); source.ReviewPasses > 0 {
+			continue
+		}
 		if p, ok := c.phrase(e.When); ok {
 			if _, named := c.asks(c.handoffsInto(e.From), p.Name); !named {
 				c.add(ProblemWarning, "", e.ID, c.edgeName(e)+" waits on the phrase "+strconv.Quote(p.Name)+", which no handoff into "+c.name(e.From)+" asks for, so it can never go.")

@@ -33,6 +33,7 @@ type opener struct {
 	first map[string]string
 	// launches are what each session was started with, in order.
 	launches []hub.Launch
+	resume   func(context.Context, string, string, string) error
 }
 
 func (l *opener) Start(ctx context.Context, s hub.Launch) (string, error) {
@@ -46,7 +47,12 @@ func (l *opener) Start(ctx context.Context, s hub.Launch) (string, error) {
 	return id, l.h.OpenManaged(l.agent, id, "job_"+id, "token_"+id, func(h *hub.Session) { h.Cwd, h.Status = s.Dir, hub.Working })
 }
 
-func (l *opener) Resume(context.Context, string, string, string) error { return nil }
+func (l *opener) Resume(ctx context.Context, id, dir, prompt string) error {
+	if l.resume == nil {
+		return errors.New("unexpected reopen")
+	}
+	return l.resume(ctx, id, dir, prompt)
+}
 
 func (l *opener) Stop(_ context.Context, job string) error {
 	l.h.CloseManaged("token_" + strings.TrimPrefix(job, "job_"))
@@ -399,6 +405,135 @@ func TestRoutingWhatHasNowhereToGo(t *testing.T) {
 	var raw struct{ Runs json.RawMessage }
 	if err := json.Unmarshal([]byte(body), &raw); err != nil || strings.Contains(string(raw.Runs), "All good.") || !strings.Contains(string(raw.Runs), `"outcome":"success"`) {
 		t.Errorf("the runs in the snapshot are %s, want the outcome without the result", raw.Runs)
+	}
+}
+
+func TestReturningHandoffReopensTheSameLaneSession(t *testing.T) {
+	for _, engine := range []string{kb.EngineClaude, kb.EngineCodex, kb.EngineOpenCode} {
+		t.Run(engine, func(t *testing.T) {
+			f := newRunFixtureOn(t, kb.Profile{Name: "Builder", Engine: engine})
+			f.h.SetPlugin("claude", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"})
+			w := f.k.Knowledge().Workflows[0]
+			w.Lanes = []kb.Lane{{ID: "builder", Name: "Builder", Profile: f.id["oc"]}}
+			w.Nodes[0].Profile, w.Nodes[0].Lane = "", "builder"
+			w.Nodes = append(w.Nodes, kb.Node{ID: "fix", Lane: "builder", Label: "Address feedback"})
+			w.Edges[1].To = "fix"
+			w.Edges = append(w.Edges, kb.Edge{ID: "again", From: "fix", To: "rev", Handoff: f.id["review"], Limit: 1, Then: kb.ThenAsk})
+			if err := f.k.ReplaceWorkflow(w.ID, w); err != nil {
+				t.Fatal(err)
+			}
+			id := f.begin()
+			original := f.run(id).Nodes["impl"].Session
+			f.end(id, "impl", hub.EndAnswered, "Built it.")
+			f.h.CloseManaged("token_" + original)
+			reopens := 0
+			f.oc.resume = func(ctx context.Context, session, dir, prompt string) error {
+				reopens++
+				if session != original || dir != f.dir || prompt != "" {
+					return fmt.Errorf("unexpected resume of %q in %q with %q", session, dir, prompt)
+				}
+				if sandbox, approvals := hub.CodexPermissions(ctx); engine == kb.EngineCodex && (sandbox != "" || approvals != kb.CodexAutoReview) {
+					return fmt.Errorf("unexpected permissions %q, %q", sandbox, approvals)
+				}
+				return f.h.OpenManaged(engine, session, "reopened-job", "reopened-token", nil)
+			}
+			f.end(id, "rev", hub.EndAnswered, "Needs a fix.\nCHANGES REQUIRED")
+			r := f.run(id)
+			n := r.Nodes["fix"]
+			if len(r.Held) != 0 || reopens != 1 || n.Session != original || n.Job != "reopened-job" || n.State != workflow.Sending {
+				t.Fatalf("reopens %d, held %+v, fix node %+v", reopens, r.Held, n)
+			}
+			replies, err := f.h.Claim(original)
+			if err != nil || len(replies) != 1 || replies[0].ID != n.Message.ID || replies[0].FromRun != id || replies[0].Text != "Fix: Needs a fix.\nCHANGES REQUIRED" {
+				t.Fatalf("reopened session received %+v, %v", replies, err)
+			}
+			f.h.Ack(replies[0].ID, hub.Delivered)
+			f.h.Apply(engine, original, func(s *hub.Session) {
+				s.End(hub.Ended{Turn: "fixed", Replies: []string{replies[0].ID}, Answer: "Fixed.", Outcome: hub.EndAnswered, At: time.Now()})
+			})
+			f.e.Settle()
+			if after := f.run(id); after.Nodes["fix"].Entered != 1 || after.Nodes["rev"].Message.Text != "Review: Fixed.\nEnd with CHANGES REQUIRED." {
+				t.Fatalf("workflow did not follow the reopened turn: %+v", after.Nodes)
+			}
+		})
+	}
+}
+
+func TestStopWhileSessionIsReopeningDoesNotSendTheHandoff(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	session := f.run(id).Nodes["impl"].Session
+	f.end(id, "impl", hub.EndAnswered, "Built it.")
+	f.h.CloseManaged("token_" + session)
+	reopening := make(chan struct{})
+	f.oc.resume = func(context.Context, string, string, string) error {
+		close(reopening)
+		// The command has returned, but the roster has yet to list it.
+		return nil
+	}
+	reviewer := f.run(id).Nodes["rev"]
+	f.h.Apply(f.oc.agent, reviewer.Session, func(s *hub.Session) {
+		s.End(hub.Ended{Turn: "reviewed", Replies: []string{reviewer.Message.ID}, Answer: "CHANGES REQUIRED", Outcome: hub.EndAnswered, At: time.Now()})
+	})
+	select {
+	case <-reopening:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the workflow did not try to reopen the session")
+	}
+	if err := f.e.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.OpenManaged(f.oc.agent, session, "late-job", "late-token", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.e.Settle()
+	if replies, err := f.h.Claim(session); err != nil || len(replies) != 0 {
+		t.Fatalf("sent after stop: %+v, %v", replies, err)
+	}
+}
+
+func TestFailedWorkflowReopenKeepsThePendingHandoff(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	session := f.run(id).Nodes["impl"].Session
+	f.end(id, "impl", hub.EndAnswered, "Built it.")
+	f.h.CloseManaged("token_" + session)
+	f.oc.resume = func(context.Context, string, string, string) error { return errors.New("conversation unavailable") }
+	f.end(id, "rev", hub.EndAnswered, "CHANGES REQUIRED")
+	r := f.run(id)
+	if len(r.Held) != 1 || r.Held[0].Kind != workflow.HeldFailed || r.Held[0].Text != "Fix: CHANGES REQUIRED" || !strings.Contains(r.Held[0].Why, "conversation unavailable") {
+		t.Fatalf("held %+v", r.Held)
+	}
+}
+
+func TestNewWorkflowSessionsDefaultToNativeAutoPermissions(t *testing.T) {
+	for _, tt := range []struct{ engine, mode, approvals string }{
+		{kb.EngineClaude, kb.PermissionAuto, ""},
+		{kb.EngineCodex, "", kb.CodexAutoReview},
+		{kb.EngineOpenCode, "", ""},
+	} {
+		t.Run(tt.engine, func(t *testing.T) {
+			f := newRunFixtureOn(t, kb.Profile{Name: "Builder", Engine: tt.engine})
+			f.h.SetPlugin("claude", hub.Plugin{Installed: true, Enabled: true, Version: "0.1.8"})
+			r := f.run(f.begin())
+			if len(r.Profiles) != 1 || r.Profiles[0].PermissionMode != tt.mode || r.Profiles[0].CodexApprovals != tt.approvals {
+				t.Fatalf("run profiles = %+v", r.Profiles)
+			}
+			f.oc.mu.Lock()
+			defer f.oc.mu.Unlock()
+			if len(f.oc.launches) != 1 {
+				t.Fatalf("launches = %d, want 1", len(f.oc.launches))
+			}
+			l := f.oc.launches[0]
+			if l.PermissionMode != tt.mode || l.CodexApprovals != tt.approvals || l.CodexSandbox != "" {
+				t.Errorf("launched mode %q, approvals %q, sandbox %q", l.PermissionMode, l.CodexApprovals, l.CodexSandbox)
+			}
+			for _, p := range f.k.Knowledge().Profiles {
+				if p.ID == f.id["oc"] && (p.PermissionMode != "" || p.CodexApprovals != "") {
+					t.Errorf("starting a run changed the saved profile: %+v", p)
+				}
+			}
+		})
 	}
 }
 

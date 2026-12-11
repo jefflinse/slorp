@@ -78,6 +78,38 @@ func (n *RunSessions) Start(ctx context.Context, a workflow.Act, dir, effort str
 	return id, job, err
 }
 
+// Reopen waits for the archived session to appear in the live roster again.
+// In particular, Claude's background command can return before its roster
+// lists the resumed conversation. No workflow input goes through Resume.
+func (n *RunSessions) Reopen(ctx context.Context, agent, id string, startRuntime bool) (string, error) {
+	changed, unsubscribe := n.starter.hub.Subscribe()
+	defer unsubscribe()
+	a, archived := n.starter.hub.Archive(id)
+	if s, ok := n.open(id); ok && s.Agent == agent {
+		return s.Job, nil
+	}
+	if !archived || a.Agent != agent || n.starter.launchers[agent] == nil {
+		return "", errors.New("Slorp could not find the node's session to reopen it.")
+	}
+	dir, err := directory(a.Cwd)
+	if err != nil {
+		return "", err
+	}
+	if err := n.starter.resumeArchived(ctx, a, dir, "", startRuntime); err != nil {
+		return "", fmt.Errorf("Could not reopen the node's session: %w", err)
+	}
+	for {
+		if s, ok := n.open(id); ok && s.Agent == agent {
+			return s.Job, nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return "", fmt.Errorf("The reopened session did not appear in Slorp: %w", ctx.Err())
+		}
+	}
+}
+
 // Response returns the whole of a session's latest response that ends as
 // tail does, or with tail empty the whole of what it last said, as GET
 // /api/sessions/{id}/response reads it.

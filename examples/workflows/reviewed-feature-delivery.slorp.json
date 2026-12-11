@@ -1,0 +1,748 @@
+{
+  "format": "slorp.definitions",
+  "version": 1,
+  "workflows": [
+    {
+      "id": "reviewed-feature",
+      "name": "Reviewed feature delivery",
+      "about": "Plan, implement, review and track a feature to delivery, then collect a report from each participant.",
+      "entry": "intake",
+      "opening": "open",
+      "ceiling": 80,
+      "lanes": [
+        {
+          "id": "coord",
+          "name": "Claude Coordinator",
+          "profile": "coordinator-profile"
+        },
+        {
+          "id": "plan",
+          "name": "GPT Plan Reviewer",
+          "profile": "review-profile"
+        },
+        {
+          "id": "build",
+          "name": "Claude Builder",
+          "profile": "builder-profile"
+        },
+        {
+          "id": "pre",
+          "name": "GPT Pre-Reviewer",
+          "profile": "review-profile"
+        },
+        {
+          "id": "deep",
+          "name": "GPT Adversarial Reviewer",
+          "profile": "review-profile"
+        },
+        {
+          "id": "polish",
+          "name": "GPT Test and Housekeeping Reviewer",
+          "profile": "test-profile"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "intake",
+          "lane": "coord",
+          "label": "Intake",
+          "x": 560,
+          "y": 320,
+          "instructions": "Check the requested outcome, acceptance criteria, scope, facts and assumptions against the repository. If an answer would change the plan, ask the user the smallest question that resolves it. Otherwise write or revise an implementation plan with acceptance criteria, explicit exclusions and how to verify the work. State the quality bar for the intended users and delivery target. If delivery requires a PR, establish the repository and base branch."
+        },
+        {
+          "id": "dispatch",
+          "lane": "coord",
+          "label": "Dispatch approved plan",
+          "x": 560,
+          "y": 555,
+          "instructions": "Send the Builder a self-contained brief with the user request, approved plan, acceptance criteria, exclusions and any decisions from intake. Include the plan reviewer's conditions."
+        },
+        {
+          "id": "decision",
+          "lane": "coord",
+          "label": "Review decision",
+          "x": 560,
+          "y": 850,
+          "instructions": "Review the unresolved findings and the agreed quality bar. Ask the user if the scope decision needs their input. To authorize more work, name the specific blocker, owner, revision and closure condition, then select where work resumes. Stop delivery if the risk cannot be accepted."
+        },
+        {
+          "id": "pr",
+          "lane": "coord",
+          "label": "PR prep and tracking",
+          "x": 560,
+          "y": 1110,
+          "instructions": "Use the approved revision and the team's normal branch and PR process. Push the branch and create or update the PR when authorized. Report the PR link, revision, CI, feedback, outstanding approvals and the next action to the user in this conversation. Send actionable code or test changes back to the Builder with evidence. If waiting on CI, a human decision, merge or the agreed deployment milestone, report what remains and when to recheck. Close tracking only with evidence that the agreed milestone happened. Leave merge, deployment and human approvals to the team's usual owners."
+        },
+        {
+          "id": "retro",
+          "lane": "coord",
+          "label": "Postmortem",
+          "x": 560,
+          "y": 1730,
+          "instructions": "Gather the participants' accounts and add your own intake and delivery experience. Identify concrete causes of rework, useful checks and gaps in the pipeline. Update the work item and relevant project KB/docs within the run's scope. Produce a user-facing report with the PR and delivery evidence, issues and their impact, and specific proposed workflow, agent or skill improvements. Distinguish observations from recommendations.",
+          "gather": true
+        },
+        {
+          "id": "plancheck",
+          "lane": "plan",
+          "label": "Plan check",
+          "x": 1480,
+          "y": 105,
+          "instructions": "Review the proposed plan against the original request and repository. Is it the simplest sufficient approach? Check that every proposed change serves an acceptance criterion and that the plan avoids scope expansion. Return a decision with concrete reasons or the smallest revision required.",
+          "reviewPasses": 3,
+          "reviewEscalation": "plancheck-escalate"
+        },
+        {
+          "id": "implement",
+          "lane": "build",
+          "label": "Implementation",
+          "x": 1490,
+          "y": 570,
+          "instructions": "Implement the approved core behavior and its acceptance tests. On re-entry, address the pre-review findings. Choose your implementation method and delegate as appropriate. Submit a concise summary of the revision, diff, acceptance evidence and any outstanding assumptions."
+        },
+        {
+          "id": "harden",
+          "lane": "build",
+          "label": "Refinement and hardening",
+          "x": 1490,
+          "y": 855,
+          "instructions": "Refine the implementation. Add focused unit and integration coverage at the boundaries that need it. Address findings or CI feedback when returning here. Identify what changed since the reviewed revision, tests run and any remaining risks. When findings share a failure mechanism, inspect the other affected paths and choose between a local fix and a structural correction."
+        },
+        {
+          "id": "finalize",
+          "lane": "build",
+          "label": "Finalization",
+          "x": 1490,
+          "y": 1170,
+          "instructions": "Finish the testing, coverage, documentation and relevant agent-instruction updates. Follow the stage named in the incoming message. When submitting work, identify the exact revision or worktree diff and checks. When passing an approval onward, identify the approved revision. Any material code change needs another hardening review."
+        },
+        {
+          "id": "prereview",
+          "lane": "pre",
+          "label": "Pre-review",
+          "x": 2470,
+          "y": 475,
+          "instructions": "Review the proposed diff and acceptance evidence. Check for unnecessary abstractions, new patterns or precedents, and a simpler implementation that would meet the same criteria. Separate blocking findings from preferences. Return a verdict and actionable evidence.",
+          "reviewPasses": 3,
+          "reviewEscalation": "prereview-escalate"
+        },
+        {
+          "id": "adversarial",
+          "lane": "deep",
+          "label": "Adversarial review",
+          "x": 2470,
+          "y": 815,
+          "instructions": "Independently inspect the revision for product and code correctness, architecture, methodology, team and repository standards, concurrency and security. Choose criteria appropriate to the change. Identify concrete failure cases and missing coverage. Give each blocking finding a location and an observable consequence.",
+          "reviewPasses": 3,
+          "reviewEscalation": "adversarial-escalate"
+        },
+        {
+          "id": "testreview",
+          "lane": "polish",
+          "label": "Test review",
+          "x": 2490,
+          "y": 1190,
+          "instructions": "Check whether tests exercise the real behavior, whether cases overlap, and whether any new dependency is necessary. Check generated mocks against the repository's conventions. Cite the tests that support the acceptance criteria, or identify specific gaps. Return a decision for this revision.",
+          "reviewPasses": 3,
+          "reviewEscalation": "testreview-escalate"
+        },
+        {
+          "id": "housekeep",
+          "lane": "polish",
+          "label": "Housekeeping",
+          "x": 2490,
+          "y": 1420,
+          "instructions": "Review the same revision for concise, accurate comments and documentation, and verify that agent instructions still match the codebase. Identify stale or misleading guidance. Return findings to the Builder or confirm completion.",
+          "reviewPasses": 3,
+          "reviewEscalation": "housekeep-escalate"
+        },
+        {
+          "id": "report-build",
+          "lane": "build",
+          "label": "Session report",
+          "x": 1490,
+          "y": 1620,
+          "instructions": "Reflect on this run from your own conversation. Identify one concrete decision or handoff that helped or caused friction, its consequence, and a suggested improvement if warranted. Cite a revision, test, finding or exchange where possible."
+        },
+        {
+          "id": "report-plan",
+          "lane": "plan",
+          "label": "Session report",
+          "x": 1480,
+          "y": 255,
+          "instructions": "Reflect on this run from your own conversation. Identify one concrete decision or handoff that helped or caused friction, its consequence, and a suggested improvement if warranted. Cite a revision, test, finding or exchange where possible."
+        },
+        {
+          "id": "report-pre",
+          "lane": "pre",
+          "label": "Session report",
+          "x": 2470,
+          "y": 625,
+          "instructions": "Reflect on this run from your own conversation. Identify one concrete decision or handoff that helped or caused friction, its consequence, and a suggested improvement if warranted. Cite a revision, test, finding or exchange where possible."
+        },
+        {
+          "id": "report-deep",
+          "lane": "deep",
+          "label": "Session report",
+          "x": 2470,
+          "y": 965,
+          "instructions": "Reflect on this run from your own conversation. Identify one concrete decision or handoff that helped or caused friction, its consequence, and a suggested improvement if warranted. Cite a revision, test, finding or exchange where possible."
+        },
+        {
+          "id": "report-polish",
+          "lane": "polish",
+          "label": "Session report",
+          "x": 2490,
+          "y": 1630,
+          "instructions": "Reflect on this run from your own conversation. Identify one concrete decision or handoff that helped or caused friction, its consequence, and a suggested improvement if warranted. Cite a revision, test, finding or exchange where possible."
+        },
+        {
+          "id": "done",
+          "label": "Delivery report",
+          "end": "success",
+          "x": 110,
+          "y": 1730
+        },
+        {
+          "id": "unresolved",
+          "end": "failure",
+          "label": "Review unresolved",
+          "x": 110,
+          "y": 850
+        }
+      ],
+      "edges": [
+        {
+          "id": "intake-to-intake",
+          "from": "intake",
+          "to": "intake",
+          "limit": 0,
+          "then": "ask",
+          "handoff": "ask-user",
+          "when": "needs_input"
+        },
+        {
+          "id": "intake-to-plancheck",
+          "from": "intake",
+          "to": "plancheck",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "review",
+          "when": "submit_plan"
+        },
+        {
+          "id": "plancheck-to-intake",
+          "from": "plancheck",
+          "to": "intake",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "intake-revision",
+          "when": "changes"
+        },
+        {
+          "id": "plancheck-to-dispatch",
+          "from": "plancheck",
+          "to": "dispatch",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "approved"
+        },
+        {
+          "id": "dispatch-to-implement",
+          "from": "dispatch",
+          "to": "implement",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass"
+        },
+        {
+          "id": "implement-to-prereview",
+          "from": "implement",
+          "to": "prereview",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "review"
+        },
+        {
+          "id": "prereview-to-implement",
+          "from": "prereview",
+          "to": "implement",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "changes"
+        },
+        {
+          "id": "prereview-to-harden",
+          "from": "prereview",
+          "to": "harden",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "approved"
+        },
+        {
+          "id": "harden-to-adversarial",
+          "from": "harden",
+          "to": "adversarial",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "review"
+        },
+        {
+          "id": "adversarial-to-harden",
+          "from": "adversarial",
+          "to": "harden",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "changes"
+        },
+        {
+          "id": "adversarial-to-finalize",
+          "from": "adversarial",
+          "to": "finalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "enter-final",
+          "when": "approved"
+        },
+        {
+          "id": "finalize-to-testreview",
+          "from": "finalize",
+          "to": "testreview",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "review",
+          "when": "tests"
+        },
+        {
+          "id": "testreview-to-finalize",
+          "from": "testreview",
+          "to": "finalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "enter-final",
+          "when": "changes"
+        },
+        {
+          "id": "testreview-to-finalize-approved",
+          "from": "testreview",
+          "to": "finalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "tests-approved",
+          "when": "approved"
+        },
+        {
+          "id": "finalize-to-housekeep",
+          "from": "finalize",
+          "to": "housekeep",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "review",
+          "when": "housekeeping"
+        },
+        {
+          "id": "housekeep-to-finalize",
+          "from": "housekeep",
+          "to": "finalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "enter-final",
+          "when": "changes"
+        },
+        {
+          "id": "housekeep-to-finalize-approved",
+          "from": "housekeep",
+          "to": "finalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "house-approved",
+          "when": "approved"
+        },
+        {
+          "id": "finalize-to-harden",
+          "from": "finalize",
+          "to": "harden",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "rework"
+        },
+        {
+          "id": "finalize-to-pr",
+          "from": "finalize",
+          "to": "pr",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "track",
+          "when": "ready"
+        },
+        {
+          "id": "pr-to-pr",
+          "from": "pr",
+          "to": "pr",
+          "limit": 0,
+          "then": "ask",
+          "handoff": "track",
+          "when": "waiting"
+        },
+        {
+          "id": "pr-to-harden",
+          "from": "pr",
+          "to": "harden",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass",
+          "when": "rework"
+        },
+        {
+          "id": "pr-to-report-build",
+          "from": "pr",
+          "to": "report-build",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "request-report",
+          "when": "landed"
+        },
+        {
+          "id": "report-build-to-retro",
+          "from": "report-build",
+          "to": "retro",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "collect"
+        },
+        {
+          "id": "pr-to-report-plan",
+          "from": "pr",
+          "to": "report-plan",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "request-report",
+          "when": "landed"
+        },
+        {
+          "id": "report-plan-to-retro",
+          "from": "report-plan",
+          "to": "retro",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "collect"
+        },
+        {
+          "id": "pr-to-report-pre",
+          "from": "pr",
+          "to": "report-pre",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "request-report",
+          "when": "landed"
+        },
+        {
+          "id": "report-pre-to-retro",
+          "from": "report-pre",
+          "to": "retro",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "collect"
+        },
+        {
+          "id": "pr-to-report-deep",
+          "from": "pr",
+          "to": "report-deep",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "request-report",
+          "when": "landed"
+        },
+        {
+          "id": "report-deep-to-retro",
+          "from": "report-deep",
+          "to": "retro",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "collect"
+        },
+        {
+          "id": "pr-to-report-polish",
+          "from": "pr",
+          "to": "report-polish",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "request-report",
+          "when": "landed"
+        },
+        {
+          "id": "report-polish-to-retro",
+          "from": "report-polish",
+          "to": "retro",
+          "limit": 1,
+          "then": "ask",
+          "handoff": "collect"
+        },
+        {
+          "id": "retro-to-done",
+          "from": "retro",
+          "to": "done",
+          "limit": 3,
+          "then": "ask"
+        },
+        {
+          "id": "plancheck-escalate",
+          "from": "plancheck",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "changes"
+        },
+        {
+          "id": "prereview-escalate",
+          "from": "prereview",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "changes"
+        },
+        {
+          "id": "adversarial-escalate",
+          "from": "adversarial",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "changes"
+        },
+        {
+          "id": "testreview-escalate",
+          "from": "testreview",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "changes"
+        },
+        {
+          "id": "housekeep-escalate",
+          "from": "housekeep",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "changes"
+        },
+        {
+          "id": "decision-to-intake",
+          "from": "decision",
+          "to": "intake",
+          "when": "replan",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "intake-revision"
+        },
+        {
+          "id": "decision-to-implement",
+          "from": "decision",
+          "to": "implement",
+          "when": "rebuild",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass"
+        },
+        {
+          "id": "decision-to-harden",
+          "from": "decision",
+          "to": "harden",
+          "when": "rework",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "pass"
+        },
+        {
+          "id": "decision-to-finalize",
+          "from": "decision",
+          "to": "finalize",
+          "when": "refinalize",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "enter-final"
+        },
+        {
+          "id": "decision-to-unresolved",
+          "from": "decision",
+          "to": "unresolved",
+          "when": "stop_review",
+          "limit": 3,
+          "then": "ask"
+        }
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "id": "coordinator-profile",
+      "name": "Claude Coordinator",
+      "engine": "claude",
+      "model": "opus",
+      "effortLevel": "high"
+    },
+    {
+      "id": "builder-profile",
+      "name": "Claude Builder",
+      "engine": "claude",
+      "model": "sonnet",
+      "effortLevel": "high"
+    },
+    {
+      "id": "review-profile",
+      "name": "GPT Reviewer",
+      "engine": "codex",
+      "codexEffort": "medium"
+    },
+    {
+      "id": "test-profile",
+      "name": "GPT Test and Housekeeping Reviewer",
+      "engine": "codex",
+      "codexEffort": "high"
+    }
+  ],
+  "handoffs": [
+    {
+      "id": "open",
+      "name": "Start intake",
+      "text": "User request:\n{{input}}\n\nEnd with exactly one of these lines:\n{{phrases.submit_plan}}\n{{phrases.needs_input}}"
+    },
+    {
+      "id": "intake-revision",
+      "name": "Revise plan",
+      "text": "Plan check or clarification:\n{{response}}\n\nOriginal request:\n{{input}}\n\nEnd with exactly one of these lines:\n{{phrases.submit_plan}}\n{{phrases.needs_input}}"
+    },
+    {
+      "id": "ask-user",
+      "name": "Clarify intake",
+      "text": "Coordinator's question:\n{{response}}\n\nUser clarification (add your answer here before sending):\n\nEnd with exactly one of these lines:\n{{phrases.submit_plan}}\n{{phrases.needs_input}}"
+    },
+    {
+      "id": "review",
+      "name": "Request review",
+      "text": "Submission from {{session}} for the current review pass. Identify the revision or plan you reviewed.\n\nRequest:\n{{input}}\n\nSubmission:\n{{response}}\n\nEnd with exactly one of these lines:\n{{phrases.approved}}\n{{phrases.changes}}"
+    },
+    {
+      "id": "pass",
+      "name": "Pass work onward",
+      "text": "From {{session}}:\n{{response}}"
+    },
+    {
+      "id": "enter-final",
+      "name": "Prepare final revision",
+      "text": "Findings or handoff from {{session}}:\n{{response}}\n\nPrepare the revision for test review. If material code changes are needed, return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.tests}}\n{{phrases.rework}}"
+    },
+    {
+      "id": "tests-approved",
+      "name": "Pass test approval",
+      "text": "Test review:\n{{response}}\n\nSubmit the reviewed revision for housekeeping. If you changed it, resubmit tests; material code changes return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.housekeeping}}\n{{phrases.tests}}\n{{phrases.rework}}"
+    },
+    {
+      "id": "house-approved",
+      "name": "Confirm reviewed revision",
+      "text": "Housekeeping review:\n{{response}}\n\nHand the reviewed revision to the Coordinator if it is still current. If the diff changed, resubmit tests; material code changes return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.ready}}\n{{phrases.tests}}\n{{phrases.rework}}"
+    },
+    {
+      "id": "track",
+      "name": "Track delivery",
+      "text": "Delivery handoff or tracking update:\n{{response}}\n\nUse PR PENDING while external work is outstanding, RETURN TO HARDENING for implementation changes, and DELIVERY CONFIRMED once the agreed milestone is verified.\n\nEnd with exactly one of these lines:\n{{phrases.landed}}\n{{phrases.rework}}\n{{phrases.waiting}}"
+    },
+    {
+      "id": "request-report",
+      "name": "Request session report",
+      "text": "The Coordinator has completed delivery tracking:\n{{response}}\n\nContribute your session's postmortem observations."
+    },
+    {
+      "id": "collect",
+      "name": "Collect session report",
+      "text": "Report from {{session}}:\n{{response}}"
+    },
+    {
+      "id": "decision-brief",
+      "name": "Escalate unresolved review",
+      "text": "Review budget reached for {{session}}.\n\nReviewer evidence:\n{{response}}\n\nOriginal request:\n{{input}}\n\nEnd with exactly one of these lines:\n{{phrases.replan}}\n{{phrases.rebuild}}\n{{phrases.rework}}\n{{phrases.refinalize}}\n{{phrases.stop_review}}"
+    }
+  ],
+  "phrases": [
+    {
+      "id": "submit_plan",
+      "name": "submit_plan",
+      "text": "PLAN READY"
+    },
+    {
+      "id": "needs_input",
+      "name": "needs_input",
+      "text": "NEEDS INPUT"
+    },
+    {
+      "id": "approved",
+      "name": "approved",
+      "text": "APPROVED"
+    },
+    {
+      "id": "changes",
+      "name": "changes",
+      "text": "CHANGES REQUESTED"
+    },
+    {
+      "id": "tests",
+      "name": "tests",
+      "text": "SUBMIT TESTS"
+    },
+    {
+      "id": "housekeeping",
+      "name": "housekeeping",
+      "text": "SUBMIT HOUSEKEEPING"
+    },
+    {
+      "id": "ready",
+      "name": "ready",
+      "text": "IMPLEMENTATION COMPLETE"
+    },
+    {
+      "id": "rework",
+      "name": "rework",
+      "text": "RETURN TO HARDENING"
+    },
+    {
+      "id": "waiting",
+      "name": "waiting",
+      "text": "PR PENDING"
+    },
+    {
+      "id": "landed",
+      "name": "landed",
+      "text": "DELIVERY CONFIRMED"
+    },
+    {
+      "id": "replan",
+      "name": "replan",
+      "text": "REVISE PLAN"
+    },
+    {
+      "id": "rebuild",
+      "name": "rebuild",
+      "text": "REVISE IMPLEMENTATION"
+    },
+    {
+      "id": "refinalize",
+      "name": "refinalize",
+      "text": "REVISE FINALIZATION"
+    },
+    {
+      "id": "stop_review",
+      "name": "stop_review",
+      "text": "STOP DELIVERY"
+    }
+  ]
+}

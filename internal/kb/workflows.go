@@ -60,6 +60,11 @@ type Node struct {
 	Profile      string `json:"profile"` // standalone sessions
 	Lane         string `json:"lane,omitempty"`
 	Instructions string `json:"instructions,omitempty"`
+	// ReviewPasses is zero for an ordinary step, two for review and verification,
+	// or three to allow a final pass on a named blocker. ReviewEscalation is
+	// the outgoing edge that replaces the changes route when review is exhausted.
+	ReviewPasses     int    `json:"reviewPasses,omitempty"`
+	ReviewEscalation string `json:"reviewEscalation,omitempty"`
 	// Gather has the node wait for all that is on its way to it and take it
 	// as one message.
 	Gather bool `json:"gather"`
@@ -228,6 +233,10 @@ func (f *file) checkedWorkflow(w Workflow) (Workflow, error) {
 	}
 	for i, n := range w.Nodes {
 		switch {
+		case n.ReviewPasses != 0 && n.ReviewPasses != 2 && n.ReviewPasses != 3:
+			return w, errors.New("a review step allows two passes or two plus a blocker pass")
+		case n.End != "" && n.ReviewPasses != 0 || n.ReviewPasses == 0 && n.ReviewEscalation != "":
+			return w, errors.New("only a review step can have a review budget or escalation")
 		case n.ID == "":
 			return w, errors.New("a workflow's node needs an id")
 		case slices.ContainsFunc(w.Nodes[:i], func(o Node) bool { return o.ID == n.ID }):

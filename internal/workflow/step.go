@@ -675,9 +675,14 @@ func (r *Run) carry(id string, t Turn, now time.Time) {
 // reaches the end at now. A turn no edge goes with, in a workflow that has an
 // end, is held as having nowhere to go.
 func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
+	step := r.node(id)
+	escalate := r.reviewDecision(step, t, phrase)
 	went := false
 	for _, e := range r.Graph.Edges {
 		if e.From != id || (e.When != "" && e.When != phrase) {
+			continue
+		}
+		if step.ReviewPasses > 0 && (e.ID == step.ReviewEscalation) != escalate {
 			continue
 		}
 		went = true
@@ -737,6 +742,9 @@ func (r *Run) reach(end, node, edge, text string, now time.Time) {
 // send has a handoff arrive for a node.
 func (r *Run) send(to string, a Arrival) {
 	r.Delivered++
+	if !slices.Contains(r.Traversed, a.Edge) {
+		r.Traversed = append(r.Traversed, a.Edge)
+	}
 	n := r.Nodes[to]
 	n.Waiting = append(n.Waiting, a)
 }
@@ -782,6 +790,11 @@ func (r *Run) advance(now time.Time) []Act {
 		if (n.State != Fresh && n.State != Resting) || len(n.Waiting) == 0 || r.failed(node.ID) || r.laneOccupied(node) {
 			continue
 		}
+		if node.ReviewPasses > 0 && slices.ContainsFunc(r.Held, func(h Held) bool {
+			return h.Node == node.ID && (h.Kind == HeldPhrase || h.Kind == HeldNowhere)
+		}) {
+			continue
+		}
 		a, by := n.Waiting[0], via(n.Waiting[:1])
 		switch {
 		case !node.Gather:
@@ -791,7 +804,16 @@ func (r *Run) advance(now time.Time) []Act {
 		default:
 			continue
 		}
-		if node.Instructions != "" {
+		if node.ReviewPasses > 0 {
+			a.Text = r.reviewPrompt(node, a.Text)
+			// Make the configured verdicts available even on the entry step or
+			// when the submission handoff does not name them.
+			for _, phrase := range r.waitedOn(node.ID) {
+				if !slices.Contains(a.Asked, phrase) {
+					a.Asked = append(a.Asked, phrase)
+				}
+			}
+		} else if node.Instructions != "" {
 			a.Text = node.Instructions + "\n\n" + a.Text
 		}
 		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: by}, now)...)

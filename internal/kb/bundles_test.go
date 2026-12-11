@@ -2,6 +2,7 @@ package kb_test
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -91,5 +92,69 @@ func TestBundleImportIsAtomicAndRejectsLocalIDs(t *testing.T) {
 	b.Version = 2
 	if _, err := dst.Import(b); err == nil {
 		t.Fatal("accepted unsupported format")
+	}
+}
+
+// The starter workflow must survive ID remapping on another installation
+// with executable review, rework, and escalation routes.
+func TestReviewedDeliveryBundle(t *testing.T) {
+	data, err := os.ReadFile("../../examples/workflows/reviewed-feature-delivery.slorp.json")
+	must(t, err)
+	var b kb.Bundle
+	must(t, json.Unmarshal(data, &b))
+	for range 2 {
+		s := open(t)
+		r, err := s.Import(b)
+		must(t, err)
+		k := s.Knowledge()
+		w := k.Workflows[0]
+		if ps := kb.Check(w, k); len(ps) != 0 {
+			t.Fatalf("workflow problems: %+v", ps)
+		}
+		reviews := 0
+		for _, n := range w.Nodes {
+			if n.ReviewPasses == 0 {
+				continue
+			}
+			reviews++
+			if n.ReviewPasses != 3 || n.ReviewEscalation == "" {
+				t.Fatalf("incomplete review budget: %+v", n)
+			}
+		}
+		if reviews != 5 {
+			t.Fatalf("%d review steps, want 5", reviews)
+		}
+		b, err = s.Export("workflow", r.Workflow)
+		must(t, err)
+	}
+}
+
+func TestReplaceDefinitionsIsAtomicAndKeepsSharedRoles(t *testing.T) {
+	s := open(t)
+	must(t, s.Add(kb.SectionRoles, kb.Entry{Name: "Operator"}))
+	role := s.Knowledge().Roles[0].ID
+	must(t, s.File("my-session", "", role, kb.CodexPermissions{}))
+	profile, err := s.AddProfile(kb.Profile{Name: "Builder", Engine: kb.EngineClaude, Default: true, Role: role})
+	must(t, err)
+	_, err = s.AddWorkflow(kb.Workflow{Name: "Delivery", Nodes: []kb.Node{{ID: "entry", Profile: profile}}})
+	must(t, err)
+	_, err = s.AddHandoff(kb.Handoff{Name: "Old handoff", Text: "Review."})
+	must(t, err)
+	_, err = s.AddPhrase(kb.Phrase{Name: "old", Text: "OLD"})
+	must(t, err)
+	b := kb.Bundle{Format: "slorp.definitions", Version: 1, Profiles: []kb.Profile{{ID: "p", Name: "Builder", Engine: kb.EngineCodex}}, Workflows: []kb.Workflow{{ID: "w", Name: "Delivery", Nodes: []kb.Node{{ID: "entry", Profile: "missing"}}}}}
+	before := s.Knowledge()
+	if _, err := s.ReplaceDefinitions(b); err == nil || !reflect.DeepEqual(s.Knowledge(), before) {
+		t.Fatal("invalid replacement changed the library or was accepted")
+	}
+	b.Workflows[0].Nodes[0].Profile = "p"
+	r, err := s.ReplaceDefinitions(b)
+	must(t, err)
+	k := s.Knowledge()
+	if len(k.Workflows) != 1 || len(k.Profiles) != 1 || len(k.Handoffs) != 0 || len(k.Phrases) != 0 || k.Workflows[0].ID != r.Workflow || k.Workflows[0].Name != "Delivery" || k.Profiles[0].ID == profile || k.Profiles[0].Name != "Builder" || k.Profiles[0].Default || k.Workflows[0].Nodes[0].Profile != k.Profiles[0].ID {
+		t.Fatalf("unexpected replaced library: %+v", k)
+	}
+	if got, ok := s.RoleOf("my-session"); !ok || got.ID != role {
+		t.Fatal("lost a session role assignment")
 	}
 }

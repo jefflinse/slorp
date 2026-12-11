@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jefflinse/slorp/internal/claude"
@@ -79,6 +80,7 @@ type Starter struct {
 	launchers map[string]Launcher
 	host      string
 	turns     *turnBook
+	reopening sync.Map // archived session IDs being reopened by the page or a workflow
 }
 
 // NewStarter returns a Starter that starts sessions through launchers, by
@@ -86,6 +88,26 @@ type Starter struct {
 // at host.
 func NewStarter(h *hub.Hub, k *kb.Store, launchers map[string]Launcher, host string) *Starter {
 	return &Starter{hub: h, kb: k, launchers: launchers, host: host, turns: newTurnBook()}
+}
+
+// resumeArchived reopens the recorded conversation using its saved permissions.
+func (s *Starter) resumeArchived(ctx context.Context, a hub.Archived, dir, prompt string, startRuntime bool) error {
+	if _, busy := s.reopening.LoadOrStore(a.ID, true); busy {
+		return fmt.Errorf("%w: the session is already reopening", hub.ErrLifecycleConflict)
+	}
+	defer s.reopening.Delete(a.ID)
+	if s.hub.HeldOpen(a.ID) || slices.ContainsFunc(s.hub.Sessions(), func(o hub.Session) bool { return o.ID == a.ID }) {
+		return hub.ErrLifecycleConflict
+	}
+	if a.Agent == codex.Agent {
+		if startRuntime {
+			ctx = hub.WithRuntimeStart(ctx)
+		}
+		if p := s.kb.CodexPermissionsOf(a.ID); p != (kb.CodexPermissions{}) {
+			ctx = hub.WithCodexPermissions(ctx, p.Sandbox, p.Approvals)
+		}
+	}
+	return s.launchers[a.Agent].Resume(ctx, a.ID, dir, prompt)
 }
 
 // Start begins a session as asked and files it. It returns the session's

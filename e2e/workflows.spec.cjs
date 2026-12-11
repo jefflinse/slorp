@@ -75,6 +75,7 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
     knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: structuredClone(workspaces), profiles: structuredClone(profiles), handoffs: structuredClone(HANDOFFS), phrases: structuredClone(PHRASES), workflows: structuredClone(workflows) },
     problems: structuredClone(problems) }
   advertise(data, off)
+  data.reviewBudgets = true
   if (bare) { delete data.knowledge.workflows; delete data.problems }
   const o = { data, asked: [], seq: workflows.length, refuse: '', hold: false, release: null, holdReads: false, heldReads: [], events: [], errors: [], allowed: [],
     runs: runs && structuredClone(runs), runAsked: [], replied: [], next: null, runSeq: 0, holdWhole: false, releaseWhole: null, runReads: [] }
@@ -867,8 +868,36 @@ test('a workflow bundle downloads and can be chosen for import on another machin
   assert.equal(await team.page.locator('.kbnav button.on').getAttribute('data-id'), 'w42')
 })
 
+test('replacing definitions requires confirmation after choosing the bundle', async t => {
+  const o = await world(t, { workflows: [LOOP] })
+  const bundle = { format: 'slorp.definitions', version: 1, workflows: [{ ...LOOP, name: 'Revised delivery' }], profiles: PROFILES, handoffs: HANDOFFS, phrases: PHRASES }
+  let puts = 0
+  await o.page.route('**/api/definitions', route => {
+    assert.equal(route.request().method(), 'PUT')
+    assert.deepEqual(route.request().postDataJSON(), bundle)
+    o.data.knowledge.workflows = [{ ...bundle.workflows[0], id: 'w42' }]
+    puts++
+    return route.fulfill({ json: { added: 9, reused: 0, workflow: 'w42' } })
+  })
+  for (const accept of [false, true]) {
+    const choosing = o.page.waitForEvent('filechooser')
+    await o.page.getByRole('button', { name: 'Replace from Bundle…' }).click()
+    const chooser = await choosing
+    o.page.once('dialog', dialog => {
+      assert.match(dialog.message(), /team.slorp.json/)
+      return accept ? dialog.accept() : dialog.dismiss()
+    })
+    await chooser.setFiles({ name: 'team.slorp.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bundle)) })
+    if (accept) await o.toast.getByText('Workflow library replaced').waitFor()
+    assert.equal(puts, accept ? 1 : 0)
+    assert.equal(await o.page.locator('.kbnav button.on').getAttribute('data-id'), accept ? 'w42' : LOOP.id)
+  }
+})
+
 test('a new profile can be configured, saved and used without leaving the workflow', async t => {
   const o = await world(t, { profiles: [] })
+  o.data.capabilities.codex.workflowAutoPermissions = true
+  await o.publish()
   await newWorkflow(o, 'Plan')
   const newProfile = o.page.getByRole('button', { name: 'New Profile' })
   const dialog = o.page.getByRole('dialog', { name: 'New Session Profile' })
@@ -880,6 +909,8 @@ test('a new profile can be configured, saved and used without leaving the workfl
   await dialog.getByLabel('Profile name').fill('Planner')
   await dialog.getByRole('button', { name: 'Codex', exact: true }).click()
   await dialog.getByLabel('Profile Codex model').fill('test-model')
+  await dialog.getByLabel('Profile sandbox').selectOption('read-only')
+  assert.equal(await dialog.getByLabel('Profile approvals').inputValue(), 'auto-review')
   await dialog.getByRole('button', { name: 'Create Profile' }).click()
   await dialog.waitFor({ state: 'detached' })
   const card = o.page.locator('.wprofile', { hasText: 'Planner' })
@@ -899,6 +930,25 @@ test('a new profile can be configured, saved and used without leaving the workfl
   await o.page.locator('.wlane strong', { hasText: 'Planner' }).waitFor()
   assert.deepEqual(await o.page.locator('.wprofile b').allTextContents(), ['Planner', 'Writer'])
   assert.equal(o.saved('w1').nodes.length, 1)
+})
+
+test('review budgets save on the step and the run shows the recorded pass and escalation route', async t => {
+  const graph = structuredClone(LOOP)
+  graph.nodes.push({ id: 'decision', label: 'Coordinator decision', profile: 'p1', x: 920, y: 300 })
+  graph.edges.push(edge('escalate', 'n2', 'decision', 'h2', { when: 'ph1' }))
+  const snapshot = structuredClone(graph)
+  Object.assign(snapshot.nodes[1], { reviewPasses: 3, reviewEscalation: 'escalate' })
+  const o = await runWorld(t, [RUN('r1', { graph: snapshot, nodes: { n2: { state: 'working', entered: 3, reviewPass: 3 } } })], { workflows: [graph] })
+  await o.card('Reviewer').click()
+  await o.panel.getByLabel('Review budget').selectOption('3')
+  await o.panel.getByLabel('Escalation handoff', { exact: false }).selectOption('escalate')
+  await o.settled()
+  assert.equal(o.saved('w1').nodes[1].reviewPasses, 3)
+  assert.equal(o.saved('w1').nodes[1].reviewEscalation, 'escalate')
+  await openRun(o)
+  assert.match(await o.card('Reviewer').innerText(), /Blocker resolution · 3 of 3/)
+  await o.page.getByLabel('Edge visibility').selectOption('future')
+  assert.match(await o.page.locator('#wfc-escalate').innerText(), /Review escalated/)
 })
 
 test('the run shows the active review step and both conditional destinations', async t => {
@@ -1026,7 +1076,7 @@ test('a run is watched as the service changes it, to its end', async t => {
   assert.equal(await o.card('Implementer').locator('.wn').textContent(), '1×')
   assert.equal(await o.status('Reviewer').textContent(), 'not started')
   assert.equal(await o.card('Reviewer').locator('.dot').count(), 0)
-  assert.deepEqual(await o.page.locator('#wfcanvas .wchip').allTextContents(), ['Request review · 0 / 3', 'Return findings · changes_required · 0 / 2'])
+  assert.deepEqual(await o.page.locator('#wfcanvas .wchip').allTextContents(), [])
   assert.equal(await o.card('Implementer').locator('.wm').textContent(), 'Claude Code · Opus')
   /* The node at work is marked, and the edge its message came along; the run's first message came along none. */
   const marked = async () => [await o.page.locator('#wfcanvas .wnode.live b').allTextContents(), await o.page.locator('#wfcanvas .wedge.via').evaluateAll(all => all.map(p => [p.id, p.getAttribute('marker-end')].join(' '))),
@@ -1068,12 +1118,53 @@ test('a run is watched as the service changes it, to its end', async t => {
   assert.equal(await o.page.locator('.kbnav .wrun.on').evaluate(b => b.lastChild.textContent), 'finished')
 })
 
+test('live edge visibility follows actual arrivals, past deliveries and reachable branches through a loop', async t => {
+  const graph = structuredClone(LOOP)
+  graph.nodes.push(node('prior', 'Intake', 'p1', 50, 10), node('finish', 'Close', 'p1', 850, 200))
+  graph.edges.push(edge('manual', 'prior', 'n1', 'h1'), edge('unused', 'prior', 'finish', 'h2'), edge('close', 'n2', 'finish', 'h2'))
+  graph.edges.push(edge('spent', 'n2', 'prior', 'h2', { then: 'stop', limit: 1 }))
+  const nodes = { n1: { state: 'resting' }, n2: { state: 'working', message: { via: ['e1'] } } }
+  const o = await runWorld(t, [RUN('r1', { graph, nodes, traversed: ['spent', 'manual', 'e1'], sent: { e1: 1, spent: 1 } })], { workflows: [graph] })
+  await openRun(o)
+  const select = o.page.getByRole('combobox', { name: 'Edge visibility' })
+  const check = async ids => {
+    for (const selector of ['.wedge', '.wchip']) {
+      assert.deepEqual(await o.page.locator('#wfcanvas ' + selector).evaluateAll(items => items.map(el => el.id.slice(4)).sort()), [...ids].sort())
+    }
+    assert.equal(await o.page.locator('#wfcanvas .wnode').count(), 4)
+  }
+  assert.equal(await select.inputValue(), 'active')
+  await check(['e1'])
+  await select.selectOption('past')
+  await check(['manual', 'e1', 'spent'])
+  await select.selectOption('future')
+  await check(['e1', 'e2', 'close'])
+  await select.selectOption('all')
+  await check(graph.edges.map(e => e.id))
+  await select.selectOption('active')
+  Object.assign(o.run('r1').nodes, { n1: { state: 'working', message: { via: ['e2', 'manual'] } }, n2: { state: 'resting' } })
+  await o.publish()
+  await check(['e2', 'manual'])
+  await select.selectOption('past')
+  await o.page.reload()
+  await select.waitFor()
+  assert.equal(await select.inputValue(), 'past')
+  Object.assign(o.run('r1'), { state: 'finished', endedAt: ago(0) })
+  await o.publish()
+  assert.equal(await select.count(), 0)
+  await check(graph.edges.map(e => e.id))
+  await mode(o, 'Editor').click()
+  assert.equal(await select.count(), 0)
+  await check(graph.edges.map(e => e.id))
+})
+
 test('a run is drawn from its own graph when the workflow has changed since, and cannot be changed on the canvas', async t => {
   const changed = { ...LOOP, nodes: [{ ...LOOP.nodes[0], label: 'Builder', x: 300 }, LOOP.nodes[1], node('n3', 'Tester', 'p1', 900, 500)], edges: [LOOP.edges[0]] }
   const o = await world(t, { workflows: [changed], runs: [RUN('r1')], sessions: runSessions() })
   await mode(o, 'Runs').click()
   await o.page.locator('#wfcanvas.run').waitFor()
   assert.deepEqual(await o.page.locator('#wfcanvas .wnode b').allTextContents(), ['Implementer', 'Reviewer'])
+  await o.page.getByLabel('Edge visibility').selectOption('all')
   assert.equal(await o.page.locator('#wfcanvas .wchip').count(), 2)
   assert.equal((await o.card('Implementer').boundingBox()).x - (await o.page.locator('#wfcanvas').boundingBox()).x, 80)
   assert.equal(await o.page.locator('#wfcanvas .whandle').count(), 0)
@@ -1135,6 +1226,35 @@ test('a held handoff at its limit is shown, opened in the Send To dialog with th
   assert.equal(await o.page.locator('#wfcanvas .held:not(marker)').count(), 0)
 })
 
+test('a zero-limit self handoff accepts a reply in the run or a recheck without a reply', async t => {
+  const graph = structuredClone(LOOP)
+  graph.edges.push(edge('wait', 'n2', 'n2', 'h2', { limit: 0 }))
+  const held = { id: 'wait1', kind: 'limit', node: 'n2', edge: 'wait', text: 'May I open the PR?\nPR PENDING' }
+  const o = await runWorld(t, [RUN('r1', { graph, held: [held] })])
+  await openRun(o)
+  const row = o.panel.locator('#wfh-wait1')
+  assert.match(await row.innerText(), /Dropping this handoff ends this path/)
+  await row.getByRole('button', { name: 'Reply and continue…' }).click()
+  const dialog = o.page.getByRole('dialog', { name: 'Waiting for your reply' })
+  const reply = dialog.getByLabel(/Your reply/)
+  await reply.fill('Approved. Open the PR.')
+  await o.publish()
+  assert.equal(await reply.inputValue(), 'Approved. Open the PR.')
+  assert.equal(await dialog.getByLabel('Message from this step').inputValue(), held.text)
+  await dialog.getByRole('button', { name: 'Continue run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/wait1', body: { do: 'send', text: held.text + '\n\nUser reply:\nApproved. Open the PR.' } })
+
+  o.run('r1').held.push({ ...held, id: 'wait2', text: 'Check whether the PR has merged.' })
+  await o.publish()
+  await o.panel.getByRole('button', { name: 'Reply and continue…' }).click()
+  await reply.waitFor()
+  assert.equal(await reply.inputValue(), '')
+  await dialog.getByRole('button', { name: 'Continue run' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(posted(o), { url: '/api/runs/r1/held/wait2', body: { do: 'send', text: 'Check whether the PR has merged.' } })
+})
+
 test('a message that failed is tried again, a cut response says why, and a refusal is shown', async t => {
   const o = await runWorld(t, [RUN('r1', { held: [
     { id: 'h1', kind: 'failed', node: 'n2', edge: 'e1', text: '/review this', why: 'Claude Code runs a message beginning with / as a command.' },
@@ -1143,6 +1263,7 @@ test('a message that failed is tried again, a cut response says why, and a refus
     { id: 'h4', kind: 'ceiling', node: 'n2', edge: 'e2', text: 'The reviewer found: more' }], delivered: 50 })])
   await openRun(o)
   assert.match(await o.card('Implementer').getAttribute('class'), /held/)
+  await o.page.getByLabel('Edge visibility').selectOption('all')
   for (const id of ['wfc-e1', 'wfe-e1', 'wfc-e2', 'wfe-e2']) assert.match(await o.page.locator(`#${id}`).getAttribute('class'), /held/)
   assert.match(await o.panel.locator('#wfh-h4').textContent(), /Held at the Ceiling.*Reviewer to Implementer.*The run has sent 50 handoffs, as many as it may before it asks\. Sending this lets it send as many again\./)
   await o.chip('Return findings').click()
@@ -1200,6 +1321,8 @@ test('a stuck node says why in words, and Use Latest Response is offered only wh
   await mode(o, 'Runs').click()
   assert.equal(await o.listed().locator('.wmark.err').count(), 1)
   await openRun(o)
+  assert.equal(await o.page.locator('#wfcanvas .wedge').count(), 0)
+  await o.page.getByLabel('Edge visibility').selectOption('past')
   assert.equal(await o.page.locator('#wfcanvas .wedge').count(), 1)
   assert.equal(await o.page.locator('#wfcanvas :is(.wedge, .wchip).via').count(), 0)
   for (const [i, k] of keys.entries()) {
@@ -2698,6 +2821,18 @@ test('a node whose profile goes on without asking carries a mark, in the editor 
   await o.panel.getByRole('button', { name: /^‹ / }).click()
   await o.card('Implementer').waitFor()
   assert.deepEqual(await cardsMarked(o), [['Implementer', 'Goes on without asking you: Auto Mode'], ['Reviewer', ''], ['Approved', ''], ['Rejected', '']])
+})
+
+test('the editor previews native workflow defaults while older runs show their recorded permissions', async t => {
+  const profiles = [PROFILES[0], { ...CODEX, id: 'p2' }]
+  const o = await runWorld(t, [RUN('r1', { profiles })], { profiles })
+  o.data.capabilities.claude.workflowAutoPermissions = true
+  o.data.capabilities.codex.workflowAutoPermissions = true
+  await o.publish()
+  await o.card('Reviewer').getByTitle('Goes on without asking you: Auto-review').waitFor()
+  assert.deepEqual(await cardsMarked(o), [['Implementer', 'Goes on without asking you: Auto Mode'], ['Reviewer', 'Goes on without asking you: Auto-review']])
+  await openRun(o)
+  assert.equal(await unasked(o).count(), 0)
 })
 
 test('a node of a workflow whose profiles ask, whatever they set, carries no mark, in the editor or in a run', async t => {

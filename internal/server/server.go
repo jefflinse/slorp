@@ -117,7 +117,8 @@ type agentCapabilities struct {
 	Attach bool `json:"attach"`
 	// Permissions is whether its sessions are started with the permission
 	// mode, or the Codex sandbox and approvals, a start request names.
-	Permissions bool `json:"permissions"`
+	Permissions             bool `json:"permissions"`
+	WorkflowAutoPermissions bool `json:"workflowAutoPermissions,omitempty"`
 }
 
 // Launcher starts, reopens and stops one agent's sessions in the background.
@@ -310,6 +311,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		_, c.Attach = launcher.(attachCommander)
 		c.Attach = c.Attach || agent == claude.Agent && launcher != nil
 		c.Permissions = (agent == claude.Agent || agent == codex.Agent) && launcher != nil
+		c.WorkflowAutoPermissions = c.Permissions && runs != nil
 		capabilities[agent] = c
 	}
 	lifecycleRoutes(mux, h, k, launchers, terminals)
@@ -332,9 +334,10 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			Integrations []integrations.Status        `json:"integrations"`
 			Capabilities map[string]agentCapabilities `json:"capabilities"`
 			// RunsFrom is whether POST /api/runs takes from.
-			RunsFrom bool           `json:"runsFrom"`
-			Runs     []workflow.Run `json:"runs"`
-		}{h.State(), here, m.Status(r.Context()), capabilities, runs != nil, kept})
+			RunsFrom      bool           `json:"runsFrom"`
+			ReviewBudgets bool           `json:"reviewBudgets"`
+			Runs          []workflow.Run `json:"runs"`
+		}{h.State(), here, m.Status(r.Context()), capabilities, runs != nil, runs != nil, kept})
 	})
 	if runs != nil {
 		runRoutes(mux, runs)
@@ -549,14 +552,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		ctx := r.Context()
-		if in.StartRuntime {
-			ctx = hub.WithRuntimeStart(ctx)
-		}
-		if p := k.CodexPermissionsOf(a.ID); a.Agent == codex.Agent && p != (kb.CodexPermissions{}) {
-			ctx = hub.WithCodexPermissions(ctx, p.Sandbox, p.Approvals)
-		}
-		if err := launcher.Resume(ctx, a.ID, dir, strings.TrimSpace(in.Prompt)); err != nil {
+		if err := starter.resumeArchived(r.Context(), a, dir, strings.TrimSpace(in.Prompt), in.StartRuntime); err != nil {
 			lifecycleError(w, err, a.ID)
 			return
 		}
@@ -764,7 +760,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		enc.SetIndent("", "  ")
 		enc.Encode(bundle)
 	})
-	mux.HandleFunc("POST /api/definitions/import", func(w http.ResponseWriter, r *http.Request) {
+	importDefinitions := func(w http.ResponseWriter, r *http.Request) {
 		var bundle kb.Bundle
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
 		dec.DisallowUnknownFields()
@@ -776,14 +772,20 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 			http.Error(w, "Unexpected data after the definitions file", http.StatusBadRequest)
 			return
 		}
-		result, err := k.Import(bundle)
+		install := k.Import
+		if r.Method == http.MethodPut {
+			install = k.ReplaceDefinitions
+		}
+		result, err := install(bundle)
 		if err != nil {
 			http.Error(w, err.Error(), editFailed(err))
 			return
 		}
 		h.Touch()
 		writeJSON(w, http.StatusOK, result)
-	})
+	}
+	mux.HandleFunc("POST /api/definitions/import", importDefinitions)
+	mux.HandleFunc("PUT /api/definitions", importDefinitions)
 
 	mux.HandleFunc("POST /api/profiles", func(w http.ResponseWriter, r *http.Request) {
 		var said json.RawMessage

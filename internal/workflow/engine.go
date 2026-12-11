@@ -100,6 +100,9 @@ type Starter interface {
 	// returns the session's id, or the job it runs as while its agent has not
 	// listed it; an error says in words for the user why it could not.
 	Start(ctx context.Context, a Act, dir, effort string, startRuntime bool) (id, job string, err error)
+	// Reopen brings the same conversation back without sending a prompt and
+	// returns its current job once the session is listed again.
+	Reopen(ctx context.Context, agent, session string, startRuntime bool) (job string, err error)
 }
 
 // Reader reads the whole of what a session said.
@@ -362,7 +365,7 @@ func (e *Engine) Begin(workflow, dir, effort, input string, from *From, startRun
 			if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool {
 				return w.ProfileFor(n) == p.ID && (from == nil || (n.ID != from.Node && (boundLane == "" || n.Lane != boundLane)))
 			}) {
-				profiles = append(profiles, p)
+				profiles = append(profiles, p.ForWorkflow())
 			}
 		}
 		if problems = append(problems, e.p.Checker.Ready(dir, effort, profiles, startRuntime)...); len(problems) > 0 {
@@ -553,6 +556,7 @@ func (r Run) Brief() Run {
 	r.Input = ""
 	for _, n := range r.Nodes {
 		n.Message.Text = ""
+		n.ReviewFeedback = ""
 		for i := range n.Waiting {
 			n.Waiting[i].Text = ""
 		}
@@ -877,6 +881,10 @@ func (e *Engine) perform(r Run, acts []Act) {
 		case DoQueue:
 			reply, err := e.p.Hub.EnqueueAs(r.ID, a.Session, a.Reply, a.Text)
 			if errors.Is(err, hub.ErrNoSuchSession) {
+				if !r.Nodes[a.Node].Bound {
+					e.reopenForReply(r, a)
+					continue
+				}
 				err = errors.New("The node's session is not open.")
 			}
 			e.came(e.await(r.ID, DoQueue, hub.Session{ID: a.Session}), func(r Run) (Run, []Act) {
@@ -903,6 +911,11 @@ func (e *Engine) perform(r Run, acts []Act) {
 				}
 			})
 		case DoCancel:
+			for _, pending := range e.results {
+				if pending.run == r.ID && pending.node == a.Node && pending.cancelReopen != nil {
+					pending.cancelReopen()
+				}
+			}
 			n := r.Nodes[a.Node]
 			res := e.await(r.ID, DoCancel, hub.Session{ID: n.Session, Job: n.Job})
 			res.again = func() { e.cancel(res, a) }
@@ -928,6 +941,37 @@ func (e *Engine) perform(r Run, acts []Act) {
 			})
 		}
 	}
+}
+
+// Reopen only after the hub declined the original enqueue. The handoff stays
+// in the run until the same session is open, and goes through the normal
+// queue with its original ID so the bridge can attribute the turn.
+func (e *Engine) reopenForReply(r Run, a Act) {
+	res := e.await(r.ID, DoQueue, hub.Session{ID: a.Session})
+	res.node = a.Node
+	agent, consent := r.agent(a.Node), e.consent[r.ID]
+	res.cancelReopen = e.beside(func(ctx context.Context) func() {
+		job, err := e.p.Starter.Reopen(ctx, agent, a.Session, consent)
+		return func() {
+			current := e.runs[r.ID]
+			n := current.Nodes[a.Node]
+			if current.State != Running || n == nil || n.State != Sending || n.Session != a.Session || n.Message.ID != a.Reply || e.ctx.Err() != nil {
+				e.came(res, func(r Run) (Run, []Act) { return r, nil })
+				return
+			}
+			if err == nil {
+				_, err = e.p.Hub.EnqueueAs(r.ID, a.Session, a.Reply, a.Text)
+			}
+			e.came(res, func(r Run) (Run, []Act) {
+				if err != nil {
+					return QueueFailed(r, a.Node, err.Error()), nil
+				}
+				r = r.clone()
+				r.Nodes[a.Node].Job = job
+				return Queued(r, a.Node, a.Reply)
+			})
+		}
+	})
 }
 
 // stop is a stop of a session a stopped run asked for: the session, by id
@@ -975,7 +1019,8 @@ func (e *Engine) cancel(res *result, a Act) {
 // result is an act of a run's on a session, begun and, once what came of it
 // is known, to be taken into the run.
 type result struct {
-	run, node string
+	run, node    string
+	cancelReopen context.CancelFunc
 	// refused is whether the run would not have a start go on, since it could
 	// not be saved naming the session or the session was another's, and taken
 	// whether the launch named a session another node or launch names.
@@ -995,11 +1040,11 @@ func (res *result) names(s hub.Session) bool {
 	return res.session.ID != "" && res.session.ID == s.ID || res.session.Job != "" && res.session.Job == s.Job
 }
 
-// starting reports whether a start of a run's node is under way, or what came
+// starting reports whether a start or reopen is under way, or what came
 // of it is not yet kept.
 func (e *Engine) starting(run, node string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(e.results)), func(res *result) bool {
-		return res.kind == DoStart && res.run == run && res.node == node
+		return (res.kind == DoStart || res.cancelReopen != nil) && res.run == run && res.node == node
 	})
 }
 
@@ -1117,13 +1162,12 @@ func (e *Engine) taken(res *result, s hub.Session) bool {
 
 // beside does work on a goroutine of its own, within actLimit, and has the
 // engine's goroutine do what it returns.
-func (e *Engine) beside(work func(context.Context) func()) {
-	ctx := e.ctx
+func (e *Engine) beside(work func(context.Context) func()) context.CancelFunc {
+	ctx, cancel := context.WithTimeout(e.ctx, actLimit)
 	e.busy++
 	e.workers.Add(1)
 	go func() {
 		defer e.workers.Done()
-		ctx, cancel := context.WithTimeout(ctx, actLimit)
 		then := work(ctx)
 		cancel()
 		done := func() {
@@ -1142,6 +1186,7 @@ func (e *Engine) beside(work func(context.Context) func()) {
 		case <-e.quit:
 		}
 	}()
+	return cancel
 }
 
 // trim removes the runs that ended beyond the endedKept that ended last,

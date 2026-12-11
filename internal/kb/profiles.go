@@ -98,6 +98,17 @@ type Profile struct {
 	CodexApprovals string `json:"codexApprovals,omitempty"`
 }
 
+// ForWorkflow resolves permission defaults for a new session started by a run.
+func (p Profile) ForWorkflow() Profile {
+	switch p.Engine {
+	case EngineClaude:
+		p.PermissionMode = cmp.Or(p.PermissionMode, PermissionAuto)
+	case EngineCodex:
+		p.CodexApprovals = cmp.Or(p.CodexApprovals, CodexAutoReview)
+	}
+	return p
+}
+
 // AddProfile keeps a new profile and returns its ID. It needs a name no other
 // profile has, whatever the case; a directory that is absolute, an effort and
 // a role that exist, where it has them; a temperature from 0 to 2; and a

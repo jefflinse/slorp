@@ -81,7 +81,10 @@ type Run struct {
 	Nodes map[string]*NodeRun `json:"nodes"`
 	// Sent counts, by edge, the times it has gone on its own.
 	Sent map[string]int `json:"sent"`
-	Held []Held         `json:"held"`
+	// Traversed lists the distinct edges that delivered a handoff to a session
+	// node, including user-directed deliveries. Edges into ends are in Reached.
+	Traversed []string `json:"traversed,omitempty"`
+	Held      []Held   `json:"held"`
 	// Delivered counts the handoffs the run has sent along its edges, and
 	// Ceiling is how many it may send before it asks.
 	Delivered int       `json:"delivered"`
@@ -132,6 +135,10 @@ type NodeRun struct {
 	Branch string `json:"branch,omitempty"`
 	// Entered counts the messages that have reached its session.
 	Entered int `json:"entered"`
+	// ReviewPass identifies the current or most recent pass in this review cycle.
+	// ReviewFeedback carries the findings or named blocker for its next pass.
+	ReviewPass     int    `json:"reviewPass,omitempty"`
+	ReviewFeedback string `json:"reviewFeedback,omitempty"`
 	// Waiting are the messages that have come for it and not yet gone to it,
 	// the first to come first.
 	Waiting []Arrival `json:"waiting,omitempty"`
@@ -267,6 +274,9 @@ func BeginFrom(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input stri
 	}
 	n.State, n.Bound, n.Agent = Resting, true, b.Agent
 	n.Session, n.Job, n.Name, n.Dir, n.Branch = b.Session, b.Job, b.Name, b.Dir, b.Branch
+	if r.node(b.Node).ReviewPasses > 0 {
+		n.ReviewPass = 1
+	}
 	t := Turn{Response: b.Response, Prompt: b.Prompt, Session: b.Name, Dir: b.Dir, Branch: b.Branch, Asked: r.waitedOn(b.Node)}
 	if hub.MayBeCut(b.Response) {
 		n.Turn, n.Reading = &t, true
@@ -299,7 +309,7 @@ func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 	}
 	for _, p := range k.Profiles {
 		if slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return w.ProfileFor(n) == p.ID }) {
-			r.Profiles = append(r.Profiles, p)
+			r.Profiles = append(r.Profiles, p.ForWorkflow())
 		}
 	}
 	for _, n := range w.Nodes {
@@ -321,6 +331,7 @@ func (r Run) clone() Run {
 		nodes[id] = &c
 	}
 	r.Nodes, r.Sent, r.Held = nodes, maps.Clone(r.Sent), slices.Clone(r.Held)
+	r.Traversed = slices.Clone(r.Traversed)
 	r.Reached, r.Lost = slices.Clone(r.Reached), slices.Clone(r.Lost)
 	if r.Sent == nil {
 		r.Sent = map[string]int{}

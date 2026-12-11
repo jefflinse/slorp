@@ -671,6 +671,8 @@ button.ecard.new:hover { border-color: var(--ink3); color: var(--ink); }
 .modal.start .mfoot > span:first-child { flex: 1; min-width: 200px; }
 .modal.handoff { width: min(760px, 100%); }
 .modal.handoff textarea { min-height: 300px; font-size: 12.5px; line-height: 1.55; }
+.modal.handoff form:has([name="reply"]) textarea[name="text"] { min-height: 110px; height: 24vh; }
+.modal.handoff textarea[name="reply"] { min-height: 72px; }
 .modal.handoff .none { margin: 0; }
 .epage { display: grid; grid-template-columns: minmax(0, 740px) minmax(240px, 360px); gap: 0 56px; align-items: start; }
 .epage aside { padding-top: 34px; }
@@ -768,7 +770,8 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 .wscroll { overflow: auto; min-height: 0; overflow-anchor: none; }
 .wsize { position: relative; overflow: hidden; }
 /* The buttons over a corner of the canvas's pane, which stay where they are as it scrolls. */
-.wbar { position: absolute; right: 22px; bottom: 22px; z-index: 2; display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 1px 4px rgb(0 0 0 / 0.08); }
+.wbar { position: absolute; right: 22px; bottom: 22px; z-index: 2; display: flex; flex-wrap: wrap; max-width: calc(100% - 32px); gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 1px 4px rgb(0 0 0 / 0.08); }
+.wedgefilter { display: inline-flex; align-items: center; gap: 6px; padding-left: 5px; color: var(--ink2); }
 .wbar .btn { min-width: 30px; padding: 4px 9px; font-variant-numeric: tabular-nums; }
 .wcanvas { position: relative; transform-origin: 0 0; user-select: none; -webkit-user-select: none; background-image: radial-gradient(circle, var(--line) 1.2px, transparent 1.6px); background-size: 22px 22px; }
 .wcanvas.run { margin-top: 0; }
@@ -1193,7 +1196,7 @@ const nav = () => VIEWS.filter(v => viewOn(v) && v !== 'settings' && v !== 'log'
 const VIEW_NAMES = { pulls: 'PRs' };
 const fresh = () => ({ view: 'home', sel: null, effortSel: null, effortOrder: null, hideEmpty: true, kbSel: 'questions', setSel: 'general', logKind: 'all', profileSel: null, handoffSel: null, phraseSel: null, handoffWith: {}, handoffTo: {}, promptSel: null, groupBy: 'effort', srcFilter: 'all', legacyAttention: false, pullFilter: 'all', notify: false, picks: {}, detailTab: 'source', effortTab: 'sessions', sourceRaw: false, sideShut: false, fluent: true, theme: 'auto', look: 'slorp',
   handled: {}, moved: {}, sessMoved: {}, extra: [], arrived: {}, collapsed: {}, left: {}, showHandled: false, variant: {}, rawOpen: {},
-  actSel: null, pullSel: null, journalSel: null, wfMode: 'editor', wfSel: null, wfRun: null, wfPick: null, wfZoom: {}, pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
+  actSel: null, pullSel: null, journalSel: null, wfMode: 'editor', wfSel: null, wfRun: null, wfPick: null, wfZoom: {}, wfEdgeMode: 'active', pullTab: 'talk', expanded: {}, kb: structuredClone(KB_SEED), seq: 100 });
 let state = fresh();
 try {
   const kept = JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -2061,6 +2064,14 @@ const PERMISSION_SAYS = { acceptEdits: 'accept edits', auto: 'auto mode', 'read-
 const profileUnasked = p => p.engine === 'codex' ? takesSandbox() && ['auto-review', 'never'].includes(p.codexApprovals) && CODEX_APPROVALS.find(([v]) => v === p.codexApprovals)[1]
   : p.engine === 'claude' && takesModes() && p.permissionMode === 'auto' && 'Auto Mode';
 const profileMark = p => { const which = p && profileUnasked(p); return which ? `<i class="wmark unasked" role="img" aria-label="Goes on without asking" title="Goes on without asking you: ${which}">»</i>` : ''; };
+// The editor previews the settings a new run will use. A run shows its saved profile.
+function wfProfileMark(p) {
+  if (p && capabilities[p.engine]?.workflowAutoPermissions) {
+    if (p.engine === 'codex' && !p.codexApprovals) return profileMark({ ...p, codexApprovals: 'auto-review' });
+    if (p.engine === 'claude' && !p.permissionMode) return profileMark({ ...p, permissionMode: 'auto' });
+  }
+  return profileMark(p);
+}
 const localName = () => summarizer.model ? summarizer.model.split('/').pop() : '';
 /* Opens the New Session dialog: for an effort when it is asked for from one, in a directory when it is asked
    for from a workspace, and from a profile when it is asked for from one, the default profile otherwise. */
@@ -2665,7 +2676,7 @@ function mockSessions() {
 let live = null, liveItems = [], liveEfforts = [], summarizer = {}, settings = {}, isOffline = false;
 let capabilities = {};
 /* Whether the service takes `from` on a run: the session that is one of its nodes. */
-let runsFrom = false;
+let runsFrom = false, reviewBudgets = false;
 /* The machine Slorp runs on: its system, as Go names it, and the terminal emulators Slorp can open a session in. */
 let platform = '', terminal = { apps: [], default: '' };
 const onMac = () => platform ? platform === 'darwin' : /Mac/.test(navigator.platform);
@@ -2719,6 +2730,7 @@ async function refresh(force) {
     settings = data.settings || {};
     capabilities = data.capabilities || {};
     runsFrom = data.runsFrom === true;
+    reviewBudgets = data.reviewBudgets === true;
     platform = data.platform || '';
     terminal = { apps: [], default: '', ...data.terminal };
     knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
@@ -4405,7 +4417,14 @@ function profileEdit(p) {
   const typed = `<input class="mono" data-change="profileSet" ${at} data-key="dir" data-keep="profile-${p.id}-dir" value="${esc(tilde(p.dir || ''))}" placeholder="~/dev/project" list="profile-dirs" spellcheck="false" autocomplete="off" aria-label="Profile directory">
     <datalist id="profile-dirs">${dirOptions([...new Set(live.map(s => s.cwd).concat(openEfforts().flatMap(e => e.dirs)).filter(Boolean).map(tilde))])}</datalist>`;
   const pick = (key, about, options, off = []) => `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="${about}">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === (p[key] || '') ? 'selected' : ''} ${off.includes(v) ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const perm = (name, key, options, off) => setting(name, PERMISSION_HELP[key][p[key] || ''] || '', pick(key, `Profile ${name.toLowerCase()}`, options, off));
+  const perm = (name, key, options, off) => {
+    let help = PERMISSION_HELP[key][p[key] || ''] || '';
+    if (!p[key] && capabilities[p.engine]?.workflowAutoPermissions) {
+      if (key === 'codexApprovals') help += ' Workflow sessions default to Auto-review.';
+      if (key === 'permissionMode') help += ' Workflow sessions default to Auto Mode.';
+    }
+    return setting(name, help, pick(key, `Profile ${name.toLowerCase()}`, options, off));
+  };
   const older = `<div class="none">${OLDER_PERMISSIONS}</div>`;
   const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button type="button" class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
   const onOff = (key, about) => seg(key, p[key] ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], about);
@@ -4471,22 +4490,23 @@ async function exportDefinitions(kind, id) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (err) { serviceSaid(err); }
 }
-function chooseDefinitions() {
+function chooseDefinitions(replace = false) {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json,application/json';
   input.onchange = async () => {
     const file = input.files[0];
     if (!file) return;
+    if (replace && !window.confirm(`Replace all saved workflows, session profiles, handoffs, and phrases with the contents of “${file.name}”? This also removes local profile settings. Slorp keeps sessions, run history, and shared roles.`)) return;
     try {
-      const res = await fetch('/api/definitions/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file });
+      const res = await fetch(replace ? '/api/definitions' : '/api/definitions/import', { method: replace ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: file });
       if (!res.ok) throw new Error((await res.text()).trim() || res.status);
       const result = await res.json();
       await refresh(true);
       if (result.workflow && state.view === 'workflows' && state.wfMode === 'editor') {
         state.wfSel = result.workflow; state.wfPick = null; save(); render();
       }
-      toast(`Imported ${plural(result.added, 'definition')}. Reused ${result.reused}.`);
+      toast(replace ? 'Workflow library replaced' : `Imported ${plural(result.added, 'definition')}. Reused ${result.reused}.`);
     } catch (err) { serviceSaid(err); }
   };
   input.click();
@@ -4678,15 +4698,18 @@ function wfLaneHeader(w, lane, run) {
   } else if (profile) {
     details = [...profileOn(profile), profileEffort(profile)].filter(Boolean).join(' · ');
   }
-  return `<header><div><strong title="${esc(lane.name)}">${esc(lane.name)}</strong>${profileMark(owner ? null : profile)}</div><small title="${esc(details)}">${esc(details)}</small></header>`;
+  return `<header><div><strong title="${esc(lane.name)}">${esc(lane.name)}</strong>${run ? profileMark(owner ? null : profile) : wfProfileMark(profile)}</div><small title="${esc(details)}">${esc(details)}</small></header>`;
 }
 /* What an edge's chip says: its handoff, the phrase it waits on, and how often it goes on its own before it asks or
    stops; in a run, from the run's own copies, and how often it has gone against that. An edge into an end says
    its closing handoff where it has one, and its phrase or Always. */
+const wfEscalates = (w, e) => w.nodes.some(n => n.reviewPasses && n.reviewEscalation === e.id);
+const wfReviewPhase = pass => ['', 'Review · 1 of 2', 'Verification · 2 of 2', 'Blocker resolution · 3 of 3'][pass] || '';
 const wfChipText = (e, run, w) => {
   const k = run || knowledge, h = k.handoffs.find(x => x.id === e.handoff), p = k.phrases.find(x => x.id === e.when);
-  if (w.nodes.find(n => n.id === e.to)?.end) return [h?.name || (e.handoff ? 'Handoff gone' : ''), p?.name || (e.when ? 'Phrase gone' : 'Always')].filter(Boolean).join(' · ');
-  return [h?.name || (e.handoff ? 'Handoff gone' : 'No handoff'), p?.name || (e.when ? 'Phrase gone' : ''),
+  const when = wfEscalates(w, e) ? 'Review escalated' : p?.name;
+  if (w.nodes.find(n => n.id === e.to)?.end) return [h?.name || (e.handoff ? 'Handoff gone' : ''), when || (e.when ? 'Phrase gone' : 'Always')].filter(Boolean).join(' · ');
+  return [h?.name || (e.handoff ? 'Handoff gone' : 'No handoff'), when || (e.when ? 'Phrase gone' : ''),
     run ? `${run.sent?.[e.id] || 0} / ${e.limit}` : `${e.limit}× then ${e.then === 'stop' ? 'stop' : 'ask'}`].filter(Boolean).join(' · ');
 };
 let wfMeasure = null;
@@ -4708,10 +4731,10 @@ function wfBorder(c, tx, ty) {
    runs from border to border, and the edges between the same two nodes, either way, bow apart just far enough that
    their chips do not meet. An edge from a node to itself is a loop above its card, and the loops stack. Chips of
    other edges that would meet are then moved apart, up and down, and every chip is kept on the canvas. */
-function wfGeometry(w, run) {
+function wfGeometry(w, run, edges = w.edges) {
   const byId = Object.fromEntries(w.nodes.map(n => [n.id, n])), probs = run ? wfHeldAt(run).edge : wfProblems(w), groups = {}, out = {}, wide = {};
   wfFont();
-  for (const e of w.edges) if (byId[e.from] && byId[e.to]) {
+  for (const e of edges) if (byId[e.from] && byId[e.to]) {
     (groups[[e.from, e.to].sort().join('\n')] ||= []).push(e);
     wide[e.id] = wfChipWide(e, w, run, probs);
   }
@@ -4760,16 +4783,56 @@ function wfBand(w) {
 }
 const wfLevel = list => list.some(p => p.level === 'error') ? 'err' : list.length ? 'warn' : '';
 const wfMark = (level, said = '') => level ? `<i class="wmark ${level}" role="img" aria-label="${level === 'err' ? 'Error' : 'Warning'}" ${said ? `title="${esc(said)}"` : ''}>!</i>` : '';
+const WF_EDGE_MODES = { all: 'All edges', active: 'Active only', past: 'Active and past', future: 'Active and future' };
+function wfVisibleEdges(run, active) {
+  const edges = run.graph.edges;
+  if (run.state !== 'running' || state.wfEdgeMode === 'all') return edges;
+  const visible = new Set(active);
+  if (state.wfEdgeMode === 'past') {
+    for (const id of run.traversed || []) visible.add(id);
+    for (const visit of run.reached || []) visible.add(visit.edge);
+    // Older run snapshots keep automatic counts and the most recent arrivals.
+    for (const [id, count] of Object.entries(run.sent || {})) if (count > 0) visible.add(id);
+    for (const n of Object.values(run.nodes)) {
+      for (const id of n.message?.via || []) visible.add(id);
+      for (const arrival of n.waiting || []) visible.add(arrival.edge);
+    }
+    for (const h of run.held) for (const id of h.via || []) visible.add(id);
+  }
+  if (state.wfEdgeMode === 'future') {
+    const byId = new Map(edges.map(e => [e.id, e]));
+    const ends = new Set(run.graph.nodes.filter(n => n.end).map(n => n.id));
+    // A user routing a response with nowhere to go can choose any outgoing edge.
+    const manual = new Set(run.held.filter(h => h.kind === 'nowhere').map(h => h.node));
+    const available = edges.filter(e => manual.has(e.from) || ends.has(e.to) || e.then !== 'stop' || (run.sent?.[e.id] || 0) < e.limit);
+    const outgoing = Map.groupBy(available, e => e.from);
+    const next = new Set(Object.entries(run.nodes).filter(([, n]) =>
+      ['working', 'starting', 'sending'].includes(n.state) || n.waiting?.length || n.reading || n.stuck).map(([id]) => id));
+    for (const h of run.held) {
+      const edge = byId.get(h.edge);
+      if (edge) visible.add(edge.id);
+      next.add(edge?.to || h.node);
+    }
+    // Set iteration visits newly added nodes once, even through review loops.
+    for (const node of next) for (const edge of outgoing.get(node) || []) {
+      visible.add(edge.id);
+      next.add(edge.to);
+    }
+  }
+  return edges.filter(e => visible.has(e.id));
+}
 /* The canvas: the curves beneath, and the cards and chips over them. A run is drawn from its own graph, and
    cannot be changed there: each card opens its node's session, and a chip opens what is held on its edge. An end
    has no handle to draw an edge from. */
 function wfCanvas(w, run) {
-  const g = wfGeometry(w, run), probs = run ? [] : wfProblems(w), pick = run ? null : state.wfPick, about = (key, id) => probs.filter(p => p[key] === id);
+  const active = new Set(run ? wfAtWork(run).flatMap(id => run.nodes[id].message?.via || []) : []);
+  const edges = run ? wfVisibleEdges(run, active) : w.edges;
+  const g = wfGeometry(w, run, edges), probs = run ? [] : wfProblems(w), pick = run ? null : state.wfPick, about = (key, id) => probs.filter(p => p[key] === id);
   const held = run && wfHeldAt(run), heldOn = (key, id) => held ? held[key].filter(h => h[key] === id) : [];
-  const via = new Set(run ? wfAtWork(run).flatMap(id => run.nodes[id].message?.via || []).concat((run.reached || []).map(x => x.edge).filter(Boolean)) : []);
+  const via = new Set([...active, ...(run?.reached || []).map(x => x.edge)]);
   const tint = e => !via.has(e.id) ? '' : w.nodes.find(n => n.id === e.to)?.end === 'failure' ? 'bad' : 'via';
   const picked = (kind, id) => pick?.kind === kind && pick.id === id;
-  const drawn = w.edges.filter(e => g[e.id]), named = id => wfLabel(w.nodes.find(n => n.id === id));
+  const drawn = edges.filter(e => g[e.id]), named = id => wfLabel(w.nodes.find(n => n.id === id));
   const markers = ['none', 'warn', 'err', 'sel', 'band', 'held', 'via', 'bad'].map(k => `<marker id="wfm-${k}" class="${k}" viewBox="0 0 10 8" refX="9.5" refY="4" markerWidth="11" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 4L0 8z"/></marker>`).join('');
   const paths = drawn.map(e => {
     const level = heldOn('edge', e.id).length ? 'held' : tint(e) || wfLevel(about('edge', e.id)), sel = picked('edge', e.id);
@@ -4781,13 +4844,13 @@ function wfCanvas(w, run) {
     if (n.end) return `<button id="wfn-${esc(n.id)}" class="wnode wend ${esc(n.end)} ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl">${wfEndMark(n)}<b>${esc(wfLabel(n))}</b>${wfMark(level, mine.map(x => x.text).join(' '))}</span><span class="wm">${wfEndKind(n)}</span></button>`;
     const runs = prof ? profileOn(prof).join(' · ') : n.profile ? 'Its profile is gone' : 'No profile';
     const tags = (n.id === w.entry ? '<span class="tag entry">Entry</span>' : '') + (n.gather ? '<span class="tag whenever">Gathers</span>' : '');
-    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${profileMark(prof)}${wfMark(level, mine.map(x => x.text).join(' '))}</span>${n.lane ? '' : `<span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>`}${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
+    return `<button id="wfn-${esc(n.id)}" class="wnode ${level} ${sel ? 'sel' : ''} ${wfDrag?.over === n.id && wfDrag.moved ? 'drop' : ''}" data-act="wfNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${sel}"><span class="wl"><b>${esc(wfLabel(n))}</b>${wfProfileMark(prof)}${wfMark(level, mine.map(x => x.text).join(' '))}</span>${n.lane ? '' : `<span class="wm ${prof ? '' : 'off'}">${esc(runs)}</span>`}${tags ? `<span class="wt">${tags}</span>` : ''}<span class="whandle" title="Drag to a node to hand off to it" aria-hidden="true"></span></button>`;
   }).join('');
   const chips = drawn.map(e => {
     const mine = about('edge', e.id), sel = picked('edge', e.id), text = wfChipText(e, run, w), where = `left:${g[e.id].x}px;top:${g[e.id].y}px`, title = `${named(e.from)} to ${named(e.to)}: ${text}`;
     if (run) {
       const h = heldOn('edge', e.id)[0];
-      return h ? `<button id="wfc-${esc(e.id)}" class="wchip held" data-act="wfHeld" data-run="${esc(run.id)}" data-held="${esc(h.id)}" style="${where}" title="${esc(`${title}. ${HELD[h.kind]?.[0] || 'Held'}`)}">${wfHeldMark(h)}${esc(text)}</button>`
+      return h ? `<button id="wfc-${esc(e.id)}" class="wchip held" data-act="wfHeld" data-run="${esc(run.id)}" data-held="${esc(h.id)}" style="${where}" title="${esc(`${title}. ${wfHeldTitle(run, h)}`)}">${wfHeldMark(h)}${esc(text)}</button>`
         : `<span id="wfc-${esc(e.id)}" class="wchip ${tint(e)}" style="${where}" title="${esc(title)}">${esc(text)}</span>`;
     }
     return `<button id="wfc-${esc(e.id)}" class="wchip ${wfLevel(mine)} ${sel ? 'sel' : ''}" data-act="wfEdge" data-id="${esc(e.id)}" style="${where}" title="${esc(title)}" aria-pressed="${sel}">${wfMark(wfLevel(mine), mine.map(x => x.text).join(' '))}${esc(text)}</button>`;
@@ -4801,6 +4864,7 @@ function wfCanvas(w, run) {
 function wfBar(w, run) {
   const pct = Math.round(wfZoomOf(w.id) * 100);
   return `<div class="wbar" role="group" aria-label="Canvas">
+    ${run?.state === 'running' ? `<label class="wedgefilter">Edges <select class="btn" data-change="wfEdgeMode" aria-label="Edge visibility">${Object.entries(WF_EDGE_MODES).map(([value, label]) => `<option value="${value}" ${state.wfEdgeMode === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
     <button class="btn" data-act="wfZoom" data-to="out" title="Zoom Out" aria-label="Zoom Out">−</button>
     <button class="btn" data-act="wfZoom" data-to="reset" title="Back to 100%" aria-label="${pct}%, Back to 100%">${pct}%</button>
     <button class="btn" data-act="wfZoom" data-to="in" title="Zoom In" aria-label="Zoom In">+</button>
@@ -4859,6 +4923,8 @@ function wfPanel(w) {
       <label><span>Label</span><input data-change="wfNodeSet" ${at} data-key="label" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-label" value="${esc(n.label)}" maxlength="80" placeholder="Such as Reviewer" autocomplete="off"></label>
       ${lane ? `<label><span>Step instructions</span><textarea data-change="wfNodeSet" ${at} data-key="instructions" data-keep="wf-${esc(w.id)}-n-${esc(n.id)}-instructions" placeholder="What should this session do on this step?">${esc(n.instructions || '')}</textarea></label>` : `<label><span>Profile <i>what its session starts on</i></span><select class="btn" data-change="wfNodeSet" ${at} data-key="profile">${wfOptions('No Profile', knowledge.profiles, n.profile, p => `${p.name}${p.default ? ' (default)' : ''}`)}</select></label><span><button class="btn" data-act="wfAddStep" ${at}>${ICONS.plus}Add Step in This Session</button></span>`}
       <div class="field"><span>Entry <i>where a run's input goes; a workflow has one</i></span>${wfSeg('wfNodeTo', n.id, 'entry', w.entry === n.id ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Entry')}</div>
+      ${reviewBudgets ? `<label><span>Review budget</span><select class="btn" data-change="wfReviewBudget" ${at}>${wfOptions('Ordinary step', [{id: '2', name: 'Two passes'}, {id: '3', name: 'Two passes + one named blocker'}], String(n.reviewPasses || ''))}</select></label>` : ''}
+      ${n.reviewPasses ? `<label><span>Escalation handoff <i>use the same changes-requested phrase as the rework handoff</i></span><select class="btn" data-change="wfNodeSet" ${at} data-key="reviewEscalation">${wfOptions('Choose a handoff', w.edges.filter(e => e.from === n.id && e.to !== n.id && e.when), n.reviewEscalation, e => [wfStepName(w, w.nodes.find(x => x.id === e.to)), handoffById(e.handoff)?.name, knowledge.phrases.find(p => p.id === e.when)?.text].filter(Boolean).join(' · '))}</select></label>` : ''}
       <div class="field"><span>Gathers <i>waits for all that is on its way to it, and takes it as one message</i></span>${wfSeg('wfNodeTo', n.id, 'gather', n.gather ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], 'Gathers')}</div>
       <select class="btn" data-change="wfLink" ${at} aria-label="Add Handoff To"><option value="" selected disabled>Add Handoff To…</option>${w.nodes.map(x => `<option value="${esc(x.id)}">${esc(wfStepName(w, x))}${x.id === n.id ? ' (itself)' : ''}</option>`).join('')}</select>
       ${wfProblemList(w, { kind: 'node', id: n.id })}
@@ -4905,7 +4971,7 @@ function wfEntries() {
 }
 function wfPalette() {
   const cards = knowledge.profiles.map(p => `<button class="wprofile" data-act="wfAddProfileNode" data-id="${esc(p.id)}" draggable="true" title="Add ${esc(p.name)} to the workflow">
-    <span class="wgrip" aria-hidden="true">⠿</span><span class="wprofiletext"><b>${esc(p.name)}</b><small>${esc(profileOn(p).join(' · '))}</small></span>${profileMark(p)}</button>`).join('');
+    <span class="wgrip" aria-hidden="true">⠿</span><span class="wprofiletext"><b>${esc(p.name)}</b><small>${esc(profileOn(p).join(' · '))}</small></span>${wfProfileMark(p)}</button>`).join('');
   return `<div class="wprofiles"><div class="label">Session Profiles</div>
     <p class="gline">${cards ? 'Drag or click a profile to add a session lane.' : 'Create a profile to add a session to this workflow.'}</p>
     ${cards}<button class="btn" data-act="wfNewProfile">${ICONS.plus}New Profile</button></div>`;
@@ -4929,7 +4995,7 @@ function viewWorkflows() {
   const list = `<section class="pane list" data-scroll="wf-list-${state.wfMode}">${modes}
     ${!watching && w ? wfPalette() : ''}
     <div class="kbnav"><div class="label">${watching ? 'Workflow Runs' : 'Definitions'}</div>${rows || (!watching ? '<p class="gline">No workflows yet.</p>' : '')}</div>
-    ${!watching ? `<div class="wnew">${w ? `<button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button>` : ''}${importButton}${exportButton('all', '', 'Export All Definitions')}</div>` : ''}</section>`;
+    ${!watching ? `<div class="wnew">${w ? `<button class="btn" data-act="wfNew">${ICONS.plus}New Workflow</button>` : ''}${importButton}${exportButton('all', '', 'Export All Definitions')}<button class="btn" data-act="definitionsReplace" ${Object.keys(wfLocal).length ? 'disabled title="Saving workflow changes"' : ''}>Replace from Bundle…</button></div>` : ''}</section>`;
   if (watching && !run) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner"><h1>No runs yet</h1><p class="lede">Start a run from the workflow editor to follow its progress here.</p></div></section></div>`;
   if (!w) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner wempty"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p><button class="btn go" data-act="wfNew">${ICONS.plus}New Workflow</button></div></section></div>`;
   if (run) return `<div class="split narrow">${list}<section class="wf"><div class="wpane">${wfBar(w, run)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
@@ -4951,6 +5017,9 @@ const STUCK = { interrupted: ['interrupted', 'Its turn was interrupted.'], refus
 const HELD = { limit: ['Held at Its Limit', 'Send…'], ceiling: ['Held at the Ceiling', 'Send…'], cut: ['Only the End of the Response', 'Send…'], failed: ['Not Sent', 'Try Again…'], phrase: ['Which Phrase?', ''], nowhere: ['Nowhere to Go', ''] };
 /* Whether something a run holds is answered on the run, in place, rather than in the Send To dialog. */
 const wfInPlace = h => h?.kind === 'phrase' || h?.kind === 'nowhere';
+// A zero-limit loop asks the user before the same step takes another turn.
+const wfCheckpoint = (r, h) => h.kind === 'limit' && r.graph.edges.some(e => e.id === h.edge && e.from === e.to && e.limit === 0);
+const wfHeldTitle = (r, h) => wfCheckpoint(r, h) ? 'Waiting for your reply' : HELD[h.kind]?.[0] || 'Held';
 /* Where what a run holds is drawn: on its edge, or on its node when it is a phrase, a response with nowhere to go
    or a first message that failed. */
 const wfHeldAt = run => ({ edge: run.held.filter(h => h.kind !== 'phrase' && h.edge), node: run.held.filter(h => h.kind === 'phrase' || !h.edge) });
@@ -4974,7 +5043,8 @@ function wfRunCard(run, n, held) {
   const nr = run.nodes?.[n.id] || { state: 'fresh', entered: 0 }, prof = !n.lane && run.profiles.find(x => x.id === n.profile);
   const s = nr.session && live.find(x => x.id === nr.session), gone = !s && nr.session && archive.some(a => a.id === nr.session);
   const [dot, word] = s ? statusOf(s) : gone ? LIVE_STATUS.done : ['', { fresh: 'not started', starting: 'starting', sending: 'sending' }[nr.state] || nr.state];
-  const doing = [nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
+  const phase = n.reviewPasses && wfReviewPhase(nr.reviewPass);
+  const doing = [phase, nr.state === 'starting' || nr.state === 'sending' ? nr.state : word, nr.waiting?.length && `${nr.waiting.length} waiting`].filter(Boolean).join(' · ');
   const stuck = nr.stuck && (STUCK[nr.stuck] || [nr.stuck, nr.stuck]), line = stuck ? `Stuck: ${stuck[0]}` : doing;
   const entered = `${nr.entered || 0}×`, yours = nr.bound && `Your session · ${s?.label || archive.find(a => a.id === nr.session)?.label || 'gone'}`;
   return `<button id="wfn-${esc(n.id)}" class="wnode ${stuck ? 'err' : held.length ? 'held' : wfAtWork(run).includes(n.id) ? 'live' : ''}" data-act="wfRunNode" data-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" title="${esc(`${wfLabel(n)}: ${stuck ? stuck[1] : `${doing}.`} ${nr.bound ? 'Your session, not started by the run. ' : ''}Entered ${plural(nr.entered || 0, 'time')}.`)}">
@@ -4989,6 +5059,7 @@ function heldEnds(r, h) {
 /* Why something is held, in a sentence. */
 function heldWhy(r, h) {
   const [from, to] = heldEnds(r, h), why = (h.why || '').replace(/\.$/, ''), e = r.graph.edges.find(x => x.id === h.edge);
+  if (wfCheckpoint(r, h)) return 'Reply here to continue this step in the run. Dropping this handoff ends this path. If it is the last path, the run finishes.';
   const times = e?.limit ?? r.sent?.[h.edge] ?? 0;
   return { limit: `The handoff from ${from} to ${to} has gone ${times} ${times === 1 ? 'time' : 'times'} on its own, as many as it may.`,
     ceiling: `The run has sent ${r.delivered} ${r.delivered === 1 ? 'handoff' : 'handoffs'}, as many as it may before it asks. Sending this lets it send as many again.`,
@@ -5015,8 +5086,8 @@ function wfHeldRow(r, h) {
     ? `<span class="bar" role="group" aria-label="Which phrase it ended with" id="wfp-${esc(h.id)}">${phrases.map(p => `<button class="btn" data-act="heldPhrase" ${at} data-phrase="${esc(p.id)}" title="${esc(p.text)}">${esc(p.name)}</button>`).join('')}<button class="btn" data-act="heldPhrase" ${at} data-phrase="">None of These</button></span>`
     : h.kind === 'nowhere'
     ? `<span class="bar" role="group" aria-label="Where it goes" id="wfp-${esc(h.id)}">${out.filter(e => !isEnd(e.to)).map(e => `<button class="btn" data-act="heldRoute" ${at} data-edge="${esc(e.id)}">${esc([`To ${e.to === e.from ? 'itself' : label(e.to)}`, r.handoffs.find(x => x.id === e.handoff)?.name].filter(Boolean).join(' · '))}</button>`).join('')}${r.graph.nodes.filter(n => n.end).map(n => { const e = out.find(x => x.to === n.id); return `<button class="btn" data-act="heldRoute" ${at} ${e ? `data-edge="${esc(e.id)}"` : `data-end="${esc(n.id)}"`}>End as ${esc(wfLabel(n))}</button>`; }).join('')}<button class="btn" data-act="heldDrop" ${at}>Drop</button></span>`
-    : `<span class="bar"><button class="btn go" data-act="wfHeld" ${at}>${HELD[h.kind]?.[1] || 'Send…'}</button><button class="btn" data-act="heldDrop" ${at}>Drop</button></span>`;
-  return `<div class="wheld" id="wfh-${esc(h.id)}"><div class="wht">${wfHeldMark(h)}<b>${esc(HELD[h.kind]?.[0] || 'Held')}</b><span>${esc(wfInPlace(h) ? from : `${cap(from)} to ${to}`)}</span></div><p>${esc(heldWhy(r, h))}</p>${does}</div>`;
+    : `<span class="bar"><button class="btn go" data-act="wfHeld" ${at}>${wfCheckpoint(r, h) ? 'Reply and continue…' : HELD[h.kind]?.[1] || 'Send…'}</button><button class="btn" data-act="heldDrop" ${at}>Drop</button></span>`;
+  return `<div class="wheld" id="wfh-${esc(h.id)}"><div class="wht">${wfHeldMark(h)}<b>${esc(wfHeldTitle(r, h))}</b><span>${esc(wfInPlace(h) || wfCheckpoint(r, h) ? from : `${cap(from)} to ${to}`)}</span></div><p>${esc(heldWhy(r, h))}</p>${does}</div>`;
 }
 /* The texts of the ends each run has reached, by run, read whole from the service as more are reached: the texts,
    how many ends had been reached when they were read, and why they could not be. */
@@ -5061,10 +5132,22 @@ function wfRunPanel(r) {
       <span class="bar"><button class="btn" data-act="wfRunNode" data-id="${esc(n.id)}">Open Session</button></span></div>`;
   }).join('');
   const steps = w.lanes?.length && wfAtWork(r).map(id => {
-    const next = w.edges.filter(e => e.from === id);
-    return `<div class="wheld"><b>${esc(label(id))}</b>${next.map(e => {
+    const step = w.nodes.find(n => n.id === id), pass = r.nodes[id].reviewPass;
+    const escalation = step.reviewPasses && w.edges.find(e => e.id === step.reviewEscalation);
+    const next = w.edges.filter(e => {
+      if (e.from !== id) return false;
+      if (!escalation || e.when !== escalation.when) return true;
+      return e.id === escalation.id ? pass >= 2 : pass < step.reviewPasses;
+    });
+    const phase = wfReviewPhase(pass);
+    return `<div class="wheld"><b>${esc(label(id))}</b>${phase ? `<p>${esc(phase)}</p>` : ''}${next.map(e => {
       const phrase = r.phrases.find(p => p.id === e.when);
-      return `<p>${esc(phrase?.text || 'Always')} → ${esc(label(e.to))}</p>`;
+      let condition = phrase?.text || 'Always';
+      if (escalation && e.when === escalation.when) {
+        if (e.id === escalation.id) condition = pass === 2 && step.reviewPasses === 3 ? 'Changes without a named blocker and closure condition' : 'Unresolved at review limit';
+        else if (pass === 2) condition = 'Named blocker and closure condition';
+      }
+      return `<p>${esc(condition)} → ${esc(label(e.to))}</p>`;
     }).join('')}</div>`;
   }).join('');
   return `${back}<div class="label">Run</div><h2>${esc(w.name)}</h2>
@@ -5849,6 +5932,13 @@ function handoffModal() {
   </div></div>`;
   if (h) {
     const [from, to] = heldEnds(r, h), at = `data-run="${esc(r.id)}" data-held="${esc(h.id)}"`, busy = handoff.sending || handoff.reading ? 'disabled' : '';
+    if (wfCheckpoint(r, h)) {
+      const prompt = handoff.reading ? '<div class="none wide" role="status">Reading the handoff…</div>' :
+        `${box('from this step', `held-${esc(r.id)}-${esc(h.id)}`, false)}
+         <label class="wide"><span>Your reply <i>(optional)</i></span><textarea name="reply" data-first data-keep="reply-${esc(r.id)}-${esc(h.id)}"></textarea></label>`;
+      return shell(wfHeldTitle(r, h), prompt, `Continue sends the handoff and your reply to ${esc(to)}.`,
+        `<button class="btn go" ${busy}>Continue run</button>`);
+    }
     return shell(esc(HELD[h.kind]?.[0] || 'Held Handoff'), `<div class="none wide">From ${esc(from)} to ${esc(to)}, in a run of ${esc(r.graph.name)}.</div>
       ${handoff.reading ? '<div class="none wide" role="status">Reading the run\'s message…</div>' : box('as the run would send it; change anything before it goes', `held-${esc(r.id)}-${esc(h.id)}`, true)}
       <div class="none wide" role="status">${esc(heldWhy(r, h))}</div>`,
@@ -6422,6 +6512,7 @@ const actions = {
   },
   wfFit: () => { wfFit(); return false; },
   wfArrange: () => { arrangeNodes(); return false; },
+  definitionsReplace: () => { chooseDefinitions(true); return false; },
   definitionsImport: () => { chooseDefinitions(); return false; },
   definitionsExport: d => { exportDefinitions(d.kind, d.id); return false; },
   wfNew: () => { addWorkflow(); return false; },
@@ -6769,7 +6860,12 @@ const changes = {
     if (!p) return false;
     if (!el.checkValidity() || (d.key === 'name' && !v)) { el.removeAttribute('data-keep'); return; }
     if (d.key === 'dir') profileDirTyping = false;
-    setProfile(p, { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v, ...(d.key === 'opencodeModel' ? { opencodeVariant: '' } : {}), ...(d.key === 'codexSandbox' && v && !p.codexApprovals ? { codexApprovals: 'ask' } : {}) });
+    const changes = { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v };
+    if (d.key === 'opencodeModel') changes.opencodeVariant = '';
+    if (d.key === 'codexSandbox' && v && !p.codexApprovals) {
+      changes.codexApprovals = p === wfProfileDraft && capabilities.codex?.workflowAutoPermissions ? 'auto-review' : 'ask';
+    }
+    setProfile(p, changes);
   },
   profileSpace: (d, el) => {
     const p = profileBeingEdited(d.id), w = knowledge.workspaces.find(x => x.id === el.value);
@@ -6779,10 +6875,17 @@ const changes = {
     if (profileDirTyping) queueMicrotask(() => $(`[data-keep="profile-${p.id}-dir"]`)?.focus());
   },
   roleAttention: (d, el) => { api('POST', `/api/roles/${d.id}`, { attention: el.value }); return false; },
+  wfEdgeMode: (d, el) => { state.wfEdgeMode = el.value; wfFocus = ['[data-change="wfEdgeMode"]']; },
   wfSet: (d, el) => { wfChange(d.id, w => { w[d.key] = d.key === 'ceiling' ? wfInt(el.value, 500) : el.value.trim(); }); },
   wfLaneSet: (d, el) => { wfChange(state.wfSel, w => {
     const lane = wfLane(w, d.id);
     if (lane) lane[d.key] = el.value.trim();
+  }); },
+  wfReviewBudget: (d, el) => { wfChange(state.wfSel, w => {
+    const n = w.nodes.find(x => x.id === d.id);
+    if (!n) return;
+    if (el.value) n.reviewPasses = Number(el.value);
+    else { delete n.reviewPasses; delete n.reviewEscalation; }
   }); },
   wfNodeSet: (d, el) => { wfChange(state.wfSel, w => { const n = w.nodes.find(x => x.id === d.id); if (n) n[d.key] = el.value.trim(); }); },
   wfEdgeSet: (d, el) => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e[d.key] = d.key === 'limit' ? wfInt(el.value, 20) : el.value; }); },
@@ -6986,6 +7089,12 @@ document.addEventListener('submit', e => {
     const saved = () => { form.querySelectorAll('[data-keep]').forEach(el => el.removeAttribute('data-keep')); toast('Saved'); };
     if (Object.keys(changes).length) ask(`/api/phrases/${p.id}`, changes, saved);
     else { saved(); render(); }
+    return;
+  }
+  if (sec === 'handoffSend' && handoff?.run && 'reply' in f) {
+    if (handoff.reading || handoff.sending) return;
+    const message = f.text.trim(), reply = f.reply.trim();
+    if (message) sendHeld(reply ? `${message}\n\nUser reply:\n${reply}` : message);
     return;
   }
   if (sec === 'handoffSend') { if (handoff && handoffLost()) { render(); return; } if (f.text?.trim() || (!handoff?.run && handoffNode())) (handoff?.run ? sendHeld : sendHandoff)(f.text?.trim() || ''); return; }

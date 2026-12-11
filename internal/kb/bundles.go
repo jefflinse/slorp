@@ -164,6 +164,16 @@ func install[T any](f *file, result *ImportResult, refs references, dest *[]T, i
 }
 
 func (s *Store) Import(b Bundle) (ImportResult, error) {
+	return s.importBundle(b, false)
+}
+
+// ReplaceDefinitions replaces the workflow library in the same write as the
+// import. Roles also belong to sessions, so import merges those as usual.
+func (s *Store) ReplaceDefinitions(b Bundle) (ImportResult, error) {
+	return s.importBundle(b, true)
+}
+
+func (s *Store) importBundle(b Bundle, replace bool) (ImportResult, error) {
 	if b.Format != bundleFormat || b.Version != 1 {
 		return ImportResult{}, errors.New("expected a version 1 Slorp definitions file")
 	}
@@ -172,6 +182,9 @@ func (s *Store) Import(b Bundle) (ImportResult, error) {
 	var result ImportResult
 	err := s.update(func(f *file) error {
 		k := &f.Knowledge
+		if replace {
+			k.Workflows, k.Profiles, k.Handoffs, k.Phrases = nil, nil, nil, nil
+		}
 		roles, profiles, phrases, handoffs, workflows := references{}, references{}, references{}, references{}, references{}
 		phraseNames := references{}
 		for _, r := range b.Roles {

@@ -156,6 +156,7 @@ func routedAlong(s *sim) {
 	}
 	s.is(workflow.Running)
 	s.route(h.ID, "back", "")
+	equal(s.t, "traversed", s.r.Traversed, []string{"go", "back"})
 	s.took("queue impl: Fix: Unsure.")
 	if !reflect.DeepEqual(s.r.Sent, map[string]int{"go": 1}) || s.r.Delivered != 2 || len(s.r.Held) != 0 {
 		s.t.Errorf("sent %v, delivered %d, held %+v", s.r.Sent, s.r.Delivered, s.r.Held)
