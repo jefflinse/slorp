@@ -66,7 +66,9 @@ const (
 
 // Run is one execution of a workflow.
 type Run struct {
-	ID string `json:"id"`
+	Timeline      []RunEvent `json:"timeline,omitempty"`
+	TimelineCount int        `json:"timelineCount,omitempty"` // Brief snapshots carry only the event count.
+	ID            string     `json:"id"`
 	// Graph is the workflow as it stood when the run began, and Handoffs,
 	// Phrases and Profiles what it uses of each, as they stood then.
 	Graph    kb.Workflow  `json:"graph"`
@@ -123,6 +125,7 @@ type Lost struct {
 
 // NodeRun is where one node of a run stands.
 type NodeRun struct {
+	Visit int `json:"visit,omitempty"`
 	// State is Fresh, Starting, Sending, Working or Resting.
 	State string `json:"state"`
 	// Session is the id of the node's session once it is known, and Job what
@@ -182,8 +185,9 @@ type Binding struct {
 // Arrival is a message that has come for a node, along an edge or, as the
 // run's first message, along none.
 type Arrival struct {
-	Edge string `json:"edge,omitempty"`
-	Text string `json:"text"`
+	Source int    `json:"source,omitempty"`
+	Edge   string `json:"edge,omitempty"`
+	Text   string `json:"text"`
 	// Asked are the phrases, by ID, that the handoff that made it asks for.
 	Asked []string `json:"asked,omitempty"`
 }
@@ -191,6 +195,7 @@ type Arrival struct {
 // Message is what went to a node's session: the first message it was started
 // with, or a reply.
 type Message struct {
+	Parents []int `json:"parents,omitempty"`
 	// ID is the reply's own, or the one the run gave a first message.
 	ID    string   `json:"id"`
 	Text  string   `json:"text"`
@@ -206,6 +211,7 @@ type Message struct {
 // Turn is what one of a node's turns came to, from which the handoffs out of
 // the node are filled in.
 type Turn struct {
+	Visit    int      `json:"visit,omitempty"`
 	Response string   `json:"response"`
 	Prompt   string   `json:"prompt"`
 	Session  string   `json:"session"`
@@ -218,7 +224,9 @@ type Turn struct {
 
 // Held is something a run will not do until the user says.
 type Held struct {
-	ID string `json:"id"`
+	Visit   int    `json:"visit,omitempty"`
+	Parents []int  `json:"parents,omitempty"`
+	ID      string `json:"id"`
 	// Kind is why: HeldLimit, HeldCeiling, HeldPhrase, HeldCut, HeldFailed or
 	// HeldNowhere.
 	Kind string `json:"kind"`
@@ -277,6 +285,7 @@ func BeginFrom(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input stri
 	if r.node(b.Node).ReviewPasses > 0 {
 		n.ReviewPass = 1
 	}
+	r.startVisit(b.Node, Message{Text: b.Prompt}, "bound", now)
 	t := Turn{Response: b.Response, Prompt: b.Prompt, Session: b.Name, Dir: b.Dir, Branch: b.Branch, Asked: r.waitedOn(b.Node)}
 	if hub.MayBeCut(b.Response) {
 		n.Turn, n.Reading = &t, true
@@ -291,7 +300,8 @@ func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 	w.Lanes = slices.Clone(w.Lanes)
 	w.Nodes, w.Edges = slices.Clone(w.Nodes), slices.Clone(w.Edges)
 	r := Run{
-		ID: id, Graph: w, Dir: dir, Effort: effort, Input: input, State: Running,
+		Timeline: []RunEvent{{At: now, Kind: "started"}},
+		ID:       id, Graph: w, Dir: dir, Effort: effort, Input: input, State: Running,
 		Handoffs: []kb.Handoff{}, Phrases: []kb.Phrase{}, Profiles: []kb.Profile{},
 		Nodes: map[string]*NodeRun{}, Sent: map[string]int{}, Held: []Held{},
 		Ceiling: cmp.Or(w.Ceiling, kb.DefaultCeiling), StartedAt: now,
@@ -331,6 +341,8 @@ func (r Run) clone() Run {
 		nodes[id] = &c
 	}
 	r.Nodes, r.Sent, r.Held = nodes, maps.Clone(r.Sent), slices.Clone(r.Held)
+	// Timeline events are immutable. A transition can append without changing the previous run.
+	r.Timeline = slices.Clip(r.Timeline)
 	r.Traversed = slices.Clone(r.Traversed)
 	r.Reached, r.Lost = slices.Clone(r.Reached), slices.Clone(r.Lost)
 	if r.Sent == nil {

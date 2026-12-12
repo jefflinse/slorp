@@ -868,3 +868,46 @@ func TestASessionThatBeganATurnTellingNoPromptIsAtWork(t *testing.T) {
 		t.Errorf("once its roster listed it again, a run begun from the session = %d %s, want it refused as at work", code, body)
 	}
 }
+
+func TestRunTimelineKeepsRepeatVisitsAndDroppedHandoffs(t *testing.T) {
+	f := newRunFixture(t)
+	id := f.begin()
+	f.end(id, "impl", hub.EndAnswered, "First revision")
+	f.end(id, "rev", hub.EndAnswered, "CHANGES REQUIRED")
+	f.end(id, "impl", hub.EndAnswered, "Second revision")
+	f.end(id, "rev", hub.EndAnswered, "Waiting for a decision")
+	path := "/api/runs/" + id + "/timeline"
+	code, body := f.do("GET", path, "")
+	var events []workflow.RunEvent
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &events) != nil {
+		t.Fatalf("timeline = %d %s", code, body)
+	}
+	var turns []string
+	var previous int
+	for i, e := range events {
+		switch e.Kind {
+		case "turn":
+			turns = append(turns, e.Node)
+			if previous != 0 && !slices.Equal(e.Parents, []int{previous}) {
+				t.Fatalf("visit %d came from %v, want visit %d", i+1, e.Parents, previous)
+			}
+			previous = i + 1
+		case "response":
+			if e.Visit != previous || e.Text == "" {
+				t.Fatalf("response %+v for visit %d", e, previous)
+			}
+		}
+	}
+	if !slices.Equal(turns, []string{"impl", "rev", "impl", "rev"}) || events[len(events)-1].Kind != "held" {
+		t.Fatalf("unexpected timeline %+v", events)
+	}
+	code, body = f.do("POST", "/api/runs/"+id+"/held/h1", `{"do":"drop"}`)
+	if code/100 != 2 {
+		t.Fatalf("drop = %d %s", code, body)
+	}
+	code, body = f.do("GET", fmt.Sprintf("%s?after=%d", path, len(events)), "")
+	var more []workflow.RunEvent
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &more) != nil || len(more) != 1 || more[0].Kind != "dropped" || more[0].Visit != previous {
+		t.Fatalf("timeline update = %d %s", code, body)
+	}
+}

@@ -249,6 +249,11 @@ func gatherSeparate(s *sim) {
 	if s.node("agg").Entered != 1 || s.r.Delivered != 6 {
 		s.t.Errorf("the aggregator was entered %d times, %d delivered", s.node("agg").Entered, s.r.Delivered)
 	}
+	visit := s.r.Timeline[s.node("agg").Visit-1]
+	want := []int{s.node("r2").Visit, s.node("r1").Visit, s.node("r3").Visit}
+	if !slices.Equal(visit.Parents, want) {
+		s.t.Errorf("gather turn came from %v, want the three reviewer visits %v", visit.Parents, want)
+	}
 }
 
 func gatherLateNeverStuck(s *sim) {
@@ -1083,8 +1088,8 @@ func TestAResultForANodeThatNoLongerAwaitsItChangesNothing(t *testing.T) {
 	before := encode(t, s.r)
 	r, acts := workflow.Read(s.r, "impl", "whole", s.now)
 	r, more := workflow.Queued(r, "impl", "q1")
-	r = workflow.QueueFailed(r, "impl", "why")
-	r = workflow.StartFailed(r, "impl", "why")
+	r = workflow.QueueFailed(r, "impl", "why", s.now)
+	r = workflow.StartFailed(r, "impl", "why", s.now)
 	r, cancels := workflow.Cancelled(r, "impl", false)
 	r, again := workflow.Started(r, "rev", "s-rev", "", s.now)
 	if len(acts)+len(more)+len(cancels)+len(again) > 0 || encode(t, r) != before {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jefflinse/slorp/internal/claude"
@@ -284,7 +285,23 @@ func runRoutes(mux *http.ServeMux, runs *workflow.Engine) {
 			failed(w, workflow.ErrNoSuchRun)
 			return
 		}
+		// The transcript is read incrementally through the timeline route.
+		run.TimelineCount, run.Timeline = len(run.Timeline), nil
 		writeJSON(w, http.StatusOK, run)
+	})
+
+	mux.HandleFunc("GET /api/runs/{id}/timeline", func(w http.ResponseWriter, r *http.Request) {
+		after, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("after"), "0"))
+		if err != nil || after < 0 {
+			http.Error(w, "Invalid timeline offset", http.StatusBadRequest)
+			return
+		}
+		events, ok := runs.EventsAfter(r.PathValue("id"), after)
+		if !ok {
+			failed(w, workflow.ErrNoSuchRun)
+			return
+		}
+		writeJSON(w, http.StatusOK, events)
 	})
 
 	mux.HandleFunc("POST /api/runs/{id}/held/{held}", func(w http.ResponseWriter, r *http.Request) {

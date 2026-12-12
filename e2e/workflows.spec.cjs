@@ -49,6 +49,8 @@ const RUN = (id, more = {}) => ({ id, graph: structuredClone(LOOP), handoffs: st
 /* A run as the snapshot has it: every text blank. */
 const brief = r => {
   const b = structuredClone(r)
+  b.timelineCount = b.timeline?.length || 0
+  delete b.timeline
   b.input = ''
   for (const x of b.reached || []) x.text = ''
   for (const n of Object.values(b.nodes)) {
@@ -126,6 +128,10 @@ async function world(t, { workflows = [], problems = {}, bare = false, demo = fa
       if (ofRun[2] === 'held') r.held = r.held.filter(h => h.id !== ofRun[3])
       if (ofRun[2] === 'stop') Object.assign(r, { state: 'stopped', endedAt: ago(0), held: [] })
       res.writeHead(204); res.end()
+    } else if (req.url.includes('/timeline?after=') && req.method === 'GET') {
+      const url = new URL(req.url, 'http://localhost')
+      const run = runOf(url.pathname.split('/')[3])
+      json(200, run.timeline.slice(Number(url.searchParams.get('after'))))
     } else if (o.runs && ofRun && req.method === 'GET') {
       o.runReads.push(ofRun[1])
       if (o.failRead) { const why = o.failRead; o.failRead = ''; res.writeHead(500, { 'content-type': 'text/plain' }); res.end(why); return }
@@ -1116,6 +1122,55 @@ test('a run is watched as the service changes it, to its end', async t => {
   assert.match(await o.panel.locator('.wfacts').textContent(), /Statefinished.*Ended/)
   assert.equal(await o.panel.getByRole('button', { name: 'Stop Run' }).count(), 0)
   assert.equal(await o.page.locator('.kbnav .wrun.on').evaluate(b => b.lastChild.textContent), 'finished')
+})
+
+test('run timeline follows separate visits, keeps expanded turns open and separates later session activity', async t => {
+  const events = [
+    { kind: 'started', at: ago(9) },
+    { kind: 'turn', at: ago(8), node: 'n1', text: 'Implement it', session: 'ses_a' },
+    { kind: 'response', at: ago(7), visit: 2, node: 'n1', text: 'Ready for review' },
+    { kind: 'handoff', at: ago(7), visit: 2, node: 'n2', edge: 'e1' },
+    { kind: 'turn', at: ago(6), node: 'n2', text: 'Review this change', parents: [2], via: ['e1'] }
+  ]
+  const o = await runWorld(t, [RUN('r1', { timeline: events, nodes: { n1: { state: 'resting', visit: 2, session: 'ses_a' }, n2: { state: 'working', visit: 5, session: 'ses_b' } } })])
+  await openRun(o)
+  const views = o.page.getByRole('group', { name: 'Run view' })
+  await views.getByRole('button', { name: 'Timeline' }).click()
+  const tl = o.page.getByRole('region', { name: 'Run timeline' })
+  const firstReview = tl.getByRole('button', { name: /Reviewer.*Visit 1/ })
+  await firstReview.click()
+  await tl.getByText('Implementer (visit 1)', { exact: false }).waitFor()
+  await tl.getByText('Review this change', { exact: true }).waitFor()
+  const r = o.run('r1')
+  r.timeline.push({ kind: 'response', at: ago(5), visit: 5, node: 'n2', text: 'Please simplify this', phrase: 'ph1' },
+    { kind: 'turn', node: 'n1', at: ago(4), text: 'Revise it', parents: [5], via: ['e2'] })
+  Object.assign(r.nodes.n1, { state: 'working', visit: 7 })
+  await o.publish()
+  await tl.getByText('Please simplify this').waitFor()
+  assert.equal(await firstReview.getAttribute('aria-expanded'), 'true')
+  await tl.getByRole('button', { name: /Implementer.*Visit 2/ }).waitFor()
+  r.timeline.push({ kind: 'dropped', visit: 7, node: 'n1', edge: 'e1', at: ago(3) })
+  Object.assign(r, { state: 'finished', outcome: 'incomplete', endedAt: ago(3) })
+  o.data.sessions[0].timeline = [{ at: ago(1), prompt: 'Merged after the run ended' }]
+  await o.publish()
+  await tl.getByText('Handoff dropped').waitFor()
+  await tl.getByText('Later activity outside this run').waitFor()
+  assert.match(await tl.innerText(), /Merged after the run ended/)
+  await views.getByRole('button', { name: 'Graph' }).click()
+  await o.page.locator('#wfcanvas.run').waitFor()
+})
+
+test('an older run timeline shows the retained step messages without inventing earlier visits', async t => {
+  const o = await runWorld(t, [RUN('old', { state: 'finished', endedAt: ago(1), nodes: {
+    n1: { state: 'resting', entered: 3, message: { sentAt: ago(2), text: 'Last revision' } }
+  } })])
+  await openRun(o)
+  await o.page.getByRole('button', { name: 'Timeline', exact: true }).click()
+  const tl = o.page.getByRole('region', { name: 'Run timeline' })
+  await tl.getByText(/predates turn recording/).waitFor()
+  assert.equal(await tl.locator('.xc').count(), 1)
+  await tl.getByRole('button', { name: /Implementer.*Last saved message/ }).click()
+  await tl.getByText('Last revision', { exact: true }).waitFor()
 })
 
 test('live edge visibility follows actual arrivals, past deliveries and reachable branches through a loop', async t => {

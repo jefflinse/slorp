@@ -259,7 +259,7 @@ func (s *sim) start(a workflow.Act) {
 	if why, ok := s.fail[a.Node]; ok {
 		delete(s.fail, a.Node)
 		s.call("StartFailed", func(r workflow.Run) (workflow.Run, []workflow.Act) {
-			return workflow.StartFailed(r, a.Node, why), nil
+			return workflow.StartFailed(r, a.Node, why, s.now), nil
 		})
 		return
 	}
@@ -276,7 +276,7 @@ func (s *sim) queue(a workflow.Act) {
 	if why, ok := s.fail[a.Node]; ok {
 		delete(s.fail, a.Node)
 		s.call("QueueFailed", func(r workflow.Run) (workflow.Run, []workflow.Act) {
-			return workflow.QueueFailed(r, a.Node, why), nil
+			return workflow.QueueFailed(r, a.Node, why, s.now), nil
 		})
 		return
 	}

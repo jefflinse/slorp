@@ -117,7 +117,7 @@ func Started(r Run, node, id, job string, now time.Time) (Run, []Act) {
 		return r, nil
 	}
 	if id == "" && job == "" {
-		return StartFailed(r, node, "The session started and cannot be found."), nil
+		return StartFailed(r, node, "The session started and cannot be found.", now), nil
 	}
 	r = r.clone()
 	n := r.Nodes[node]
@@ -159,23 +159,23 @@ func Launched(r Run, node, id, job string) Run {
 // StartFailed returns the run once a node's session could not be started for
 // why: the node is fresh again, naming no session, and in a running run its
 // message is held as failed.
-func StartFailed(r Run, node, why string) Run {
+func StartFailed(r Run, node, why string, now time.Time) Run {
 	if n := r.Nodes[node]; n == nil || n.State != Starting {
 		return r
 	}
 	r = r.clone()
-	r.unstart(node, why)
+	r.unstart(node, why, now)
 	return r
 }
 
 // unstart has a node whose session could not be started for why fresh
 // again, naming no session and keeping nothing of that start, and in a
 // running run its message held as failed.
-func (r *Run) unstart(node, why string) {
+func (r *Run) unstart(node, why string, now time.Time) {
 	n := r.Nodes[node]
 	n.State, n.Session, n.Job, n.MayHaveBegun, n.Returned = Fresh, "", "", false, time.Time{}
 	if r.State == Running {
-		r.fail(node, n.Message, why)
+		r.fail(node, n.Message, why, now)
 	}
 }
 
@@ -191,7 +191,7 @@ func Queued(r Run, node, id string) (Run, []Act) {
 // QueueFailed returns the run once a node's reply could not be queued for
 // why: the node rests again, and in a running run its message is held as
 // failed.
-func QueueFailed(r Run, node, why string) Run {
+func QueueFailed(r Run, node, why string, now time.Time) Run {
 	if n := r.Nodes[node]; n == nil || n.State != Sending {
 		return r
 	}
@@ -199,7 +199,7 @@ func QueueFailed(r Run, node, why string) Run {
 	n := r.Nodes[node]
 	n.State = Resting
 	if r.State == Running {
-		r.fail(node, n.Message, why)
+		r.fail(node, n.Message, why, now)
 	}
 	return r
 }
@@ -266,20 +266,21 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 		return r, nil, errors.New("there is nothing to send")
 	}
 	r = r.unheld(id)
+	r.heldEvent(h, "continued", h.Edge, "", "", now)
 	switch h.Kind {
 	case HeldFailed:
-		return r, append(r.deliver(h.Node, Message{Text: text, Asked: h.Asked, Via: h.Via}, now), r.advance(now)...), nil
+		return r, append(r.deliver(h.Node, Message{Text: text, Asked: h.Asked, Via: h.Via, Parents: h.Parents}, now), r.advance(now)...), nil
 	case HeldCeiling:
 		r.Ceiling += cmp.Or(r.Graph.Ceiling, kb.DefaultCeiling)
 	}
 	if e := r.edge(h.Edge); r.end(e.To) {
-		r.reach(e.To, h.Node, e.ID, text, now)
+		r.reach(e.To, h.Node, e.ID, text, h.Visit, now)
 		return r, r.advance(now), nil
 	}
 	if h.Own {
 		r.Sent[h.Edge]++
 	}
-	r.send(r.edge(h.Edge).To, Arrival{Edge: h.Edge, Text: text, Asked: h.Asked})
+	r.send(r.edge(h.Edge).To, Arrival{Edge: h.Edge, Source: h.Visit, Text: text, Asked: h.Asked}, now)
 	return r, r.advance(now), nil
 }
 
@@ -291,6 +292,7 @@ func Drop(r Run, id string, now time.Time) (Run, []Act, error) {
 		return r, nil, err
 	}
 	r = r.unheld(id)
+	r.heldEvent(h, "dropped", h.Edge, "", "", now)
 	r.Lost = append(r.Lost, Lost{Kind: LostDropped, Node: h.Node, Edge: h.Edge})
 	return r, r.advance(now), nil
 }
@@ -316,13 +318,14 @@ func Route(r Run, id, edge, end string, now time.Time) (Run, []Act, error) {
 		return r, nil, errors.New("that node is not an end")
 	}
 	r = r.unheld(id)
+	r.heldEvent(h, "routed", edge, end, "", now)
 	switch {
 	case end != "":
-		r.reach(end, h.Node, "", strings.TrimSpace(h.Turn.Response), now)
+		r.reach(end, h.Node, "", strings.TrimSpace(h.Turn.Response), h.Visit, now)
 	case r.end(e.To):
-		r.reach(e.To, h.Node, e.ID, r.over(e, *h.Turn).Text, now)
+		r.reach(e.To, h.Node, e.ID, r.over(e, *h.Turn).Text, h.Visit, now)
 	default:
-		r.send(e.To, r.over(e, *h.Turn))
+		r.send(e.To, r.over(e, *h.Turn), now)
 	}
 	return r, r.advance(now), nil
 }
@@ -341,6 +344,7 @@ func Choose(r Run, id, phrase string, now time.Time) (Run, []Act, error) {
 		return r, nil, errors.New("that phrase was not asked for")
 	}
 	r = r.unheld(id)
+	r.heldEvent(h, "chosen", "", "", phrase, now)
 	r.hand(h.Node, *h.Turn, phrase, now)
 	return r, r.advance(now), nil
 }
@@ -363,6 +367,7 @@ func UseLatest(r Run, node, text string, now time.Time) (Run, []Act, error) {
 	if n.Turn != nil {
 		t = *n.Turn
 	}
+	r.record(RunEvent{Kind: "latest", At: now, Node: node, Visit: n.Visit})
 	t.Response, t.Cut = text, ""
 	r.carry(node, t, now)
 	return r, r.advance(now), nil
@@ -514,7 +519,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 	}
 	if s.Taken {
 		if n.State == Starting {
-			r.unstart(id, "The session its launcher named is another run's.")
+			r.unstart(id, "The session its launcher named is another run's.", now)
 		}
 		return nil
 	}
@@ -536,7 +541,7 @@ func (r *Run) see(id string, s Seen, now time.Time) []Act {
 			r.begun(id, now)
 		} else if s.Reply == hub.Dropped {
 			n.State, n.Stuck = Resting, ""
-			r.fail(id, n.Message, cmp.Or(s.Reason, "The reply was dropped."))
+			r.fail(id, n.Message, cmp.Or(s.Reason, "The reply was dropped."), now)
 		}
 	}
 	switch n.State {
@@ -594,6 +599,7 @@ func (r *Run) watch(id string, s Seen, now time.Time) []Act {
 		t := Turn{Response: e.Answer, Prompt: e.Prompt, Session: n.Name, Dir: n.Dir, Branch: n.Branch, Asked: n.Message.Asked}
 		switch why := stuck(e); {
 		case why != "":
+			r.record(RunEvent{At: now, Kind: "interrupted", Node: id, Visit: n.Visit, Session: n.Session, Text: t.Response, Reason: why})
 			n.Turn, n.Stuck = &t, why
 		case cut(e.Answer):
 			n.Turn, n.Reading = &t, true
@@ -660,10 +666,12 @@ func cut(answer string) bool {
 func (r *Run) carry(id string, t Turn, now time.Time) {
 	n := r.Nodes[id]
 	n.State, n.Turn, n.Reading, n.Stuck, n.Latest, n.MayHaveBegun = Resting, nil, false, "", false, false
+	t.Visit = n.Visit
 	asked := r.phrases(t.Asked)
 	p, ok := Ending(t.Response, asked)
+	r.record(RunEvent{Kind: "response", At: now, Visit: n.Visit, Node: id, Session: n.Session, Text: t.Response, Phrase: p.ID, Reason: t.Cut})
 	if len(asked) > 0 && !ok {
-		r.hold(Held{Kind: HeldPhrase, Node: id, Turn: &t})
+		r.hold(Held{Kind: HeldPhrase, Node: id, Visit: t.Visit, Turn: &t}, now)
 		return
 	}
 	r.hand(id, t, p.ID, now)
@@ -689,33 +697,34 @@ func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
 		a := r.over(e, t)
 		if r.end(e.To) {
 			if t.Cut != "" {
-				r.hold(Held{Kind: HeldCut, Node: id, Edge: e.ID, Text: a.Text, Asked: a.Asked, Why: t.Cut})
+				r.hold(Held{Kind: HeldCut, Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Why: t.Cut}, now)
 			} else {
-				r.reach(e.To, id, e.ID, a.Text, now)
+				r.reach(e.To, id, e.ID, a.Text, t.Visit, now)
 			}
 			continue
 		}
 		own := r.Sent[e.ID] < e.Limit
-		held := Held{Node: id, Edge: e.ID, Text: a.Text, Asked: a.Asked, Own: own}
+		held := Held{Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Own: own}
 		switch {
 		case !own && e.Then == kb.ThenStop:
+			r.heldEvent(held, "limit", e.ID, "", "", now)
 			r.Lost = append(r.Lost, Lost{Kind: LostLimit, Node: id, Edge: e.ID})
 		case t.Cut != "":
 			held.Kind, held.Why = HeldCut, t.Cut
-			r.hold(held)
+			r.hold(held, now)
 		case !own:
 			held.Kind = HeldLimit
-			r.hold(held)
+			r.hold(held, now)
 		case r.Delivered >= r.Ceiling:
 			held.Kind = HeldCeiling
-			r.hold(held)
+			r.hold(held, now)
 		default:
 			r.Sent[e.ID]++
-			r.send(e.To, a)
+			r.send(e.To, a, now)
 		}
 	}
 	if !went && r.hasEnd() {
-		r.hold(Held{Kind: HeldNowhere, Node: id, Turn: &t})
+		r.hold(Held{Kind: HeldNowhere, Node: id, Visit: t.Visit, Turn: &t}, now)
 	}
 }
 
@@ -723,24 +732,26 @@ func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
 // through the edge's handoff, or as written where the edge has none.
 func (r *Run) over(e kb.Edge, t Turn) Arrival {
 	if e.Handoff == "" {
-		return Arrival{Edge: e.ID, Text: strings.TrimSpace(t.Response)}
+		return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(t.Response)}
 	}
 	h, _ := r.handoff(e.Handoff)
 	vars := map[string]string{
 		"response": t.Response, "prompt": t.Prompt, "session": t.Session,
 		"directory": cmp.Or(t.Dir, r.Dir), "branch": t.Branch, "input": r.Input,
 	}
-	return Arrival{Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
+	return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
 }
 
 // reach has the run come at now to an end with text, from a node's response
 // along an edge or, sent there by the user, along none.
-func (r *Run) reach(end, node, edge, text string, now time.Time) {
+func (r *Run) reach(end, node, edge, text string, visit int, now time.Time) {
+	r.record(RunEvent{At: now, Kind: "reached", Visit: visit, Node: node, Edge: edge, End: end})
 	r.Reached = append(r.Reached, Reached{End: end, Node: node, Edge: edge, Text: text, At: now})
 }
 
 // send has a handoff arrive for a node.
-func (r *Run) send(to string, a Arrival) {
+func (r *Run) send(to string, a Arrival, now time.Time) {
+	r.record(RunEvent{Kind: "handoff", At: now, Edge: a.Edge, Visit: a.Source, Node: to})
 	r.Delivered++
 	if !slices.Contains(r.Traversed, a.Edge) {
 		r.Traversed = append(r.Traversed, a.Edge)
@@ -749,14 +760,15 @@ func (r *Run) send(to string, a Arrival) {
 	n.Waiting = append(n.Waiting, a)
 }
 
-func (r *Run) hold(h Held) {
+func (r *Run) hold(h Held, now time.Time) {
+	r.record(RunEvent{At: now, Kind: "held", Node: h.Node, Visit: h.Visit, Edge: h.Edge, Reason: h.Kind, Text: h.Why})
 	r.Holds++
 	h.ID = "h" + strconv.Itoa(r.Holds)
 	r.Held = append(r.Held, h)
 }
 
-func (r *Run) fail(node string, m Message, why string) {
-	r.hold(Held{Kind: HeldFailed, Node: node, Text: m.Text, Asked: m.Asked, Via: m.Via, Why: why})
+func (r *Run) fail(node string, m Message, why string, now time.Time) {
+	r.hold(Held{Kind: HeldFailed, Node: node, Text: m.Text, Asked: m.Asked, Via: m.Via, Parents: m.Parents, Visit: r.Nodes[node].Visit, Why: why}, now)
 }
 
 // held returns what a running run holds by that ID.
@@ -795,12 +807,14 @@ func (r *Run) advance(now time.Time) []Act {
 		}) {
 			continue
 		}
-		a, by := n.Waiting[0], via(n.Waiting[:1])
+		arrivals := n.Waiting[:1]
+		a := arrivals[0]
 		switch {
 		case !node.Gather:
 			n.Waiting = n.Waiting[1:]
 		case r.settled(node.ID):
-			a, by, n.Waiting = r.gathered(n.Waiting), via(n.Waiting), nil
+			arrivals = n.Waiting
+			a, n.Waiting = r.gathered(arrivals), nil
 		default:
 			continue
 		}
@@ -816,7 +830,13 @@ func (r *Run) advance(now time.Time) []Act {
 		} else if node.Instructions != "" {
 			a.Text = node.Instructions + "\n\n" + a.Text
 		}
-		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: by}, now)...)
+		var parents []int
+		for _, arrival := range arrivals {
+			if arrival.Source != 0 && !slices.Contains(parents, arrival.Source) {
+				parents = append(parents, arrival.Source)
+			}
+		}
+		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: via(arrivals), Parents: parents}, now)...)
 	}
 	if r.finished() {
 		r.State, r.EndedAt = Finished, now
@@ -882,6 +902,7 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	n := r.Nodes[id]
 	r.enterLane(r.node(id), n)
 	m.Text, m.SentAt = strings.TrimSpace(m.Text), now
+	r.startVisit(id, m, "turn", now)
 	text := m.Text
 	agent := r.profile(id).Engine
 	if n.Bound {
@@ -889,10 +910,10 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	}
 	switch {
 	case agent == kb.EngineClaude && strings.HasPrefix(text, "/"):
-		r.fail(id, m, `Claude Code takes a message that begins with "/" as a command.`)
+		r.fail(id, m, `Claude Code takes a message that begins with "/" as a command.`, now)
 		return nil
 	case n.State == Fresh && len(text) > startLimit:
-		r.fail(id, m, "A session's first message is at most 200,000 bytes.")
+		r.fail(id, m, "A session's first message is at most 200,000 bytes.", now)
 		return nil
 	}
 	n.Message = m

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -534,7 +535,21 @@ func (e *Engine) Get(id string) (Run, bool) {
 	if i < 0 {
 		return Run{}, false
 	}
-	return e.view[i].clone(), true
+	r := e.view[i].clone()
+	r.Timeline = slices.Clone(r.Timeline)
+	return r, true
+}
+
+// EventsAfter reads only the new events of the run the user is watching.
+func (e *Engine) EventsAfter(id string, after int) ([]RunEvent, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, r := range e.view {
+		if r.ID == id {
+			return append([]RunEvent{}, r.Timeline[min(max(0, after), len(r.Timeline)):]...), true
+		}
+	}
+	return nil, false
 }
 
 // Runs returns every run kept, the latest begun first, each as Brief gives it.
@@ -552,6 +567,8 @@ func (e *Engine) Runs() []Run {
 // nodes' messages, of what waits for them, of their turns, and of the ends it
 // reached.
 func (r Run) Brief() Run {
+	r.TimelineCount = len(r.Timeline)
+	r.Timeline = nil
 	r = r.clone()
 	r.Input = ""
 	for _, n := range r.Nodes {
@@ -816,6 +833,15 @@ func (e *Engine) keep(runs ...Run) (bool, error) {
 	var docs []store.Doc
 	bodies := map[string][]byte{}
 	for _, r := range runs {
+		// A hub tick often changes nothing. Avoid encoding the entire transcript
+		// to find that out. Existing events are immutable within a run.
+		if prior, ok := e.runs[r.ID]; ok && len(r.Timeline) > 0 && len(prior.Timeline) == len(r.Timeline) {
+			candidate := r
+			candidate.Timeline, prior.Timeline = nil, nil
+			if reflect.DeepEqual(candidate, prior) {
+				continue
+			}
+		}
 		b, err := json.Marshal(r)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", ErrNotSaved, err)
@@ -866,7 +892,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 						switch {
 						case res.taken:
 							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", errTaken)
-							return StartFailed(r, a.Node, "The session its launcher named is another run's."), nil
+							return StartFailed(r, a.Node, "The session its launcher named is another run's.", time.Now()), nil
 						case err == nil:
 							return Started(r, a.Node, id, job, time.Now())
 						case !res.refused && named && errors.Is(err, hub.ErrLifecycleUnknown) && !errors.Is(err, hub.ErrNotDispatched):
@@ -874,7 +900,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 							slog.Error("starting a run's session", "run", r.ID, "session", id, "job", job, "error", err)
 							return StartedUnknown(r, a.Node, id, job, time.Now())
 						}
-						return StartFailed(r, a.Node, err.Error()), nil
+						return StartFailed(r, a.Node, err.Error(), time.Now()), nil
 					})
 				}
 			})
@@ -889,7 +915,7 @@ func (e *Engine) perform(r Run, acts []Act) {
 			}
 			e.came(e.await(r.ID, DoQueue, hub.Session{ID: a.Session}), func(r Run) (Run, []Act) {
 				if err != nil {
-					return QueueFailed(r, a.Node, err.Error()), nil
+					return QueueFailed(r, a.Node, err.Error(), time.Now()), nil
 				}
 				return Queued(r, a.Node, reply.ID)
 			})
@@ -964,7 +990,7 @@ func (e *Engine) reopenForReply(r Run, a Act) {
 			}
 			e.came(res, func(r Run) (Run, []Act) {
 				if err != nil {
-					return QueueFailed(r, a.Node, err.Error()), nil
+					return QueueFailed(r, a.Node, err.Error(), time.Now()), nil
 				}
 				r = r.clone()
 				r.Nodes[a.Node].Job = job
