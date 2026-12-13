@@ -32,4 +32,4 @@ Clicking a session step in a workflow run graph should open its session output i
 
 ## 8. Sequence diagrams for workflow runs
 
-Explore a standard sequence diagram alongside Graph and Timeline. Give each participating session a lifeline and draw recorded handoffs as labeled arrows, with time flowing downward. A review sent back to the Builder would appear as a return arrow, and the next submission would appear farther down. Compare the views on a run with repeated reviews and parallel branches to see which makes the progression easiest to follow.
+Implemented in **Workflows → Runs → Sequence** for active and past runs with recorded history. Each participating session has a lifeline. Labeled arrows show handoffs in delivery order, including returns for review and transitions between steps in the same session. Selecting a visit opens its turn in Timeline.

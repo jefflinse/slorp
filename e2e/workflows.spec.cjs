@@ -1160,6 +1160,57 @@ test('run timeline follows separate visits, keeps expanded turns open and separa
   await o.page.locator('#wfcanvas.run').waitFor()
 })
 
+test('sequence follows delivered handoffs across sessions and within one session, live and after completion', async t => {
+  const graph = structuredClone(LOOP)
+  graph.lanes = [{ id: 'builder', name: 'Builder', profile: 'p1' }]
+  graph.nodes[0].lane = 'builder'
+  graph.nodes.push({ ...node('wrap', 'Wrap up', 'p1', 80, 400), lane: 'builder' })
+  graph.edges.push(edge('next', 'n1', 'wrap', 'h2'))
+  const events = [
+    { kind: 'started', at: ago(7) },
+    { kind: 'turn', at: ago(6), node: 'n1', text: 'Build the feature' },
+    { kind: 'handoff', at: ago(5), node: 'n2', edge: 'e1', visit: 2 },
+    { kind: 'turn', at: ago(5), node: 'n2', text: 'Review the change' },
+    { kind: 'handoff', at: ago(4), node: 'n1', edge: 'e2', visit: 4 },
+    { kind: 'turn', at: ago(4), node: 'n1', text: 'Revise after review' }
+  ]
+  const o = await runWorld(t, [RUN('seq', { graph, timeline: events, nodes: {
+    n1: { state: 'working', visit: 6 }, n2: { state: 'resting', visit: 4 }, wrap: { state: 'fresh' }
+  } })])
+  await openRun(o)
+  const views = o.page.getByRole('group', { name: 'Run view' })
+  const sequence = views.getByRole('button', { name: 'Sequence' })
+  await sequence.click()
+  const diagram = o.page.getByRole('region', { name: 'Run sequence diagram' })
+  const revision = diagram.getByRole('button', { name: /Implementer.*Visit 2/ })
+  await revision.waitFor()
+  assert.match(await revision.innerText(), /working/)
+  const messages = diagram.getByRole('img')
+  assert.match(await messages.nth(0).getAttribute('aria-label'), /Builder · Implementer → Reviewer, Request review/)
+  assert.match(await messages.nth(1).getAttribute('aria-label'), /Reviewer → Builder · Implementer, Return findings/)
+  const lines = await diagram.locator('.wseqlife').evaluateAll(els => els.map(el => el.getBoundingClientRect().x))
+  const arrow = await messages.first().boundingBox()
+  assert.equal(lines.length, 2)
+  assert.ok(Math.abs(arrow.x - lines[0]) < 2 && Math.abs(arrow.x + arrow.width - lines[1]) < 2)
+  await revision.click()
+  const timeline = o.page.getByRole('region', { name: 'Run timeline' })
+  await timeline.getByText('Revise after review', { exact: true }).waitFor()
+  assert.equal(await timeline.getByRole('button', { name: /Implementer.*Visit 2/ }).getAttribute('aria-expanded'), 'true')
+  await sequence.click()
+  const r = o.run('seq')
+  r.timeline.push({ kind: 'handoff', at: ago(2), node: 'wrap', edge: 'next', visit: 6 },
+    { kind: 'turn', at: ago(2), node: 'wrap', text: 'Summarize the change' })
+  Object.assign(r, { state: 'finished', endedAt: ago(1) })
+  await o.publish()
+  await diagram.getByText('Run finished').waitFor()
+  await diagram.getByRole('button', { name: /Wrap up.*Visit 1/ }).waitFor()
+  assert.equal(await diagram.locator('.wseqlife').count(), 2)
+  assert.equal(await messages.count(), 3)
+  assert.match(await diagram.locator('.wseqmsg.self').getAttribute('aria-label'), /Builder · Implementer → Builder · Wrap up/)
+  await views.getByRole('button', { name: 'Timeline' }).click()
+  await timeline.getByText('Run finished').waitFor()
+})
+
 test('an older run timeline shows the retained step messages without inventing earlier visits', async t => {
   const o = await runWorld(t, [RUN('old', { state: 'finished', endedAt: ago(1), nodes: {
     n1: { state: 'resting', entered: 3, message: { sentAt: ago(2), text: 'Last revision' } }
@@ -1171,6 +1222,9 @@ test('an older run timeline shows the retained step messages without inventing e
   assert.equal(await tl.locator('.xc').count(), 1)
   await tl.getByRole('button', { name: /Implementer.*Last saved message/ }).click()
   await tl.getByText('Last revision', { exact: true }).waitFor()
+  await o.page.getByRole('button', { name: 'Sequence', exact: true }).click()
+  await o.page.getByText(/predates handoff recording/).waitFor()
+  assert.equal(await o.page.locator('.wseqlife').count(), 0)
 })
 
 test('live edge visibility follows actual arrivals, past deliveries and reachable branches through a loop', async t => {

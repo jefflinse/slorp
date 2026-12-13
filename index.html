@@ -775,6 +775,23 @@ form.prompt .send span:last-child { display: flex; gap: 8px; flex: none; }
 .wrunevent time { white-space: nowrap; color: var(--ink3); }
 .wturntext { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wruntimeline .xb .label { margin: 12px 0 4px; }
+.wsequence { overflow: auto; min-width: 0; padding: 0 12px 16px; }
+.wseqgrid { display: grid; grid-template-columns: 80px repeat(var(--participants), minmax(176px, 1fr)); align-items: center; }
+.wseqhead { position: sticky; top: 0; z-index: 2; align-self: stretch; padding: 12px 5px; text-align: center; background: var(--panel); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.wseqlife { align-self: stretch; justify-self: center; border-left: 1px dashed var(--ink3); }
+.wseqtime { font-size: 11px; color: var(--ink3); }
+.wseqturn, .wseqnote { position: relative; justify-self: center; margin: 6px; padding: 5px 10px; max-width: calc(100% - 12px); text-align: center; overflow-wrap: anywhere; }
+.wseqturn { background: var(--raised); border: 1px solid var(--line); border-radius: 7px; }
+.wseqturn:hover { background: var(--sel); }
+.wseqturn.active { border-color: var(--accent); }
+.wseqturn small, .wseqnote small { display: block; color: var(--ink2); }
+.wseqnote { background: var(--bg); color: var(--ink2); font-size: 12px; }
+.wseqmsg { position: relative; margin: 5px calc(50% / var(--span)) 8px; padding: 0 4px 4px; border-bottom: 1px solid currentColor; text-align: center; color: var(--ink2); font-size: 12px; overflow-wrap: anywhere; }
+.wseqmsg span { background: var(--bg); padding: 0 3px; }
+.wseqmsg::after { content: ''; position: absolute; right: 0; bottom: -4px; border-block: 4px solid transparent; border-left: 7px solid currentColor; }
+.wseqmsg.back::after, .wseqmsg.self::after { right: auto; left: 0; border-left: 0; border-right: 7px solid currentColor; }
+.wseqmsg.self { margin-inline: 50% 6px; border-right: 1px solid currentColor; }
+.wseqmsg.self::before { content: ''; display: block; height: 9px; margin: 3px -4px 0; border-top: 1px solid currentColor; }
 .wpane { position: relative; display: grid; min-width: 0; min-height: 0; overflow: hidden; }
 .wscroll { overflow: auto; min-height: 0; overflow-anchor: none; }
 .wsize { position: relative; overflow: hidden; }
@@ -5008,12 +5025,12 @@ function viewWorkflows() {
   if (watching && !run) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner"><h1>No runs yet</h1><p class="lede">Start a run from the workflow editor to follow its progress here.</p></div></section></div>`;
   if (!w) return `<div class="split narrow">${list}<section class="pane detail"><div class="inner wempty"><h1>Workflows</h1><p class="lede">${WF_LEDE}</p><button class="btn go" data-act="wfNew">${ICONS.plus}New Workflow</button></div></section></div>`;
   if (run) {
-    const timeline = state.wfRunView === 'timeline';
-    const views = `<div class="wrunviews"><div class="seg" role="group" aria-label="Run view">${['Graph', 'Timeline'].map(name => {
-      const on = (name === 'Timeline') === timeline;
+    const view = ['timeline', 'sequence'].includes(state.wfRunView) ? state.wfRunView : 'graph';
+    const views = `<div class="wrunviews"><div class="seg" role="group" aria-label="Run view">${['Graph', 'Timeline', 'Sequence'].map(name => {
+      const on = name.toLowerCase() === view;
       return `<button data-act="wfRunView" data-to="${name.toLowerCase()}" class="${on ? 'on' : ''}" aria-pressed="${on}">${name}</button>`;
     }).join('')}</div></div>`;
-    const body = timeline ? wfTimeline(run) : `<div class="wpane">${wfBar(w, run)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div>`;
+    const body = view === 'sequence' ? wfSequence(run) : view === 'timeline' ? wfTimeline(run) : `<div class="wpane">${wfBar(w, run)}<div class="wscroll" data-scroll="wf-canvas-run-${esc(run.id)}">${wfCanvas(w, run)}</div></div>`;
     return `<div class="split narrow">${list}<section class="wf"><div class="wrunview">${views}${body}</div><aside class="wpanel" data-scroll="wf-panel-run-${esc(run.id)}">${wfRunPanel(run)}</aside></section></div>`;
   }
   const on = state.wfPick ? `-${state.wfPick.kind}-${state.wfPick.id}` : '';
@@ -5125,12 +5142,12 @@ function wfReadHistory(r) {
   }).catch(err => { h.error = err.message; }).finally(() => { h.loading = false; if (wfHistory === h) render(); });
   return h;
 }
-function wfTimelineRows(r, h) {
+function wfTimelineRows(r, h, showHandoffs = false) {
   const w = r.graph;
   const label = id => wfStepName(w, w.nodes.find(n => n.id === id));
   const edges = new Map(w.edges.map(e => [e.id, e])), phrase = id => r.phrases.find(p => p.id === id)?.text || id;
   const turns = new Map(), visits = new Map(), rows = [];
-  const note = (at, title, detail = '') => rows.push({ at, title, detail });
+  const note = (at, title, detail = '', node = '') => rows.push({ at, title, detail, node });
   function turn(id, e) {
     const visit = (visits.get(e.node) || 0) + 1;
     visits.set(e.node, visit);
@@ -5149,22 +5166,25 @@ function wfTimelineRows(r, h) {
         row.from = (e.parents || []).map(id => turns.get(id)).filter(Boolean).map(p => `${p.title} (visit ${p.visit})`);
         break;
       }
-      case 'handoff': source?.destinations.add(label(e.node)); break;
+      case 'handoff':
+        source?.destinations.add(label(e.node));
+        if (showHandoffs && edge) rows.push({ at: e.at, handoff: edge });
+        break;
       case 'response': case 'interrupted':
         if (source) Object.assign(source, { response: e.text, responseAt: e.at, verdict: phrase(e.phrase), reason: e.reason, session: e.session || source.session, status: e.kind === 'response' ? 'Answered' : STUCK[e.reason]?.[0] || 'Interrupted' });
         break;
       case 'held':
         if (e.reason === 'failed' && source) source.status = 'Delivery failed';
-        note(e.at, wfHeldTitle(r, { kind: e.reason, edge: e.edge }), [route, e.text].filter(Boolean).join(' · ')); break;
-      case 'continued': note(e.at, 'Handoff continued', route); break;
-      case 'dropped': note(e.at, 'Handoff dropped', route); break;
-      case 'limit': note(e.at, 'Handoff stopped at its limit', route); break;
-      case 'latest': note(e.at, 'Latest session response used', route); break;
+        note(e.at, wfHeldTitle(r, { kind: e.reason, edge: e.edge }), [route, e.text].filter(Boolean).join(' · '), e.node); break;
+      case 'continued': note(e.at, 'Handoff continued', route, e.node); break;
+      case 'dropped': note(e.at, 'Handoff dropped', route, e.node); break;
+      case 'limit': note(e.at, 'Handoff stopped at its limit', route, e.node); break;
+      case 'latest': note(e.at, 'Latest session response used', route, e.node); break;
       case 'chosen':
         if (source) source.verdict = phrase(e.phrase);
-        note(e.at, 'Routing decision', [route, phrase(e.phrase) || 'No phrase'].join(' · ')); break;
-      case 'routed': note(e.at, 'Response routed', e.end ? label(e.end) : route); break;
-      case 'reached': source?.destinations.add(label(e.end)); note(e.at, 'End reached', label(e.end)); break;
+        note(e.at, 'Routing decision', [route, phrase(e.phrase) || 'No phrase'].join(' · '), e.node); break;
+      case 'routed': note(e.at, 'Response routed', e.end ? label(e.end) : route, e.node); break;
+      case 'reached': source?.destinations.add(label(e.end)); note(e.at, 'End reached', label(e.end), e.node); break;
     }
   }
   const old = h.legacy;
@@ -5216,11 +5236,63 @@ function wfLaterActivity(r, rows) {
   later.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return later.length ? `<h3>Later activity outside this run</h3>${later.map(m => `<div class="wrunevent">${wfEventTime(m.at)}<span><button class="link" data-act="wfTimelineSession" data-id="${esc(m.id)}">${esc(m.name)} ›</button> ${esc(clip(m.text, 180))}</span></div>`).join('')}` : '';
 }
+function wfHistoryStatus(h) {
+  if (h.error) return `<p role="alert">${esc(h.error)} <button class="link" data-act="wfTimelineRetry">Retry</button></p>`;
+  return h.loading ? '<p role="status">Loading run history…</p>' : '';
+}
+function wfSequence(r) {
+  let body;
+  if (r.timelineCount) {
+    const h = wfReadHistory(r);
+    body = (h.events.length ? wfSequenceDiagram(r, wfTimelineRows(r, h, true)) : '') + wfHistoryStatus(h);
+  } else {
+    body = '<p class="none">This run predates handoff recording. Open Timeline to see its saved step messages.</p>';
+  }
+  return `<section class="wsequence" aria-label="Run sequence diagram" data-scroll="wf-sequence-${esc(r.id)}">${body}</section>`;
+}
+function wfSequenceDiagram(r, rows) {
+  const w = r.graph, nodes = new Map(w.nodes.map(n => [n.id, n]));
+  // A lane owns one conversation across all its steps. Standalone steps each own one.
+  const owner = id => {
+    const n = nodes.get(id);
+    return n && !n.end && (wfLane(w, n.lane) || n);
+  };
+  const columns = new Map();
+  for (const row of rows) {
+    for (const id of row.handoff ? [row.handoff.from, row.handoff.to] : [row.node]) {
+      const session = owner(id);
+      if (session && !columns.has(session)) columns.set(session, columns.size + 2);
+    }
+  }
+  const headers = [...columns].map(([session, col]) => `<b class="wseqhead" style="grid-area:1 / ${col}">${esc(session.name || wfLabel(session))}</b>
+    <div aria-hidden="true" class="wseqlife" style="grid-column:${col};grid-row:2 / span ${rows.length}"></div>`).join('');
+  const working = new Set(wfAtWork(r));
+  const events = rows.map((row, i) => {
+    const line = i + 2, col = columns.get(owner(row.node));
+    let item;
+    if (row.handoff) {
+      const edge = row.handoff, from = columns.get(owner(edge.from)), to = columns.get(owner(edge.to));
+      if (!from || !to) return '';
+      const span = Math.abs(from - to) + 1, direction = from === to ? 'self' : from > to ? 'back' : '';
+      const label = [r.handoffs.find(h => h.id === edge.handoff)?.name || 'Handoff', r.phrases.find(p => p.id === edge.when)?.name].filter(Boolean).join(' · ');
+      const route = `${wfStepName(w, nodes.get(edge.from))} → ${wfStepName(w, nodes.get(edge.to))}`;
+      item = `<div role="img" aria-label="${esc(route + ', ' + label)}" title="${esc(route)}" class="wseqmsg ${direction}" style="grid-row:${line};grid-column:${Math.min(from, to)} / span ${span};--span:${span}"><span>${esc(label)}</span></div>`;
+    } else if (row.key) {
+      const active = working.has(row.node) && r.nodes[row.node]?.visit === row.visitID;
+      const detail = [`Visit ${row.visit}`, row.verdict || row.status || (active && r.nodes[row.node].state)].filter(Boolean).join(' · ');
+      item = `<button class="wseqturn ${active ? 'active' : ''}" style="grid-area:${line} / ${col}" data-act="wfSequenceTurn" data-id="${esc(row.key)}" title="Open this turn in Timeline"><b>${esc(wfLabel(nodes.get(row.node)))}</b><small>${esc(detail)}</small></button>`;
+    } else {
+      item = `<div class="wseqnote" style="grid-row:${line};grid-column:${col || '2 / -1'}">${esc(row.title)}${row.detail ? `<small>${esc(row.detail)}</small>` : ''}</div>`;
+    }
+    return `<div class="wseqtime" style="grid-area:${line} / 1">${wfEventTime(row.at)}</div>${item}`;
+  }).join('');
+  return `<div class="wseqgrid" style="--participants:${Math.max(1, columns.size)}"><span class="wseqhead" style="grid-area:1 / 1">Time</span>${headers}${events}</div>`;
+}
 function wfTimeline(r) {
   const h = wfReadHistory(r), rows = wfTimelineRows(r, h);
   return `<section class="wruntimeline" aria-label="Run timeline" data-scroll="wf-timeline-${esc(r.id)}">
     ${h.legacy ? '<p class="none">This run predates turn recording. Only the last saved message for each step and recorded outcomes are available.</p>' : ''}
-    <ol>${rows.map(row => wfTimelineRow(r, row)).join('')}</ol>${h.loading ? '<p role="status">Loading timeline…</p>' : ''}${h.error ? `<p role="alert">${esc(h.error)} <button class="link" data-act="wfTimelineRetry">Retry</button></p>` : ''}
+    <ol>${rows.map(row => wfTimelineRow(r, row)).join('')}</ol>${wfHistoryStatus(h)}
     ${wfLaterActivity(r, rows)}</section>`;
 }
 /* The texts of the ends each run has reached, by run, read whole from the service as more are reached: the texts,
@@ -6618,6 +6690,10 @@ const actions = {
   wfSel: d => { state.wfMode = 'editor'; if (state.wfSel !== d.id) { state.wfSel = d.id; state.wfPick = null; } },
   wfRunView: d => { state.wfRunView = d.to; wfFocus = [`[data-act="wfRunView"][data-to="${d.to}"]`]; },
   wfTimelineRetry: () => { if (wfHistory) wfHistory.error = ''; },
+  wfSequenceTurn: d => {
+    state.wfRunView = 'timeline'; state.expanded[d.id] = true;
+    wfFocus = [`[data-act="expand"][data-id="${CSS.escape(d.id)}"]`];
+  },
   wfTimelineSession: d => { showSession(d.id); },
   wfRun: d => { selectRun(d.id); },
   wfRunOpen: () => { openRun(workflowOf(state.wfSel)); },
