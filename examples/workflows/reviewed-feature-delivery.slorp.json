@@ -64,7 +64,7 @@
           "label": "Review decision",
           "x": 560,
           "y": 850,
-          "instructions": "Review the unresolved findings and the agreed quality bar. Ask the user if the scope decision needs their input. To authorize more work, name the specific blocker, owner, revision and closure condition, then select where work resumes. Stop delivery if the risk cannot be accepted."
+          "instructions": "Review the reported release blocker or unresolved review findings and the agreed quality bar. Ask the user if the scope decision needs their input. To authorize more work, name the specific blocker, owner, revision and closure condition, then select where work resumes. Stop delivery if the risk cannot be accepted."
         },
         {
           "id": "pr",
@@ -72,7 +72,7 @@
           "label": "PR prep and tracking",
           "x": 560,
           "y": 1110,
-          "instructions": "Use the approved revision and the team's normal branch and PR process. Push the branch and create or update the PR when authorized. Report the PR link, revision, CI, feedback, outstanding approvals and the next action to the user in this conversation. Send actionable code or test changes back to the Builder with evidence. If waiting on CI, a human decision, merge or the agreed deployment milestone, report what remains and when to recheck. Close tracking only with evidence that the agreed milestone happened. Leave merge, deployment and human approvals to the team's usual owners."
+          "instructions": "Confirm the delivery candidate matches the revision or diff approved by Housekeeping and Test Review. If it differs, identify the delta and resolve which revision to deliver before publishing. Use the recorded checks, keeping the original tested revision and reason for reuse. Use the approved revision and the team's normal branch and PR process. Push the branch and create or update the PR when authorized. Report the PR link, revision, CI, feedback, outstanding approvals and the next action to the user in this conversation. Send actionable code or test changes back to the Builder with evidence. If waiting on CI, a human decision, merge or the agreed deployment milestone, report what remains and when to recheck. Close tracking only with evidence that the agreed milestone happened. Leave merge, deployment and human approvals to the team's usual owners."
         },
         {
           "id": "retro",
@@ -99,7 +99,7 @@
           "label": "Implementation",
           "x": 1490,
           "y": 570,
-          "instructions": "Implement the approved core behavior and its acceptance tests. On re-entry, address the pre-review findings. Choose your implementation method and delegate as appropriate. Submit a concise summary of the revision, diff, acceptance evidence and any outstanding assumptions."
+          "instructions": "Implement the approved core behavior and its acceptance tests. On re-entry, address the pre-review findings. Choose your implementation method and delegate as appropriate. Submit a concise summary of the revision, diff, acceptance evidence and any outstanding assumptions. Start a short check record for each branch or worktree. List the tested commit or identifiable diff, the command or CI link, and the result, including failures and skipped checks. Pass it on with the submission."
         },
         {
           "id": "harden",
@@ -107,7 +107,7 @@
           "label": "Refinement and hardening",
           "x": 1490,
           "y": 855,
-          "instructions": "Refine the implementation. Add focused unit and integration coverage at the boundaries that need it. Address findings or CI feedback when returning here. Identify what changed since the reviewed revision, tests run and any remaining risks. When findings share a failure mechanism, inspect the other affected paths and choose between a local fix and a structural correction."
+          "instructions": "Refine the implementation. Add focused unit and integration coverage at the boundaries that need it. Address findings or CI feedback when returning here. Identify what changed since the reviewed revision, tests run and any remaining risks. When findings share a failure mechanism, inspect the other affected paths and choose between a local fix and a structural correction. Carry the check record forward. Compare the current diff with the tested revision and rerun the checks whose inputs or behavior changed. Preserve the original revision alongside reused results."
         },
         {
           "id": "finalize",
@@ -115,7 +115,7 @@
           "label": "Finalization",
           "x": 1490,
           "y": 1170,
-          "instructions": "Finish the testing, coverage, documentation and relevant agent-instruction updates. Follow the stage named in the incoming message. When submitting work, identify the exact revision or worktree diff and checks. When passing an approval onward, identify the approved revision. Any material code change needs another hardening review."
+          "instructions": "Prepare the release candidate for test review. Carry forward the check record for each branch, including the tested revision or diff, command and result. Inspect the delta since those checks. For prose or comment-only edits, verify the diff. For a test helper change, run its affected scenarios. Run the full required suite once per release candidate, reusing a qualifying run when its inputs, configuration and environment still apply. Repeat it if a change invalidates it or repository policy requires it. Identify which results are new or reused and why. Submit the candidate and record for test review. If you discover a release blocker requiring material work, present the evidence, impact and closure condition to the Coordinator for a decision before editing."
         },
         {
           "id": "prereview",
@@ -143,7 +143,7 @@
           "label": "Test review",
           "x": 2490,
           "y": 1190,
-          "instructions": "Check whether tests exercise the real behavior, whether cases overlap, and whether any new dependency is necessary. Check generated mocks against the repository's conventions. Cite the tests that support the acceptance criteria, or identify specific gaps. Return a decision for this revision.",
+          "instructions": "Check whether tests exercise the real behavior, whether cases overlap, and whether any new dependency is necessary. Check generated mocks against the repository's conventions. Cite the tests that support the acceptance criteria, or identify specific gaps. Return a decision for this revision. Assess the submitted check record against the candidate. If evidence is missing or invalidated, identify the specific check and why it matters. Include the candidate and the supporting check record in your verdict for Housekeeping.",
           "reviewPasses": 3,
           "reviewEscalation": "testreview-escalate"
         },
@@ -153,7 +153,7 @@
           "label": "Housekeeping",
           "x": 2490,
           "y": 1420,
-          "instructions": "Review the same revision for concise, accurate comments and documentation, and verify that agent instructions still match the codebase. Identify stale or misleading guidance. Return findings to the Builder or confirm completion.",
+          "instructions": "Review the test-approved revision for concise, accurate comments and documentation. Verify that agent instructions match the codebase. Cite blocking discrepancies and record optional improvements as follow-ups. On approval, send the Coordinator the exact approved revision for each branch, the test verdict, check record and outstanding follow-ups.",
           "reviewPasses": 3,
           "reviewEscalation": "housekeep-escalate"
         },
@@ -328,22 +328,13 @@
           "when": "changes"
         },
         {
-          "id": "testreview-to-finalize-approved",
+          "id": "testreview-to-housekeep",
           "from": "testreview",
-          "to": "finalize",
-          "limit": 3,
-          "then": "ask",
-          "handoff": "tests-approved",
-          "when": "approved"
-        },
-        {
-          "id": "finalize-to-housekeep",
-          "from": "finalize",
           "to": "housekeep",
           "limit": 3,
           "then": "ask",
           "handoff": "review",
-          "when": "housekeeping"
+          "when": "approved"
         },
         {
           "id": "housekeep-to-finalize",
@@ -355,31 +346,22 @@
           "when": "changes"
         },
         {
-          "id": "housekeep-to-finalize-approved",
+          "id": "housekeep-to-pr",
           "from": "housekeep",
-          "to": "finalize",
-          "limit": 3,
-          "then": "ask",
-          "handoff": "house-approved",
-          "when": "approved"
-        },
-        {
-          "id": "finalize-to-harden",
-          "from": "finalize",
-          "to": "harden",
-          "limit": 3,
-          "then": "ask",
-          "handoff": "pass",
-          "when": "rework"
-        },
-        {
-          "id": "finalize-to-pr",
-          "from": "finalize",
           "to": "pr",
           "limit": 3,
           "then": "ask",
           "handoff": "track",
-          "when": "ready"
+          "when": "approved"
+        },
+        {
+          "id": "finalize-to-decision",
+          "from": "finalize",
+          "to": "decision",
+          "limit": 3,
+          "then": "ask",
+          "handoff": "decision-brief",
+          "when": "rework"
         },
         {
           "id": "pr-to-pr",
@@ -630,7 +612,7 @@
     {
       "id": "review",
       "name": "Request review",
-      "text": "Submission from {{session}} for the current review pass. Identify the revision or plan you reviewed.\n\nRequest:\n{{input}}\n\nSubmission:\n{{response}}\n\nEnd with exactly one of these lines:\n{{phrases.approved}}\n{{phrases.changes}}"
+      "text": "Submission from {{session}} for the current review pass. Identify the revision or plan you reviewed. For code submissions, include the check record in your reply so the next participant can use it. Keep the tested revision, command and result for each applicable check. Explain any additional check needed for the current diff.\n\nRequest:\n{{input}}\n\nSubmission:\n{{response}}\n\nEnd with exactly one of these lines:\n{{phrases.approved}}\n{{phrases.changes}}"
     },
     {
       "id": "pass",
@@ -640,17 +622,7 @@
     {
       "id": "enter-final",
       "name": "Prepare final revision",
-      "text": "Findings or handoff from {{session}}:\n{{response}}\n\nPrepare the revision for test review. If material code changes are needed, return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.tests}}\n{{phrases.rework}}"
-    },
-    {
-      "id": "tests-approved",
-      "name": "Pass test approval",
-      "text": "Test review:\n{{response}}\n\nSubmit the reviewed revision for housekeeping. If you changed it, resubmit tests; material code changes return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.housekeeping}}\n{{phrases.tests}}\n{{phrases.rework}}"
-    },
-    {
-      "id": "house-approved",
-      "name": "Confirm reviewed revision",
-      "text": "Housekeeping review:\n{{response}}\n\nHand the reviewed revision to the Coordinator if it is still current. If the diff changed, resubmit tests; material code changes return to hardening.\n\nEnd with exactly one of these lines:\n{{phrases.ready}}\n{{phrases.tests}}\n{{phrases.rework}}"
+      "text": "Findings or handoff from {{session}}:\n{{response}}\n\nPrepare the revision and its check record for test review. If a release blocker requires material changes, report it for a Coordinator decision using {{phrases.rework}}.\n\nEnd with exactly one of these lines:\n{{phrases.tests}}\n{{phrases.rework}}"
     },
     {
       "id": "track",
@@ -669,8 +641,8 @@
     },
     {
       "id": "decision-brief",
-      "name": "Escalate unresolved review",
-      "text": "Review budget reached for {{session}}.\n\nReviewer evidence:\n{{response}}\n\nOriginal request:\n{{input}}\n\nEnd with exactly one of these lines:\n{{phrases.replan}}\n{{phrases.rebuild}}\n{{phrases.rework}}\n{{phrases.refinalize}}\n{{phrases.stop_review}}"
+      "name": "Request release decision",
+      "text": "The Coordinator needs to decide how to proceed with this finding from {{session}}.\n\nRelease impact and evidence:\n{{response}}\n\nOriginal request:\n{{input}}\n\nEnd with exactly one of these lines:\n{{phrases.replan}}\n{{phrases.rebuild}}\n{{phrases.rework}}\n{{phrases.refinalize}}\n{{phrases.stop_review}}"
     }
   ],
   "phrases": [
@@ -698,16 +670,6 @@
       "id": "tests",
       "name": "tests",
       "text": "SUBMIT TESTS"
-    },
-    {
-      "id": "housekeeping",
-      "name": "housekeeping",
-      "text": "SUBMIT HOUSEKEEPING"
-    },
-    {
-      "id": "ready",
-      "name": "ready",
-      "text": "IMPLEMENTATION COMPLETE"
     },
     {
       "id": "rework",

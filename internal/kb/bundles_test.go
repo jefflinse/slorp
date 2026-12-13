@@ -124,6 +124,25 @@ func TestReviewedDeliveryBundle(t *testing.T) {
 		if reviews != 5 {
 			t.Fatalf("%d review steps, want 5", reviews)
 		}
+		phraseNames := map[string]string{}
+		for _, p := range k.Phrases {
+			phraseNames[p.ID] = p.Name
+		}
+		for _, route := range []struct{ from, verdict, to string }{
+			{"testreview", "approved", "housekeep"},
+			{"housekeep", "approved", "pr"},
+			{"finalize", "rework", "decision"},
+		} {
+			var targets []string
+			for _, e := range w.Edges {
+				if e.From == route.from && (e.When == "" || phraseNames[e.When] == route.verdict) {
+					targets = append(targets, e.To)
+				}
+			}
+			if !reflect.DeepEqual(targets, []string{route.to}) {
+				t.Fatalf("%s on %s goes to %v, want only %s", route.from, route.verdict, targets, route.to)
+			}
+		}
 		b, err = s.Export("workflow", r.Workflow)
 		must(t, err)
 	}
