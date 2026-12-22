@@ -65,7 +65,8 @@ type Profile struct {
 	// is chosen.
 	Default bool `json:"default"`
 	// Engine is EngineClaude, EngineOpenCode, EngineCodex or EngineLocal.
-	Engine string `json:"engine"`
+	Engine          string `json:"engine"`
+	AgentDefinition string `json:"agentDefinition,omitempty"`
 	// Dir, Effort and Role are each empty when the profile leaves them open.
 	Dir    string `json:"dir"`
 	Effort string `json:"effort"`
@@ -185,11 +186,14 @@ func (s *Store) RemoveProfile(id string) error {
 // checked returns p as it is kept, or why it cannot be.
 func (f *file) checked(p Profile) (Profile, error) {
 	p.Name = strings.TrimSpace(p.Name)
+	p.AgentDefinition = strings.TrimSpace(p.AgentDefinition)
 	p.Engine = cmp.Or(p.Engine, EngineClaude)
 	p.Model, p.EffortLevel = strings.TrimSpace(p.Model), strings.TrimSpace(p.EffortLevel)
 	p.OpenCodeAgent, p.OpenCodeModel, p.OpenCodeVariant = strings.TrimSpace(p.OpenCodeAgent), strings.TrimSpace(p.OpenCodeModel), strings.TrimSpace(p.OpenCodeVariant)
 	p.CodexModel, p.CodexEffort = strings.TrimSpace(p.CodexModel), strings.TrimSpace(p.CodexEffort)
 	switch {
+	case p.Engine == EngineOpenCode && p.AgentDefinition != "" && p.OpenCodeAgent != "":
+		return p, errors.New("choose a library agent or a native OpenCode agent")
 	case p.Name == "":
 		return p, errors.New("a profile needs a name")
 	case slices.ContainsFunc(f.Knowledge.Profiles, func(o Profile) bool { return o.ID != p.ID && strings.EqualFold(o.Name, p.Name) }):

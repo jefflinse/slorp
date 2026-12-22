@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -113,7 +115,7 @@ func newRunFixtureOn(t *testing.T, profile kb.Profile) *runFixture {
 		return "", errors.New("the record is gone")
 	}}}
 	nodes := NewRunSessions(starter, history)
-	f.e, err = workflow.Open(workflow.Parts{Hub: h, Knowledge: k, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
+	f.e, err = workflow.Open(workflow.Parts{Hub: h, Knowledge: h, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -909,5 +911,43 @@ func TestRunTimelineKeepsRepeatVisitsAndDroppedHandoffs(t *testing.T) {
 	var more []workflow.RunEvent
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &more) != nil || len(more) != 1 || more[0].Kind != "dropped" || more[0].Visit != previous {
 		t.Fatalf("timeline update = %d %s", code, body)
+	}
+}
+
+func TestRunsUseTheSelectedLibrary(t *testing.T) {
+	f := newRunFixture(t)
+	dir := t.TempDir()
+	skill := filepath.Join(dir, "skills", "check")
+	if err := os.MkdirAll(skill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\ndescription: Check the result.\n---\nRun tests."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.do("POST", "/api/settings", `{"libraryDir":"relative"}`); code != 400 {
+		t.Fatalf("relative path: %d %s", code, body)
+	}
+	if code, body := f.do("POST", "/api/settings", fmt.Sprintf(`{"libraryDir":%q}`, dir)); code != 204 {
+		t.Fatalf("select directory: %d %s", code, body)
+	}
+	w := f.k.Knowledge().Workflows[0]
+	w.Nodes[0].Instructions = "Use {{skills.check}}."
+	if err := f.k.ReplaceWorkflow(w.ID, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	f.h.RefreshLibrary()
+	request := fmt.Sprintf(`{"workflow":%q,"dir":%q,"input":"the task"}`, w.ID, f.dir)
+	if code, body := f.do("POST", "/api/runs", request); code != 400 || !strings.Contains(body, "Library") {
+		t.Fatalf("unconfirmed: %d %s", code, body)
+	}
+	if err := os.Rename(dir+"-away", dir); err != nil {
+		t.Fatal(err)
+	}
+	f.h.RefreshLibrary()
+	if got := f.run(f.begin()).Nodes["impl"].Message.Text; got != "Use @slorp-check.\n\nthe task" {
+		t.Fatalf("message: %q", got)
 	}
 }

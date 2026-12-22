@@ -41,9 +41,10 @@ func (k Knowledge) Problems() map[string][]Problem {
 }
 
 type checker struct {
-	w     Workflow
-	k     Knowledge
-	found []Problem
+	w                    Workflow
+	k                    Knowledge
+	found                []Problem
+	reportedLibraryError bool
 }
 
 func (c *checker) add(level, node, edge, text string) {
@@ -92,11 +93,27 @@ func (c *checker) phrase(id string) (Phrase, bool) {
 	return c.k.Phrases[i], true
 }
 
+// A stale library says nothing about which names still exist. Report it
+// once per workflow, only if this workflow needs a definition.
+func (c *checker) libraryAvailable() bool {
+	if c.k.LibraryError == "" {
+		return true
+	}
+	if !c.reportedLibraryError {
+		c.add(ProblemError, "", "", "Cannot confirm the agents and skills this workflow needs. Check Settings → Library.")
+		c.reportedLibraryError = true
+	}
+	return false
+}
+
 // unknownSkills returns the names a text writes as {{skills.name}} that no
 // skill the knowledge base has goes by, each once, in the order first written.
 func (c *checker) unknownSkills(text string) []string {
 	var out []string
 	for _, name := range SkillNames(text) {
+		if !c.libraryAvailable() {
+			break
+		}
 		if !slices.ContainsFunc(c.k.Skills, func(s Skill) bool { return s.Name == name }) {
 			out = append(out, name)
 		}
@@ -166,12 +183,19 @@ func (c *checker) errors() {
 		if n.ReviewPasses != 0 {
 			c.checkReview(n)
 		}
+		id := w.ProfileFor(n)
+		i := slices.IndexFunc(c.k.Profiles, func(p Profile) bool { return p.ID == id })
 		switch {
 		case n.End != "":
-		case w.ProfileFor(n) == "":
+		case id == "":
 			c.add(ProblemError, n.ID, "", "The node "+c.name(n.ID)+" has no profile.")
-		case !slices.ContainsFunc(c.k.Profiles, func(p Profile) bool { return p.ID == w.ProfileFor(n) }):
+		case i < 0:
 			c.add(ProblemError, n.ID, "", "The profile of the node "+c.name(n.ID)+" is gone.")
+		default:
+			p := c.k.Profiles[i]
+			if name := p.AgentDefinition; name != "" && c.libraryAvailable() && !slices.ContainsFunc(c.k.AgentDefinitions, func(a AgentDefinition) bool { return a.Name == name }) {
+				c.add(ProblemError, n.ID, "", "The profile "+strconv.Quote(p.Name)+" names the agent "+strconv.Quote(name)+", which does not exist.")
+			}
 		}
 		for _, name := range c.unknownSkills(n.Instructions) {
 			c.add(ProblemError, n.ID, "", "The instructions of the node "+c.name(n.ID)+" name the skill "+strconv.Quote(name)+", which does not exist.")

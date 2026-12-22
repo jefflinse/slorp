@@ -725,6 +725,7 @@ button.ecard.new:hover { border-color: var(--ink3); color: var(--ink); }
 .card .meta { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; color: var(--ink3); font-size: 12px; }
 .card .q { font-size: 14.5px; }
 .card .does { display: flex; flex-direction: column; gap: 8px; flex: none; }
+.library { overflow-wrap: anywhere; }
 .card.set { align-items: center; }
 .card.profile .tag { margin-left: 6px; vertical-align: 2px; }
 .card.profile .does { flex-direction: row; }
@@ -1978,6 +1979,8 @@ function startProblem() {
   if (partialStart) return 'A conversation already exists. View it before preparing a new session.';
   if (!startSupported()) return 'This engine cannot start sessions.';
   if (startPermitProblem()) return startPermitProblem();
+  const definition = profileById(startDraft.profile)?.agentDefinition;
+  if (definition && (knowledge.libraryError || !knowledge.agentDefinitions.some(a => a.name === definition))) return 'The profile’s agent is unavailable. Check Settings → Library or choose a different profile.';
   if (startWith === 'opencode') {
     if (!lifecycleCap('opencode', 'launchOptions')) return 'OpenCode launch options are not supported by this service.';
     if (startCatalog.loading) return 'Loading OpenCode launch options…';
@@ -2714,7 +2717,8 @@ let runsFrom = false, reviewBudgets = false;
 let platform = '', terminal = { apps: [], default: '' };
 const onMac = () => platform ? platform === 'darwin' : /Mac/.test(navigator.platform);
 const historyReading = new Set();
-let knowledge = { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
+let libraryProblems = [];
+let knowledge = { skills: [], agentDefinitions: [], questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [] }, integrations = [], lookups = [], feeds = {}, pulls = [], limits = [], archive = [], plugins = {}, archiveDocs = {};
 let providerLimits = [];
 /* Fetches a closed session's timeline, once per time it closes. */
 const archiveAsked = {};
@@ -2766,7 +2770,8 @@ async function refresh(force) {
     reviewBudgets = data.reviewBudgets === true;
     platform = data.platform || '';
     terminal = { apps: [], default: '', ...data.terminal };
-    knowledge = { roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
+    libraryProblems = data.libraryProblems || [];
+    knowledge = { skills: [], agentDefinitions: [], roles: [], workspaces: [], profiles: [], handoffs: [], phrases: [], workflows: [], ...(data.knowledge || knowledge) };
     problems = data.problems || {};
     runs = Array.isArray(data.runs) ? data.runs : [];
     if (runOf(runAwait)) { Object.assign(state, { wfRun: runAwait, wfMode: 'runs' }); runAwait = null; }
@@ -4318,10 +4323,51 @@ function viewLog() {
 
 /* ───────────────────────── Settings ───────────────────────── */
 
-const SETTINGS = { general: 'General', start: 'Session Profiles', handoffs: 'Handoffs', integrations: 'Integrations', model: 'Local Model', prompts: 'Prompts', keys: 'Keyboard' };
+const SETTINGS = { general: 'General', start: 'Session Profiles', handoffs: 'Handoffs', library: 'Library', integrations: 'Integrations', model: 'Local Model', prompts: 'Prompts', keys: 'Keyboard' };
 /* One setting: what it is called, what it does, and what changes it. */
 const setting = (name, about, control) => `<div class="card set"><div class="body"><div class="nm">${name}</div><div class="why">${about}</div></div>${control}</div>`;
 const choice = (act, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button class="${to === cur ? 'on' : ''}" data-act="${act}" data-to="${to}">${name}</button>`).join('')}</span>`;
+
+function libraryBody() {
+  const agents = new Map(), skills = new Map();
+  function use(refs, name, label) {
+    if (!refs.has(name)) refs.set(name, new Set());
+    refs.get(name).add(label);
+  }
+  function mentions(text, label) {
+    for (const [, name] of (text || '').matchAll(/\{\{\s*skills\.([\w-]+)\s*\}\}/g)) use(skills, name, label);
+  }
+  for (const p of knowledge.profiles) if (p.agentDefinition) use(agents, p.agentDefinition, `Profile · ${p.name}`);
+  for (const h of knowledge.handoffs) mentions(h.text, `Handoff · ${h.name}`);
+  for (const w of workflows()) for (const n of w.nodes) mentions(n.instructions, `Step · ${w.name} / ${n.label || n.id}`);
+  const stale = knowledge.libraryError;
+  function section(title, definitions, refs, example) {
+    const byName = new Map(definitions.map(d => [d.name, d]));
+    const names = new Set([...byName.keys(), ...refs.keys()]);
+    const cards = [...names].map(name => {
+      const d = byName.get(name), uses = [...(refs.get(name) || [])];
+      const label = refs === skills ? `{{skills.${name}}}` : name;
+      return `<div class="card"><div class="body">
+        <div class="nm mono">${esc(label)}</div>
+        ${d ? `<div class="why">${esc(d.description)}</div>` : `<div class="none warn">${stale ? 'Unconfirmed' : 'Missing from the library'}</div>`}
+        <div class="meta">${uses.map(u => `<span>${esc(u)}</span>`).join('') || 'Unused'}</div>
+      </div></div>`;
+    }).join('');
+    return `<div class="label" style="margin-top:24px">${title}</div>
+      <p class="none">${example}</p>${cards}`;
+  }
+  return `<div class="library">
+    <label class="label" for="library-dir">Library directory</label>
+    <form class="add" data-form="library">
+      <input id="library-dir" class="mono" name="dir" value="${esc(settings.libraryDir || '~/.slorp/library')}" placeholder="~/.slorp/library" data-keep="library-dir" spellcheck="false" autocomplete="off">
+      <button class="btn go">Save Directory</button>
+    </form>
+    ${stale ? `<div class="check" role="alert"><b>Library unconfirmed</b><div>${esc(stale)}</div>${knowledge.skills.length || knowledge.agentDefinitions.length ? '<div>Showing the last successful scan.</div>' : ''}</div>` : ''}
+    ${libraryProblems.length ? `<div class="check" role="status">${libraryProblems.map(p => `<div><code class="mono">${esc(p.path)}</code> — ${esc(p.text)}</div>`).join('')}</div>` : ''}
+    ${section('Agents', knowledge.agentDefinitions, agents, 'Choose an agent in Session Profiles. Each <code class="mono">agents/&lt;name&gt;.md</code> file defines its standing instructions.')}
+    ${section('Skills', knowledge.skills, skills, 'Reference a skill from a handoff or step with <code class="mono">{{skills.name}}</code>. Store it in <code class="mono">skills/&lt;name&gt;/SKILL.md</code>.')}
+  </div>`;
+}
 
 function generalBody() {
   const blocked = window.Notification?.permission === 'denied';
@@ -4440,6 +4486,7 @@ function profileSays(p) {
     : p.engine === 'opencode' ? ['OpenCode', p.opencodeAgent, p.opencodeModel, profileEffort(p)]
     : p.engine === 'codex' ? ['Codex', p.codexModel, profileEffort(p), says(p.codexSandbox, takesSandbox), says(p.codexApprovals, takesSandbox)]
     : ['Claude Code', named(START_MODELS, p.model), profileEffort(p), says(p.permissionMode, takesModes)];
+  if (p.agentDefinition) runs.push(p.agentDefinition + (knowledge.libraryError ? ' (unconfirmed)' : knowledge.agentDefinitions.some(a => a.name === p.agentDefinition) ? '' : ' (missing)'));
   const rest = [p.dir && (w ? `${esc(w.name)} — <span class="mono">${esc(tilde(w.dir))}</span>` : `<span class="mono">${esc(tilde(p.dir))}</span>`), e && `filed under ${esc(e.name)}`, r && `as ${esc(r.name)}`,
     p.terminal && terminalApp() && `opened in ${esc(terminalApp().name)}`];
   return `<div class="why">${esc(runs.filter(Boolean).join(' · '))}</div>${rest.some(Boolean) ? `<div class="meta">${rest.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div>` : ''}`;
@@ -4461,10 +4508,15 @@ function profileEdit(p) {
   const older = `<div class="none">${OLDER_PERMISSIONS}</div>`;
   const seg = (key, cur, options, about) => `<span class="seg" role="group" aria-label="${about}">${options.map(([to, name]) => `<button type="button" class="${to === cur ? 'on' : ''}" data-act="profileTo" ${at} data-key="${key}" data-to="${to}" aria-pressed="${to === cur}">${esc(name)}</button>`).join('')}</span>`;
   const onOff = (key, about) => seg(key, p[key] ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], about);
+  const definitions = knowledge.agentDefinitions.map(a => [a.name, a.name]);
+  const selected = knowledge.agentDefinitions.find(a => a.name === p.agentDefinition);
+  if (p.agentDefinition && !selected) definitions.push([p.agentDefinition, p.agentDefinition + (knowledge.libraryError ? ' (unconfirmed)' : ' (missing)')]);
+  const agentHelp = selected ? esc(selected.description) : 'Choose a definition from Settings → Library.';
   return `<div class="pedit">
     ${setting('Name', 'What the profile is called where it is chosen.', `<input data-change="profileSet" ${at} data-key="name" data-keep="profile-${p.id}-name" value="${esc(p.name)}" maxlength="60" required autocomplete="off" aria-label="Profile name" ${p === wfProfileDraft ? 'data-first' : ''}>`)}
     ${setting('Default', 'Whether the New Session dialog opens with this profile. Only one profile is the default.', onOff('default', 'Default profile'))}
     ${setting('Runs On', 'What a session runs on.', seg('engine', p.engine, [['claude', 'Claude Code'], ['opencode', 'OpenCode'], ...(capabilities.codex ? [['codex', 'Codex']] : []), ['local', local || 'Local Model']], 'What a session runs on'))}
+    ${setting('Agent', agentHelp + (p.engine === 'opencode' && p.opencodeAgent ? ' Choosing one replaces the native OpenCode agent.' : '') + (p.agentDefinition ? ' This version saves the choice but does not apply it at launch.' : ''), pick('agentDefinition', 'Profile agent', [['', 'No Library Agent'], ...definitions], knowledge.libraryError ? definitions.map(([id]) => id) : []))}
     ${setting('Directory', 'Where a session starts, unless it is started from an effort that has a directory of its own. Left open, it is chosen when the session is started.', knowledge.workspaces.length
       ? `<span class="pick"><select class="btn" data-change="profileSpace" ${at} aria-label="Profile workspace">${workspaceChoices(choice, `<option value="" ${choice ? '' : 'selected'}>Left Open</option>`)}</select>${choice === OTHER_DIR ? typed : ''}</span>` : typed)}
     ${setting('Effort', 'The effort a session is filed under, unless it is started from another.', pick('effort', 'Profile effort', [['', 'No Effort']].concat(openEfforts().map(e => [e.id, e.name]))))}
@@ -4499,7 +4551,7 @@ function profileOpenCode(p, at) {
   loadProfileCatalog(dir);
   const c = profileCatalog, choices = openCodeChoices(c.data, { agentName: p.opencodeAgent || '', model: p.opencodeModel || '', variant: p.opencodeVariant || '' });
   const pick = (key, from, name, about) => setting(name, about, `<select class="btn" data-change="profileSet" ${at} data-key="${key}" aria-label="Profile ${name}">${choices[from]}</select>`);
-  return pick('opencodeAgent', 'agentName', 'OpenCode Agent', 'The agent the session runs as. Native Default leaves it to OpenCode.')
+  return (p.agentDefinition ? '' : pick('opencodeAgent', 'agentName', 'OpenCode Agent', 'The agent the session runs as. Native Default leaves it to OpenCode.'))
     + pick('opencodeModel', 'model', 'OpenCode Model', 'The model the session runs on. Native Default leaves it to OpenCode.')
     + pick('opencodeVariant', 'variant', 'OpenCode Variant', 'The variant of that model, where it has any.')
     + `<div class="none" role="status">${c.loading ? 'Loading what OpenCode offers…' : c.error ? `${esc(c.error)} <button type="button" class="btn" data-act="profileCatalogRetry" data-dir="${esc(dir)}">Retry Launch Options</button>`
@@ -4592,7 +4644,7 @@ function handoffForm(h) {
       <input name="name" data-keep="handoff-${h.id}-name" value="${esc(h.name)}" maxlength="60" required autocomplete="off" aria-label="Handoff name">
       <textarea name="text" class="mono" data-keep="handoff-${h.id}-text" maxlength="20000" spellcheck="false" required aria-label="Handoff message">${esc(h.text)}</textarea>
       <div class="send"><span>${HANDOFF_VARS.map(([k, what]) => `<code class="mono">{{${k}}}</code> is ${what}`).join(', ')}. In a workflow, <code class="mono">{{input}}</code> is what its run was started with, as is <code class="mono">{{prompt}}</code> in its opening handoff.${knowledge.phrases.length
-        ? ` ${listOf(knowledge.phrases.map(p => `<code class="mono">{{phrases.${esc(p.name)}}}</code>`))} ${knowledge.phrases.length === 1 ? 'is the phrase' : 'are the phrases'} above.` : ''}</span><span><button class="btn go">Save</button></span></div>
+        ? ` ${listOf(knowledge.phrases.map(p => `<code class="mono">{{phrases.${esc(p.name)}}}</code>`))} ${knowledge.phrases.length === 1 ? 'is the phrase' : 'are the phrases'} above.` : ''}${knowledge.skills.length ? ` Use ${listOf(knowledge.skills.map(s => `<code class="mono">{{skills.${esc(s.name)}}}</code>`))} to name a library skill.` : ''}</span><span><button class="btn go">Save</button></span></div>
     </form>`;
 }
 function handoffsBody() {
@@ -6435,6 +6487,7 @@ const SETTINGS_LEDE = {
   general: 'How this page looks and behaves.',
   start: 'A profile is a named set of what a new session starts with: what it runs on, where, and how. The New Session dialog offers them and opens with the default one, when there is one. Whatever a profile sets can still be changed there before a session is started.',
   handoffs: 'A handoff is a message that carries what one session last said to another, wrapped however you like. Send To, beside a session\'s latest response, offers them. Nothing is sent until you have read it over and pressed Send. A phrase is a line of text a handoff asks a session to end its response with: a handoff names one as <code class="mono">{{phrases.name}}</code>, and the phrase\'s text is sent in its place.',
+  library: 'Share agents and skills across workflows. Edit the files in your own editor. Slorp checks for changes every few seconds and leaves the files untouched.',
   integrations: 'What Slorp is connected to: the agents whose sessions it watches, and the tools it reads.',
   model: 'Summaries, suggested replies, automatic filing and wrap-ups are written by a model on a server you choose, usually one running on this machine. What your sessions say is sent to that server and nowhere else.',
   prompts: 'What the local model is told before each piece of work it does for Slorp. A change takes effect with the next thing the model writes.',
@@ -6442,6 +6495,7 @@ const SETTINGS_LEDE = {
 };
 function settingsBody(sec) {
   if (sec === 'general') return generalBody();
+  if (sec === 'library') return live ? libraryBody() : '<div class="none">Connect to the Slorp service to use a library.</div>';
   if (sec === 'start') return live ? profilesBody() : '<div class="none">Sessions are started through the Slorp service, which this demo is not connected to.</div>';
   if (sec === 'handoffs') return live ? `<div class="label">Phrases</div>${phrasesBody()}<div class="label" style="margin-top:34px">Handoffs</div>${handoffsBody()}`
     : '<div class="none">Handoffs are kept by the Slorp service, which this demo is not connected to.</div>';
@@ -7105,6 +7159,7 @@ const changes = {
     if (d.key === 'dir') profileDirTyping = false;
     const changes = { [d.key]: d.key === 'temperature' ? (v === '' ? null : +v) : v };
     if (d.key === 'opencodeModel') changes.opencodeVariant = '';
+    if (d.key === 'agentDefinition' && v && p.opencodeAgent) changes.opencodeAgent = '';
     if (d.key === 'codexSandbox' && v && !p.codexApprovals) {
       changes.codexApprovals = p === wfProfileDraft && capabilities.codex?.workflowAutoPermissions ? 'auto-review' : 'ask';
     }
@@ -7271,6 +7326,14 @@ document.addEventListener('submit', e => {
   if (sec === 'prompt') {
     const box = form.querySelector('textarea'), task = form.dataset.id;
     savePrompts(task === 'global' ? { global: box.value } : { tasks: { [task]: box.value } }, 'Saved', () => box.removeAttribute('data-keep'));
+    return;
+  }
+  if (sec === 'library') {
+    const dir = f.dir.trim();
+    ask('/api/settings', { libraryDir: dir === '~/.slorp/library' ? '' : dir }, () => {
+      unkept.add('library-dir');
+      toast('Library directory saved');
+    });
     return;
   }
   if (sec === 'model') {

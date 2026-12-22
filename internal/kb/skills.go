@@ -25,3 +25,11 @@ func SkillNames(text string) []string {
 	})
 	return names
 }
+
+// AgentDefinition gives a session its standing instructions. A profile
+// stores only the name, so workflows can travel without the library.
+type AgentDefinition struct {
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Instructions string `json:"instructions"`
+}

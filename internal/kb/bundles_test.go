@@ -194,3 +194,49 @@ func TestReplaceDefinitionsIsAtomicAndKeepsSharedRoles(t *testing.T) {
 		t.Fatal("lost a session role assignment")
 	}
 }
+
+func TestWorkflowBundleKeepsLibraryReferences(t *testing.T) {
+	src, dst := open(t), open(t)
+	_, err := src.AddProfile(kb.Profile{Name: "Both", Engine: kb.EngineOpenCode, OpenCodeAgent: "native", AgentDefinition: "reviewer"})
+	if err == nil {
+		t.Fatal("profile accepted two agents")
+	}
+	p, err := src.AddProfile(kb.Profile{Name: "Review", AgentDefinition: "reviewer"})
+	must(t, err)
+	h, err := src.AddHandoff(kb.Handoff{Name: "Evidence", Text: "Use {{skills.test-evidence}}."})
+	must(t, err)
+	id, err := src.AddWorkflow(kb.Workflow{Name: "Delivery", Opening: h, Entry: "a",
+		Lanes: []kb.Lane{{ID: "lane", Name: "Review", Profile: p}},
+		Nodes: []kb.Node{{ID: "a", Lane: "lane", Instructions: "Use {{skills.test-evidence}}."}, {ID: "done", End: kb.EndSuccess}},
+		Edges: []kb.Edge{{ID: "e", From: "a", To: "done"}}})
+	must(t, err)
+	b, err := src.Export("workflow", id)
+	must(t, err)
+	data, err := json.Marshal(b)
+	must(t, err)
+	var imported kb.Bundle
+	must(t, json.Unmarshal(data, &imported))
+	_, err = dst.Import(imported)
+	must(t, err)
+	k := dst.Knowledge()
+	w := k.Workflows[0]
+	if k.Profiles[0].AgentDefinition != "reviewer" || k.Handoffs[0].Text != "Use {{skills.test-evidence}}." || w.Nodes[0].Instructions != k.Handoffs[0].Text {
+		t.Fatalf("lost references: %+v", k)
+	}
+	if ps := kb.Check(w, k); len(ps) != 3 || ps[0].Level != kb.ProblemError || ps[0].Node != "a" || !strings.Contains(ps[0].Text, "reviewer") || !strings.Contains(ps[2].Text, "test-evidence") {
+		t.Fatal(ps)
+	}
+	k.AgentDefinitions = []kb.AgentDefinition{{Name: "reviewer"}}
+	k.Skills = []kb.Skill{{Name: "test-evidence"}}
+	if ps := kb.Check(w, k); len(ps) != 0 {
+		t.Fatal(ps)
+	}
+	k.LibraryError = "missing"
+	if ps := kb.Check(w, k); len(ps) != 1 || ps[0].Level != kb.ProblemError || !strings.Contains(ps[0].Text, "Library") {
+		t.Fatal(ps)
+	}
+	k.Profiles[0].AgentDefinition, w.Opening, w.Nodes[0].Instructions = "", "", ""
+	if ps := kb.Check(w, k); len(ps) != 0 {
+		t.Fatal(ps)
+	}
+}

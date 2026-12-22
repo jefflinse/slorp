@@ -885,7 +885,7 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 
 	// problems is what the check says of a workflow as it is now kept.
 	problems := func(id string) []kb.Problem {
-		know := k.Knowledge()
+		know := h.Knowledge()
 		for _, w := range know.Workflows {
 			if w.ID == id {
 				return kb.Check(w, know)
@@ -1611,7 +1611,9 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 		if !readJSON(w, r, &said) {
 			return
 		}
+		var libraryChanged bool
 		behind, err := h.UpdateSettings(func(in *hub.Settings) error {
+			oldDir := in.LibraryDir
 			if err := json.Unmarshal(said, in); err != nil {
 				return errors.New("bad request body")
 			}
@@ -1624,12 +1626,22 @@ func WithRuns(starter *Starter, runs *workflow.Engine, m *integrations.Manager, 
 				return errors.New("no such terminal emulator is installed")
 			}
 			var err error
+			if in.LibraryDir = strings.TrimSpace(in.LibraryDir); in.LibraryDir != "" {
+				in.LibraryDir, err = absolute(in.LibraryDir)
+				if err != nil {
+					return err
+				}
+			}
+			libraryChanged = oldDir != in.LibraryDir
 			in.Prompts, err = prompts(in.Prompts)
 			return err
 		})
 		if err != nil {
 			http.Error(w, err.Error(), editFailed(err))
 			return
+		}
+		if libraryChanged {
+			h.RefreshLibrary()
 		}
 		if len(behind) > 0 {
 			writeJSON(w, http.StatusOK, struct {

@@ -157,6 +157,8 @@ func run() (exe string, restart bool) {
 	if err != nil {
 		log.Fatalf("sessions: %v", err)
 	}
+	h.RefreshLibrary()
+	go h.WatchLibrary(ctx)
 	h.Rostered(claude.Agent)
 	tools := integrations.NewManager(func() map[string]bool { return h.Settings().Integrations }, integrations.GitHub(integrations.Exec))
 	transcripts := &claude.Adapter{Hub: h, Bin: *claudeBin, Home: home, Interval: 5 * time.Second, Plugin: *plugin, URL: "http://" + *addr, Updates: 24 * time.Hour}
@@ -180,7 +182,7 @@ func run() (exe string, restart bool) {
 	}
 	starter := server.NewStarter(h, k, map[string]server.Launcher{claude.Agent: transcripts, opencode.Agent: oc, codex.Agent: cx}, *addr)
 	nodes := server.NewRunSessions(starter, history)
-	runs, err := workflow.Open(workflow.Parts{Hub: h, Knowledge: k, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
+	runs, err := workflow.Open(workflow.Parts{Hub: h, Knowledge: h, Store: st, Starter: nodes, Reader: nodes, Stopper: nodes, Checker: nodes})
 	if err != nil {
 		log.Fatalf("runs: %v", err)
 	}

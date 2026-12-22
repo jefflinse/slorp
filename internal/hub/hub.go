@@ -23,6 +23,7 @@ import (
 
 	"github.com/jefflinse/slorp/internal/integrations"
 	"github.com/jefflinse/slorp/internal/kb"
+	"github.com/jefflinse/slorp/internal/library"
 	"github.com/jefflinse/slorp/internal/store"
 )
 
@@ -704,6 +705,8 @@ const (
 
 // Settings are the user's preferences for how Slorp behaves.
 type Settings struct {
+	// LibraryDir defaults to ~/.slorp/library.
+	LibraryDir string `json:"libraryDir,omitempty"`
 	// AnswerPermissions lets permission prompts be answered in Slorp as well
 	// as in the session's terminal.
 	AnswerPermissions bool `json:"answerPermissions"`
@@ -889,6 +892,7 @@ type Hub struct {
 	notes               map[string]note
 	cache               Cache
 	settings            Settings
+	library             libraryState
 	waiters             map[string]chan Decision
 	lookups             []Lookup
 	feeds               map[string]*feed
@@ -2064,12 +2068,13 @@ func (h *Hub) Sessions() []Session {
 
 // State is everything the web UI draws.
 type State struct {
-	Sessions   []Session    `json:"sessions"`
-	Items      []Item       `json:"items"`
-	Efforts    []Effort     `json:"efforts"`
-	Summarizer Summarizer   `json:"summarizer"`
-	Settings   Settings     `json:"settings"`
-	Knowledge  kb.Knowledge `json:"knowledge"`
+	Sessions        []Session         `json:"sessions"`
+	Items           []Item            `json:"items"`
+	Efforts         []Effort          `json:"efforts"`
+	Summarizer      Summarizer        `json:"summarizer"`
+	Settings        Settings          `json:"settings"`
+	Knowledge       kb.Knowledge      `json:"knowledge"`
+	LibraryProblems []library.Problem `json:"libraryProblems,omitempty"`
 	// Problems are what the check says of each workflow, by workflow.
 	Problems map[string][]kb.Problem `json:"problems"`
 	// Lookups are the most recent ones, newest last.
@@ -2104,8 +2109,8 @@ func (h *Hub) State() State {
 	for id, f := range h.feeds {
 		feeds[id] = f.FeedStatus
 	}
-	know := h.kb.Knowledge()
-	return State{Sessions: sessions, Items: append(append(items(sessions), h.fed()...), h.runItems...), Efforts: h.efforts(sessions), Summarizer: h.summ,
+	know := h.knowledge()
+	return State{LibraryProblems: slices.Clone(h.library.problems), Sessions: sessions, Items: append(append(items(sessions), h.fed()...), h.runItems...), Efforts: h.efforts(sessions), Summarizer: h.summ,
 		Settings: h.settings.clone(), Knowledge: know, Problems: know.Problems(), Lookups: append([]Lookup{}, h.lookups...), Actions: h.acted(recentActions), Feeds: feeds, PullRequests: h.pulls(), Limits: h.limited(), ProviderLimits: h.providerLimited(time.Now()), Journal: h.journal(), Archive: h.archives(), Plugins: maps.Clone(h.plugins), Release: h.release}
 }
 
