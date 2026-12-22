@@ -251,10 +251,11 @@ func (s *Store) importBundle(b Bundle, replace bool) (ImportResult, error) {
 			}
 			h.Text = ExpandVariables(h.Text, func(variable string) (string, bool) {
 				name, isPhrase := strings.CutPrefix(variable, "phrases.")
-				if !isPhrase || name == phraseNames[name] {
+				local, ok := phraseNames[name]
+				if !isPhrase || !ok || name == local {
 					return "", false
 				}
-				return "{{phrases." + phraseNames[name] + "}}", true
+				return "{{phrases." + local + "}}", true
 			})
 			if err := install(f, &result, handoffs, &k.Handoffs, h, "h", func(v *Handoff) (*string, *string) { return &v.ID, &v.Name }, f.checkedHandoff); err != nil {
 				return err

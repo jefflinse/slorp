@@ -1,6 +1,7 @@
 package workflow_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -21,6 +22,8 @@ func TestFillComesToEveryCaseTheHandoffCasesFileGives(t *testing.T) {
 			Text    string            `json:"text"`
 			Vars    map[string]string `json:"vars"`
 			Phrases []kb.Phrase       `json:"phrases"`
+			Skills  []string          `json:"skills"`
+			Agent   string            `json:"agent"`
 			Want    string            `json:"want"`
 		} `json:"fill"`
 	}
@@ -32,8 +35,9 @@ func TestFillComesToEveryCaseTheHandoffCasesFileGives(t *testing.T) {
 	}
 	for _, c := range file.Fill {
 		t.Run(c.Name, func(t *testing.T) {
-			if got := workflow.Fill(c.Text, c.Vars, c.Phrases); got != c.Want {
-				t.Errorf("Fill(%q) = %q, want %q", c.Text, got, c.Want)
+			agent := cmp.Or(c.Agent, kb.EngineClaude)
+			if got := workflow.Fill(c.Text, c.Vars, c.Phrases, agent, c.Skills); got != c.Want {
+				t.Errorf("Fill(%q) for %s = %q, want %q", c.Text, agent, got, c.Want)
 			}
 		})
 	}
@@ -42,17 +46,17 @@ func TestFillComesToEveryCaseTheHandoffCasesFileGives(t *testing.T) {
 func TestFillReadsSpacesInsideTheBracesAsJavaScriptDoes(t *testing.T) {
 	vars := map[string]string{"a": "A"}
 	for _, space := range []string{"\u00a0", "\u1680", "\u2003", "\u2028", "\u202f", "\u205f", "\u3000", "\ufeff", "\v", "\f", "\r"} {
-		if got := workflow.Fill("{{"+space+"a"+space+"}}", vars, nil); got != "A" {
+		if got := workflow.Fill("{{"+space+"a"+space+"}}", vars, nil, kb.EngineClaude, nil); got != "A" {
 			t.Errorf("a variable with %q inside the braces = %q, want A", space, got)
 		}
 	}
 	for _, space := range []string{"\u0085", "\u180e", "\u200b"} {
 		text := "{{" + space + "a}}"
-		if got := workflow.Fill(text, vars, nil); got != text {
+		if got := workflow.Fill(text, vars, nil, kb.EngineClaude, nil); got != text {
 			t.Errorf("a variable with %q inside the braces = %q, want it left as written", space, got)
 		}
 	}
-	if got := workflow.Fill("{{{{a}} {{a}}}}", vars, nil); got != "{{A A}}" {
+	if got := workflow.Fill("{{{{a}} {{a}}}}", vars, nil, kb.EngineClaude, nil); got != "{{A A}}" {
 		t.Errorf("braces around variables = %q", got)
 	}
 }

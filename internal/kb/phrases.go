@@ -97,11 +97,12 @@ func (s *Store) RemovePhrase(id string) error {
 }
 
 // PhraseNames returns the names a handoff's text writes as {{phrases.name}},
-// each once, in the order first written.
+// each once, in the order first written. A name with a hyphen, which no
+// phrase can have, is left out.
 func PhraseNames(text string) []string {
 	names := []string{}
 	ExpandVariables(text, func(name string) (string, bool) {
-		if n, ok := strings.CutPrefix(name, "phrases."); ok && !slices.Contains(names, n) {
+		if n, ok := strings.CutPrefix(name, "phrases."); ok && !strings.Contains(n, "-") && !slices.Contains(names, n) {
 			names = append(names, n)
 		}
 		return "", false
@@ -109,7 +110,7 @@ func PhraseNames(text string) []string {
 	return names
 }
 
-var variable = regexp.MustCompile(`\{\{` + jsSpace + `*(\w+(?:\.\w+)?)` + jsSpace + `*\}\}`)
+var variable = regexp.MustCompile(`\{\{` + jsSpace + `*(\w+(?:\.[\w-]+)?)` + jsSpace + `*\}\}`)
 
 // jsSpace is JavaScript's \s, written out.
 const jsSpace = `[\t\n\v\f\r \x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]`

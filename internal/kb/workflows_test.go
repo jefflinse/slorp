@@ -251,11 +251,19 @@ func TestCheck(t *testing.T) {
 			{ID: "asksgone", Name: "Asks gone", Text: "{{phrases.missing}}"},
 			{ID: "review", Name: "Request review", Text: "{{response}}\n{{phrases.changes_required}}\n{{phrases.work_approved}}"},
 			{ID: "findings", Name: "Return findings", Text: "{{response}}"},
+			{ID: "skilled", Name: "Skilled", Text: "{{response}} Use {{skills.test-evidence}}."},
+			{ID: "unskilled", Name: "Unskilled", Text: "{{skills.missing}} {{skills.test-evidence}} {{ skills.missing }} {{skills.Test-Evidence}}"},
 		},
 		Phrases: []kb.Phrase{
 			{ID: "yes", Name: "yes", Text: "YES"}, {ID: "no", Name: "no", Text: "NO"},
 			{ID: "changes", Name: "changes_required", Text: "CHANGES"}, {ID: "approved", Name: "work_approved", Text: "OK"},
 		},
+		Skills: []kb.Skill{{Name: "test-evidence", Description: "Gather test evidence.", Body: "Run the tests."}},
+	}
+	instructed := func(id, instructions string) kb.Node {
+		n := node(id)
+		n.Instructions = instructions
+		return n
 	}
 	fan := func(from string, to ...string) []kb.Edge {
 		var es []kb.Edge
@@ -320,6 +328,19 @@ func TestCheck(t *testing.T) {
 			[]string{`error||e|The phrase the edge from "a" to "a" waits on is gone.`, noEnd}},
 		{"an opening that is gone", kb.Workflow{Entry: "a", Opening: "gone", Nodes: []kb.Node{node("a")}},
 			[]string{`error|||The opening handoff is gone.`, noEnd}},
+		{"skills that exist", kb.Workflow{Entry: "a", Opening: "skilled", Nodes: []kb.Node{instructed("a", "Use {{skills.test-evidence}}.")},
+			Edges: []kb.Edge{edge("e", "a", "a", "skilled", "")}}, []string{noEnd}},
+		{"skills that do not exist", kb.Workflow{Entry: "a", Opening: "unskilled",
+			Nodes: []kb.Node{instructed("a", "Use {{skills.gone}} and {{skills.test-evidence}}."), instructed("b", "{{skills.test-evidence}}")},
+			Edges: []kb.Edge{edge("e1", "a", "b", "skilled", ""), edge("e2", "b", "a", "unskilled", "")}},
+			[]string{
+				`error|a||The instructions of the node "a" name the skill "gone", which does not exist.`,
+				`error||e2|The handoff of the edge from "b" to "a" names the skill "missing", which does not exist.`,
+				`error||e2|The handoff of the edge from "b" to "a" names the skill "Test-Evidence", which does not exist.`,
+				`error|||The opening handoff names the skill "missing", which does not exist.`,
+				`error|||The opening handoff names the skill "Test-Evidence", which does not exist.`,
+				noEnd,
+			}},
 		{"two gathering nodes on a cycle", kb.Workflow{Entry: "s", Nodes: []kb.Node{node("s"), gather("b"), gather("a")},
 			Edges: join(fan("s", "a", "b"), fan("a", "b"), fan("b", "a"))},
 			[]string{`error|b||The gathering nodes "b" and "a" would each wait on the other for ever.`, noEnd}},

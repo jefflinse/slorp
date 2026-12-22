@@ -1216,11 +1216,68 @@ func TestPhraseNames(t *testing.T) {
 		{"single braces", "{phrases.a} {{phrases.a}", []string{}},
 		{"braces around one", "{{{{phrases.a}}}}", []string{"a"}},
 		{"a name that is not ASCII", "{{phrases.é}}", []string{}},
+		{"a name with a hyphen, which no phrase has", "{{phrases.a-b}} {{phrases.-}} {{phrases.a}}", []string{"a"}},
+		{"a skill", "{{skills.a}}", []string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := kb.PhraseNames(c.text); !reflect.DeepEqual(got, c.want) {
 				t.Errorf("PhraseNames(%q) = %#v, want %#v", c.text, got, c.want)
 			}
 		})
+	}
+}
+
+func TestSkillNames(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"no variables", "plain text", []string{}},
+		{"only variables and phrases", "{{response}} {{phrases.done}}", []string{}},
+		{"one", "{{skills.lint}}", []string{"lint"}},
+		{"hyphens", "{{skills.test-evidence}} {{skills.a--b-}} {{skills.-}}", []string{"test-evidence", "a--b-", "-"}},
+		{"spaces inside the braces", "{{ skills.a-b }}{{\u00a0skills.c\u3000}}", []string{"a-b", "c"}},
+		{"each once, in the order first written", "{{skills.b}} {{skills.a}} {{ skills.b }}", []string{"b", "a"}},
+		{"a group that is not skills", "{{skill.a}} {{Skills.a}} {{phrases.a}}", []string{}},
+		{"more than two parts", "{{skills.a.b}} {{skills.a-b.c}}", []string{}},
+		{"an empty part", "{{skills.}} {{skills}} {{.a}}", []string{}},
+		{"a hyphen in the group", "{{skill-s.a}} {{a-b}}", []string{}},
+		{"a space around the dot", "{{skills . a}}", []string{}},
+		{"a name that is not ASCII", "{{skills.é}}", []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := kb.SkillNames(c.text); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("SkillNames(%q) = %#v, want %#v", c.text, got, c.want)
+			}
+		})
+	}
+}
+
+func TestExpandVariablesOffersAHyphenOnlyInTheSecondPart(t *testing.T) {
+	for _, c := range []struct {
+		text    string
+		offered []string
+	}{
+		{"{{a}} {{a.b}} {{a_1.b_2}}", []string{"a", "a.b", "a_1.b_2"}},
+		{"{{a.b-c}} {{a.-}} {{a.b--}}", []string{"a.b-c", "a.-", "a.b--"}},
+		{"{{a-b}} {{a-b.c}} {{-.a}} {{a.b-c.d}} {{a.b c}} {{a.}}", nil},
+	} {
+		var offered []string
+		got := kb.ExpandVariables(c.text, func(name string) (string, bool) {
+			offered = append(offered, name)
+			return "<" + name + ">", strings.Contains(name, "-")
+		})
+		if !reflect.DeepEqual(offered, c.offered) {
+			t.Errorf("ExpandVariables(%q) offered %q, want %q", c.text, offered, c.offered)
+		}
+		want := c.text
+		for _, name := range c.offered {
+			if strings.Contains(name, "-") {
+				want = strings.Replace(want, "{{"+name+"}}", "<"+name+">", 1)
+			}
+		}
+		if got != want {
+			t.Errorf("ExpandVariables(%q) = %q, want %q", c.text, got, want)
+		}
 	}
 }

@@ -92,6 +92,18 @@ func (c *checker) phrase(id string) (Phrase, bool) {
 	return c.k.Phrases[i], true
 }
 
+// unknownSkills returns the names a text writes as {{skills.name}} that no
+// skill the knowledge base has goes by, each once, in the order first written.
+func (c *checker) unknownSkills(text string) []string {
+	var out []string
+	for _, name := range SkillNames(text) {
+		if !slices.ContainsFunc(c.k.Skills, func(s Skill) bool { return s.Name == name }) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // reach returns the nodes that edges lead to from the starting nodes, by a
 // path of one edge or more, and the starting nodes themselves when from is
 // true.
@@ -161,13 +173,20 @@ func (c *checker) errors() {
 		case !slices.ContainsFunc(c.k.Profiles, func(p Profile) bool { return p.ID == w.ProfileFor(n) }):
 			c.add(ProblemError, n.ID, "", "The profile of the node "+c.name(n.ID)+" is gone.")
 		}
+		for _, name := range c.unknownSkills(n.Instructions) {
+			c.add(ProblemError, n.ID, "", "The instructions of the node "+c.name(n.ID)+" name the skill "+strconv.Quote(name)+", which does not exist.")
+		}
 	}
 	for _, e := range w.Edges {
-		switch _, ok := c.handoff(e.Handoff); {
+		switch h, ok := c.handoff(e.Handoff); {
 		case e.Handoff == "" && !c.end(e.To):
 			c.add(ProblemError, "", e.ID, c.edgeName(e)+" has no handoff.")
 		case e.Handoff != "" && !ok:
 			c.add(ProblemError, "", e.ID, "The handoff of the edge from "+c.name(e.From)+" to "+c.name(e.To)+" is gone.")
+		default:
+			for _, name := range c.unknownSkills(h.Text) {
+				c.add(ProblemError, "", e.ID, "The handoff of the edge from "+c.name(e.From)+" to "+c.name(e.To)+" names the skill "+strconv.Quote(name)+", which does not exist.")
+			}
 		}
 	}
 	for _, e := range w.Edges {
@@ -175,8 +194,12 @@ func (c *checker) errors() {
 			c.add(ProblemError, "", e.ID, "The phrase the edge from "+c.name(e.From)+" to "+c.name(e.To)+" waits on is gone.")
 		}
 	}
-	if _, ok := c.handoff(w.Opening); w.Opening != "" && !ok {
+	if h, ok := c.handoff(w.Opening); w.Opening != "" && !ok {
 		c.add(ProblemError, "", "", "The opening handoff is gone.")
+	} else {
+		for _, name := range c.unknownSkills(h.Text) {
+			c.add(ProblemError, "", "", "The opening handoff names the skill "+strconv.Quote(name)+", which does not exist.")
+		}
 	}
 
 	for i, a := range w.Nodes {

@@ -249,9 +249,10 @@ func Cancelled(r Run, node string, cancelled bool) (Run, []Act) {
 
 // Send sends what is held by that ID with text as its message: a handoff along
 // its edge, which counts toward the run's ceiling, or a message that failed,
-// to its node again. Sending what the ceiling held raises the ceiling by the
-// workflow's own again, and sending a cut response held on an edge into an end
-// reaches the end with text.
+// to its node again, naming the skills and asking for the phrases the held
+// message did whatever text says. Sending what the ceiling held raises the
+// ceiling by the workflow's own again, and sending a cut response held on an
+// edge into an end reaches the end with text.
 func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	h, err := r.held(id)
 	text = strings.TrimSpace(text)
@@ -269,7 +270,7 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	r.heldEvent(h, "continued", h.Edge, "", "", now)
 	switch h.Kind {
 	case HeldFailed:
-		return r, append(r.deliver(h.Node, Message{Text: text, Asked: h.Asked, Via: h.Via, Parents: h.Parents}, now), r.advance(now)...), nil
+		return r, append(r.deliver(h.Node, Message{Text: text, Asked: h.Asked, Skills: h.Skills, Via: h.Via, Parents: h.Parents}, now), r.advance(now)...), nil
 	case HeldCeiling:
 		r.Ceiling += cmp.Or(r.Graph.Ceiling, kb.DefaultCeiling)
 	}
@@ -280,7 +281,7 @@ func Send(r Run, id, text string, now time.Time) (Run, []Act, error) {
 	if h.Own {
 		r.Sent[h.Edge]++
 	}
-	r.send(r.edge(h.Edge).To, Arrival{Edge: h.Edge, Source: h.Visit, Text: text, Asked: h.Asked}, now)
+	r.send(r.edge(h.Edge).To, Arrival{Edge: h.Edge, Source: h.Visit, Text: text, Asked: h.Asked, Skills: h.Skills}, now)
 	return r, r.advance(now), nil
 }
 
@@ -697,14 +698,14 @@ func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
 		a := r.over(e, t)
 		if r.end(e.To) {
 			if t.Cut != "" {
-				r.hold(Held{Kind: HeldCut, Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Why: t.Cut}, now)
+				r.hold(Held{Kind: HeldCut, Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Skills: a.Skills, Why: t.Cut}, now)
 			} else {
 				r.reach(e.To, id, e.ID, a.Text, t.Visit, now)
 			}
 			continue
 		}
 		own := r.Sent[e.ID] < e.Limit
-		held := Held{Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Own: own}
+		held := Held{Node: id, Visit: t.Visit, Edge: e.ID, Text: a.Text, Asked: a.Asked, Skills: a.Skills, Own: own}
 		switch {
 		case !own && e.Then == kb.ThenStop:
 			r.heldEvent(held, "limit", e.ID, "", "", now)
@@ -729,7 +730,9 @@ func (r *Run) hand(id string, t Turn, phrase string, now time.Time) {
 }
 
 // over returns what goes along an edge after t: the response filled in
-// through the edge's handoff, or as written where the edge has none.
+// through the edge's handoff for the agent of the edge's node, or as written
+// where the edge has none. Into an end, a skill the handoff names is left as
+// written.
 func (r *Run) over(e kb.Edge, t Turn) Arrival {
 	if e.Handoff == "" {
 		return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(t.Response)}
@@ -739,7 +742,11 @@ func (r *Run) over(e kb.Edge, t Turn) Arrival {
 		"response": t.Response, "prompt": t.Prompt, "session": t.Session,
 		"directory": cmp.Or(t.Dir, r.Dir), "branch": t.Branch, "input": r.Input,
 	}
-	return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases)), Asked: r.asked(h.Text)}
+	if r.end(e.To) {
+		return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(Fill(h.Text, vars, r.Phrases, "", nil)), Asked: r.asked(h.Text)}
+	}
+	text := Fill(h.Text, vars, r.Phrases, r.agent(e.To), r.Skills)
+	return Arrival{Source: t.Visit, Edge: e.ID, Text: strings.TrimSpace(text), Asked: r.asked(h.Text), Skills: r.named(nil, h.Text)}
 }
 
 // reach has the run come at now to an end with text, from a node's response
@@ -768,7 +775,7 @@ func (r *Run) hold(h Held, now time.Time) {
 }
 
 func (r *Run) fail(node string, m Message, why string, now time.Time) {
-	r.hold(Held{Kind: HeldFailed, Node: node, Text: m.Text, Asked: m.Asked, Via: m.Via, Parents: m.Parents, Visit: r.Nodes[node].Visit, Why: why}, now)
+	r.hold(Held{Kind: HeldFailed, Node: node, Text: m.Text, Asked: m.Asked, Skills: m.Skills, Via: m.Via, Parents: m.Parents, Visit: r.Nodes[node].Visit, Why: why}, now)
 }
 
 // held returns what a running run holds by that ID.
@@ -819,7 +826,9 @@ func (r *Run) advance(now time.Time) []Act {
 			continue
 		}
 		if node.ReviewPasses > 0 {
-			a.Text = r.reviewPrompt(node, a.Text)
+			var told string
+			a.Text, told = r.reviewPrompt(node, a.Text)
+			a.Skills = r.named(a.Skills, told)
 			// Make the configured verdicts available even on the entry step or
 			// when the submission handoff does not name them.
 			for _, phrase := range r.waitedOn(node.ID) {
@@ -828,7 +837,8 @@ func (r *Run) advance(now time.Time) []Act {
 				}
 			}
 		} else if node.Instructions != "" {
-			a.Text = node.Instructions + "\n\n" + a.Text
+			a.Text = r.instructions(node) + "\n\n" + a.Text
+			a.Skills = r.named(a.Skills, node.Instructions)
 		}
 		var parents []int
 		for _, arrival := range arrivals {
@@ -836,7 +846,7 @@ func (r *Run) advance(now time.Time) []Act {
 				parents = append(parents, arrival.Source)
 			}
 		}
-		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Via: via(arrivals), Parents: parents}, now)...)
+		acts = append(acts, r.deliver(node.ID, Message{Text: a.Text, Asked: a.Asked, Skills: a.Skills, Via: via(arrivals), Parents: parents}, now)...)
 	}
 	if r.finished() {
 		r.State, r.EndedAt = Finished, now
@@ -896,18 +906,19 @@ func (r *Run) enterLane(step kb.Node, n *NodeRun) {
 
 // deliver sends a message to a node that is fresh or resting: it starts the
 // node's session with it, or queues it as a reply. A message the session
-// cannot take, by its agent's rules or for a bound node its session's, is
-// held as failed.
+// cannot take, by the rules of the node's agent, is held as failed. A message
+// to Claude Code's that begins with the Mention of a skill it names is begun
+// with "Use " so that it is not taken as a command.
 func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	n := r.Nodes[id]
 	r.enterLane(r.node(id), n)
+	agent := r.agent(id)
 	m.Text, m.SentAt = strings.TrimSpace(m.Text), now
+	if agent == kb.EngineClaude && slices.ContainsFunc(m.Skills, func(s string) bool { return strings.HasPrefix(m.Text, Mention(agent, s)) }) {
+		m.Text = "Use " + m.Text
+	}
 	r.startVisit(id, m, "turn", now)
 	text := m.Text
-	agent := r.profile(id).Engine
-	if n.Bound {
-		agent = n.Agent
-	}
 	switch {
 	case agent == kb.EngineClaude && strings.HasPrefix(text, "/"):
 		r.fail(id, m, `Claude Code takes a message that begins with "/" as a command.`, now)
@@ -926,13 +937,29 @@ func (r *Run) deliver(id string, m Message, now time.Time) []Act {
 	return []Act{{Do: DoStart, Node: id, Profile: r.profile(id), Name: r.name(id), Text: text, Message: n.Message.ID}}
 }
 
-// agent is the agent a node's session is of: its bound session's, or its
-// profile's.
+// agent is the agent a node's session is of, or will be of once a message
+// is delivered to it: that of its bound session or, while it has no session,
+// of the bound session it would take from its lane; else its profile's.
 func (r *Run) agent(node string) string {
-	if n := r.Nodes[node]; n != nil && n.Bound {
+	n, step := r.Nodes[node], r.node(node)
+	if n != nil && n.Session == "" && step.Lane != "" {
+		for _, other := range r.Graph.Nodes {
+			if prev := r.Nodes[other.ID]; other.Lane == step.Lane && prev.Session != "" {
+				n = prev
+				break
+			}
+		}
+	}
+	if n != nil && n.Bound {
 		return n.Agent
 	}
 	return kb.AgentOf(r.profile(node).Engine)
+}
+
+// instructions returns a node's instructions with each of the run's skills
+// they name filled in for the node's agent, and nothing else filled in.
+func (r *Run) instructions(step kb.Node) string {
+	return Fill(step.Instructions, nil, nil, r.agent(step.ID), r.Skills)
 }
 
 // first is the id of the nth message that starts a session for a node: the
@@ -1011,6 +1038,11 @@ func (r *Run) gathered(kept []Arrival) Arrival {
 		for _, p := range a.Asked {
 			if !slices.Contains(out.Asked, p) {
 				out.Asked = append(out.Asked, p)
+			}
+		}
+		for _, s := range a.Skills {
+			if !slices.Contains(out.Skills, s) {
+				out.Skills = append(out.Skills, s)
 			}
 		}
 	}

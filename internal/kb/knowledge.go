@@ -68,6 +68,8 @@ type Knowledge struct {
 	Handoffs []Handoff `json:"handoffs"`
 	// Phrases are lines a handoff asks a session to end its response with.
 	Phrases []Phrase `json:"phrases"`
+	// Skills are procedures a handoff or a node's instructions names.
+	Skills []Skill `json:"skills"`
 	// Workflows are graphs of sessions a run starts and hands between.
 	Workflows []Workflow `json:"workflows"`
 }
@@ -117,6 +119,7 @@ func (s *Store) Knowledge() Knowledge {
 		Profiles:   profiles,
 		Handoffs:   append([]Handoff{}, k.Handoffs...),
 		Phrases:    append([]Phrase{}, k.Phrases...),
+		Skills:     append([]Skill{}, k.Skills...),
 		Workflows:  workflows,
 	}
 }

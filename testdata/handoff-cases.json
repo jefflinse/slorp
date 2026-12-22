@@ -1,5 +1,5 @@
 {
-  "about": "What a handoff's text comes to once its variables are filled in. The page's handoffText and internal/workflow's Fill are both tested against every case here, so that Send To and a run cannot come to different messages. vars are by variable name; phrases are the phrases known, none when left out.",
+  "about": "What a handoff's text comes to once its variables are filled in. The page's handoffText and internal/workflow's Fill are both tested against every case here, so that Send To and a run cannot come to different messages. vars are by variable name; phrases are the phrases known, and skills the names of the skills known, none when left out; agent is the agent of the session the message is for, claude, codex or opencode, claude when left out.",
   "fill": [
     {
       "name": "a response on its own",
@@ -141,6 +141,101 @@
       "vars": { "response": "I was told to end with {{phrases.changes_required}}.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
       "phrases": [ { "name": "changes_required", "text": "CHANGES REQUIRED" } ],
       "want": "I was told to end with {{phrases.changes_required}}."
+    },
+    {
+      "name": "a skill for Claude Code",
+      "text": "Check the work with {{skills.test-evidence}}.",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "claude",
+      "want": "Check the work with /slorp:test-evidence."
+    },
+    {
+      "name": "a skill for Codex",
+      "text": "Check the work with {{skills.test-evidence}}.",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "codex",
+      "want": "Check the work with $slorp-test-evidence."
+    },
+    {
+      "name": "a skill for OpenCode",
+      "text": "Check the work with {{skills.test-evidence}}.",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "opencode",
+      "want": "Check the work with @slorp-test-evidence."
+    },
+    {
+      "name": "a skill for Claude Code when no agent is given",
+      "text": "{{skills.test-evidence}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "want": "/slorp:test-evidence"
+    },
+    {
+      "name": "a skill nobody made is left as written",
+      "text": "{{skills.missing}} {{skills.test-evidence}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "codex",
+      "want": "{{skills.missing}} $slorp-test-evidence"
+    },
+    {
+      "name": "with no skills, one named is left as written",
+      "text": "{{skills.test-evidence}} {{response}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "agent": "opencode",
+      "want": "{{skills.test-evidence}} R"
+    },
+    {
+      "name": "a skill whose name has several hyphens",
+      "text": "{{skills.check-the-test-evidence}} or {{skills.lint}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "lint", "check-the-test-evidence" ],
+      "agent": "opencode",
+      "want": "@slorp-check-the-test-evidence or @slorp-lint"
+    },
+    {
+      "name": "a skill is named exactly, case and all",
+      "text": "{{skills.Test-Evidence}} {{Skills.test-evidence}} {{skills.test-evidence}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "codex",
+      "want": "{{skills.Test-Evidence}} {{Skills.test-evidence}} $slorp-test-evidence"
+    },
+    {
+      "name": "dotted and hyphenated names that are no skill are left as written",
+      "text": "{{skills}} {{skills.}} {{skills.test-evidence.body}} {{skills . test-evidence}} {{test-evidence}} {{skills-x.test-evidence}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "claude",
+      "want": "{{skills}} {{skills.}} {{skills.test-evidence.body}} {{skills . test-evidence}} {{test-evidence}} {{skills-x.test-evidence}}"
+    },
+    {
+      "name": "spaces inside the braces of a skill",
+      "text": "{{ skills.test-evidence }} / {{\tskills.test-evidence\n}} / {{ skills.test-evidence}}",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "codex",
+      "want": "$slorp-test-evidence / $slorp-test-evidence / $slorp-test-evidence"
+    },
+    {
+      "name": "a skill and a phrase in one text",
+      "text": "Use {{skills.test-evidence}} on this:\n{{response}}\nThen end with {{phrases.work_approved}}.",
+      "vars": { "response": "R", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "phrases": [ { "name": "work_approved", "text": "WORK APPROVED" } ],
+      "skills": [ "test-evidence" ],
+      "agent": "opencode",
+      "want": "Use @slorp-test-evidence on this:\nR\nThen end with WORK APPROVED."
+    },
+    {
+      "name": "a skill a response names is not filled in",
+      "text": "---\n{{response}}\n---\n{{skills.test-evidence}}",
+      "vars": { "response": "I was told to use {{skills.test-evidence}} and {{ skills.test-evidence }}.", "prompt": "P", "session": "S", "directory": "D", "branch": "B" },
+      "skills": [ "test-evidence" ],
+      "agent": "claude",
+      "want": "---\nI was told to use {{skills.test-evidence}} and {{ skills.test-evidence }}.\n---\n/slorp:test-evidence"
     }
   ]
 }

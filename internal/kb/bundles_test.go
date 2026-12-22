@@ -77,6 +77,23 @@ func TestBundleRoundTripBetweenLibraries(t *testing.T) {
 	}
 }
 
+func TestABundleLeavesAPhraseNameWithAHyphenAsWritten(t *testing.T) {
+	src, dst := open(t), open(t)
+	_, err := src.AddPhrase(kb.Phrase{Name: "approved", Text: "SHIP IT"})
+	must(t, err)
+	handoff, err := src.AddHandoff(kb.Handoff{Name: "Review", Text: "Answer {{phrases.approved}} or {{phrases.not-one}}."})
+	must(t, err)
+	b, err := src.Export("handoff", handoff)
+	must(t, err)
+	_, err = dst.AddPhrase(kb.Phrase{Name: "approved", Text: "OTHER"})
+	must(t, err)
+	_, err = dst.Import(b)
+	must(t, err)
+	if h := dst.Knowledge().Handoffs[0]; h.Text != "Answer {{phrases.approved_2}} or {{phrases.not-one}}." {
+		t.Errorf("imported %q", h.Text)
+	}
+}
+
 func TestBundleImportIsAtomicAndRejectsLocalIDs(t *testing.T) {
 	dst := open(t)
 	local, err := dst.AddProfile(kb.Profile{Name: "Mine"})

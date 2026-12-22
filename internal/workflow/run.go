@@ -70,11 +70,14 @@ type Run struct {
 	TimelineCount int        `json:"timelineCount,omitempty"` // Brief snapshots carry only the event count.
 	ID            string     `json:"id"`
 	// Graph is the workflow as it stood when the run began, and Handoffs,
-	// Phrases and Profiles what it uses of each, as they stood then.
+	// Phrases and Profiles what it uses of each, as they stood then. Skills
+	// are the names of the skills its handoffs and its nodes' instructions
+	// name that there were then.
 	Graph    kb.Workflow  `json:"graph"`
 	Handoffs []kb.Handoff `json:"handoffs"`
 	Phrases  []kb.Phrase  `json:"phrases"`
 	Profiles []kb.Profile `json:"profiles"`
+	Skills   []string     `json:"skills,omitempty"`
 	Dir      string       `json:"dir"`
 	Effort   string       `json:"effort"`
 	Input    string       `json:"input"`
@@ -188,8 +191,10 @@ type Arrival struct {
 	Source int    `json:"source,omitempty"`
 	Edge   string `json:"edge,omitempty"`
 	Text   string `json:"text"`
-	// Asked are the phrases, by ID, that the handoff that made it asks for.
-	Asked []string `json:"asked,omitempty"`
+	// Asked are the phrases, by ID, that the handoff that made it asks for,
+	// and Skills the names of the run's skills it names.
+	Asked  []string `json:"asked,omitempty"`
+	Skills []string `json:"skills,omitempty"`
 }
 
 // Message is what went to a node's session: the first message it was started
@@ -197,9 +202,10 @@ type Arrival struct {
 type Message struct {
 	Parents []int `json:"parents,omitempty"`
 	// ID is the reply's own, or the one the run gave a first message.
-	ID    string   `json:"id"`
-	Text  string   `json:"text"`
-	Asked []string `json:"asked,omitempty"`
+	ID     string   `json:"id"`
+	Text   string   `json:"text"`
+	Asked  []string `json:"asked,omitempty"`
+	Skills []string `json:"skills,omitempty"`
 	// Via are the edges it came along, none for the run's first message.
 	Via []string `json:"via,omitempty"`
 	// SentAt is when it went, and ReachedAt when it was seen to have reached
@@ -234,11 +240,13 @@ type Held struct {
 	// the message was going to.
 	Node string `json:"node"`
 	Edge string `json:"edge,omitempty"`
-	// Text is the message that would go, as rendered, and Asked the phrases
-	// it asks for.
-	Text  string   `json:"text,omitempty"`
-	Asked []string `json:"asked,omitempty"`
-	Why   string   `json:"why,omitempty"`
+	// Text is the message that would go, as rendered, Asked the phrases it
+	// asks for, and Skills the skills it was rendered naming, which it goes
+	// on naming whatever text is sent in its place.
+	Text   string   `json:"text,omitempty"`
+	Asked  []string `json:"asked,omitempty"`
+	Skills []string `json:"skills,omitempty"`
+	Why    string   `json:"why,omitempty"`
 	// Via are the edges a HeldFailed message came along.
 	Via []string `json:"via,omitempty"`
 	// Own is whether its edge was within its limit, so that sending it counts
@@ -251,14 +259,15 @@ type Held struct {
 
 // Begin returns a run, by that ID, of w in dir under effort with input,
 // begun at now. It keeps its own copy of the graph and of exactly the
-// handoffs, phrases and profiles the graph uses, and has the run's first
-// message wait for the entry node: the opening handoff filled in, or input as
-// written.
+// handoffs, phrases, profiles and skills the graph uses, and has the run's
+// first message wait for the entry node: the opening handoff filled in for
+// the entry's agent, or input as written.
 func Begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, now time.Time) Run {
 	r := begin(id, w, k, dir, effort, input, now)
 	first := Arrival{Text: input}
 	if h, ok := r.handoff(w.Opening); ok {
-		first = Arrival{Text: Fill(h.Text, map[string]string{"input": input, "prompt": input, "directory": dir}, r.Phrases), Asked: r.asked(h.Text)}
+		vars := map[string]string{"input": input, "prompt": input, "directory": dir}
+		first = Arrival{Text: Fill(h.Text, vars, r.Phrases, r.agent(w.Entry), r.Skills), Asked: r.asked(h.Text), Skills: r.named(nil, h.Text)}
 	}
 	if n := r.Nodes[w.Entry]; n != nil && !r.end(w.Entry) {
 		n.Waiting = []Arrival{first}
@@ -315,6 +324,12 @@ func begin(id string, w kb.Workflow, k kb.Knowledge, dir, effort, input string, 
 		named := func(h kb.Handoff) bool { return slices.Contains(kb.PhraseNames(h.Text), p.Name) }
 		if slices.ContainsFunc(w.Edges, func(e kb.Edge) bool { return e.When == p.ID }) || slices.ContainsFunc(r.Handoffs, named) {
 			r.Phrases = append(r.Phrases, p)
+		}
+	}
+	for _, s := range k.Skills {
+		named := func(text string) bool { return slices.Contains(kb.SkillNames(text), s.Name) }
+		if slices.ContainsFunc(r.Handoffs, func(h kb.Handoff) bool { return named(h.Text) }) || slices.ContainsFunc(w.Nodes, func(n kb.Node) bool { return named(n.Instructions) }) {
+			r.Skills = append(r.Skills, s.Name)
 		}
 	}
 	for _, p := range k.Profiles {
@@ -406,6 +421,18 @@ func (r *Run) asked(text string) []string {
 		ids = append(ids, p.ID)
 	}
 	return ids
+}
+
+// named returns names with each of the run's skills text names that names
+// lacks added, in the order named, as a list of its own.
+func (r *Run) named(names []string, text string) []string {
+	out := slices.Clone(names)
+	for _, name := range kb.SkillNames(text) {
+		if slices.Contains(r.Skills, name) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // waitedOn returns the IDs of the run's phrases that the edges out of a node

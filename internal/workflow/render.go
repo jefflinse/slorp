@@ -9,11 +9,13 @@ import (
 	"github.com/jefflinse/slorp/internal/kb"
 )
 
-// Fill returns text with each variable it names filled in. A plain name is a
-// variable when vars has it, and {{phrases.name}} is a phrase when phrases has
-// one by that name. Anything else is left as written, and what a value or a
-// phrase's text holds in braces is not filled in again.
-func Fill(text string, vars map[string]string, phrases []kb.Phrase) string {
+// Fill returns text with each variable it names filled in for a session of
+// agent. A plain name is a variable when vars has it, {{phrases.name}} is a
+// phrase when phrases has one by that name, and {{skills.name}} is the skill's
+// Mention for agent when skills has the name. Anything else is left as
+// written, and what a value or a phrase's text holds in braces is not filled
+// in again.
+func Fill(text string, vars map[string]string, phrases []kb.Phrase, agent string, skills []string) string {
 	return kb.ExpandVariables(text, func(name string) (string, bool) {
 		if n, ok := strings.CutPrefix(name, "phrases."); ok {
 			if i := slices.IndexFunc(phrases, func(p kb.Phrase) bool { return p.Name == n }); i >= 0 {
@@ -21,12 +23,28 @@ func Fill(text string, vars map[string]string, phrases []kb.Phrase) string {
 			}
 			return "", false
 		}
+		if n, ok := strings.CutPrefix(name, "skills."); ok && slices.Contains(skills, n) {
+			return Mention(agent, n), true
+		}
 		if strings.Contains(name, ".") {
 			return "", false
 		}
 		v, ok := vars[name]
 		return v, ok
 	})
+}
+
+// Mention returns how a message to a session of agent, as kb.AgentOf names
+// one, names the skill by that name: $slorp-name for Codex, @slorp-name for
+// OpenCode, and /slorp:name for Claude Code and any other.
+func Mention(agent, name string) string {
+	switch agent {
+	case kb.EngineCodex:
+		return "$slorp-" + name
+	case kb.EngineOpenCode:
+		return "@slorp-" + name
+	}
+	return "/slorp:" + name
 }
 
 // Asked returns the phrases text names, each once, in the order first named.

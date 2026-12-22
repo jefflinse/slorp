@@ -2125,12 +2125,18 @@ function draftStart(effort, profile) {
   loadStartCatalog();
   startThinking = d.thinking !== false;
 }
+const startAgent = () => startWith === 'local' ? 'claude' : startWith;
+/* Fills a prompt that came from Send To again for the agent the dialog now stands on, where it has not been changed. */
+function redrawStart() {
+  const d = startDraft.drawn;
+  if (d && startAgent() !== d.agent && !handoffEdited(d, startDraft.prompt)) startDraft.prompt = handoffDraft(d, startAgent());
+}
 /* Draws the draft again from another profile, or from none, keeping what has been written. Where the profile
    leaves the directory or the effort open, the one already chosen stands. */
 function redraftStart(profile) {
   const was = startDraft, filed = starting;
   draftStart('', profile);
-  Object.assign(startDraft, { prompt: was.prompt, name: was.name, from: was.from });
+  Object.assign(startDraft, { prompt: was.prompt, name: was.name, from: was.from, drawn: was.drawn });
   if (!startDraft.dir) Object.assign(startDraft, { dir: was.dir, typing: was.typing });
   if (!starting) starting = filed;
   loadStartCatalog();
@@ -2207,6 +2213,7 @@ function startModal() {
       ${knowledge.profiles.length ? `<label class="wide"><span>Profile</span><select class="btn" name="profile" data-keep="start-profile"><option value="">No Profile</option>${knowledge.profiles.map(x => `<option value="${esc(x.id)}" ${x.id === startDraft.profile ? 'selected' : ''}>${esc(x.name)}${x.default ? ' (default)' : ''}</option>`).join('')}</select></label>` : ''}
       <div class="seg wide" role="group" aria-label="What it runs on">${way('claude', 'Claude Code', lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}${way('opencode', 'OpenCode', lifecycleCap('opencode', 'start') && lifecycleCap('opencode', 'launchOptions') ? '' : 'Starting OpenCode is not supported')}${capabilities.codex ? way('codex', 'Codex', lifecycleCap('codex', 'start') ? '' : 'Starting Codex is not supported') : ''}${way('local', local || 'Local Model', !local ? 'No local model is running' : lifecycleCap('claude', 'start') ? '' : 'Starting Claude is not supported')}</div>
       <label class="wide"><span>Prompt</span><textarea name="prompt" data-keep="start-prompt" placeholder="What should it do?" required ${first ? 'data-first' : ''}>${esc(startDraft.prompt)}</textarea></label>
+      ${startDraft.drawn && startAgent() !== startDraft.drawn.agent && handoffEdited(startDraft.drawn, startDraft.prompt) && handoffNamesSkill(startDraft.drawn, startAgent()) ? `<div class="none wide" role="status">Its skill names were written for ${KINDS[startDraft.drawn.agent]}, where it was going before. <button type="button" class="btn" data-act="startRedraw">Start Over</button></div>` : ''}
       ${spaces ? `<label class="${typed ? '' : 'wide'}"><span>Workspace</span><select class="btn" name="workspace" data-keep="start-workspace" ${choice ? '' : 'data-first'}>${workspaceChoices(choice, choice ? '' : '<option value="" selected disabled>Choose a Workspace…</option>')}</select></label>` : ''}
       ${typed ? `<label class="${spaces ? '' : 'wide'}"><span>Directory</span><input name="dir" class="mono" data-keep="start-dir" list="start-dirs" value="${esc(first || '')}" placeholder="~/dev/project" required spellcheck="false" autocomplete="off" ${first ? '' : 'data-first'}>
         <datalist id="start-dirs">${dirOptions(dirs)}</datalist></label>` : `<input type="hidden" name="dir" value="${esc(first || '')}">`}
@@ -4562,9 +4569,12 @@ const HANDOFF_VARS = [
 ];
 const HANDOFF_STARTER = 'Another session has finished its work. Please review it and report what you find:\n\n---\n{{response}}\n---';
 const handoffById = id => knowledge.handoffs.find(h => h.id === id);
-const handoffText = (text, s) => text.replace(/\{\{\s*(\w+(?:\.\w+)?)\s*\}\}/g, (all, name) => {
+/* How a message to a session of an agent names a skill: Codex and OpenCode as theirs do, Claude Code and any other as a command. */
+const skillMention = (agent, name) => agent === 'codex' ? `$slorp-${name}` : agent === 'opencode' ? `@slorp-${name}` : `/slorp:${name}`;
+const handoffText = (text, s, agent = 'claude') => text.replace(/\{\{\s*(\w+(?:\.[\w-]+)?)\s*\}\}/g, (all, name) => {
   const p = knowledge.phrases.find(x => `phrases.${x.name}` === name), v = HANDOFF_VARS.find(([k]) => k === name);
-  return p ? p.text : v ? v[2](s) : all;
+  const k = (knowledge.skills || []).find(x => `skills.${x.name}` === name);
+  return p ? p.text : k ? skillMention(agent, k.name) : v ? v[2](s) : all;
 });
 /* Adds a handoff with a message to start from, and opens it to be edited. */
 function addHandoff(name, done) {
@@ -6109,7 +6119,24 @@ function handoffTargets(from) {
   const can = liveSessions()[0].filter(x => x.id !== from.id && x.canReply), near = x => (x.effort || 'unsorted') === (from.effort || 'unsorted');
   return [can.filter(near), can.filter(x => !near(x))];
 }
-const handoffDraft = () => handoffText(handoffById(handoff.with)?.text || '{{response}}', { ...live.find(x => x.id === handoff.from), lastReply: handoff.said });
+/* The agent a message in Send To is written for: an open session's, a new session's as its default profile runs on, a workflow's as its entry's profile does, Claude Code for any other. */
+const handoffAgent = () => {
+  const flow = handoffFlow(), entry = flow?.nodes.find(n => n.id === flow.entry);
+  const a = handoff.to === HANDOFF_NEW ? defaultProfile()?.engine : flow ? entry && profileById(wfProfileId(flow, entry))?.engine : live.find(x => x.id === handoff.to)?.agent;
+  return a === 'codex' || a === 'opencode' ? a : 'claude';
+};
+const handoffTemplate = h => handoffById(h.with)?.text || '{{response}}';
+/* Fills a handoff's template for an agent, remembering the text and the agent it was written for. One for Claude Code
+   that would begin with a skill is begun with "Use ", so that it is not taken as a command. */
+const handoffDraft = (h = handoff, agent = handoffAgent()) => {
+  const template = handoffTemplate(h), text = handoffText(template, { ...live.find(x => x.id === h.from), lastReply: h.said }, agent);
+  h.agent = agent;
+  return h.filled = /^\s*\{\{\s*skills\./.test(template) && text.trimStart().startsWith('/') ? `Use ${text.trimStart()}` : text;
+};
+/* Whether a draft written for one agent is to go to another, and so would name a skill differently. */
+const handoffNamesSkill = (h, agent) => handoffText(handoffTemplate(h), {}, h.agent) !== handoffText(handoffTemplate(h), {}, agent);
+/* Whether the draft has been changed from the template as it was filled. */
+const handoffEdited = (h, text) => text.trim() !== h.filled.trim();
 /* Opens the dialog for a session, with the handoff last used from it, shown as unavailable where it is gone, and the
    session it last sent to, where that is still there. With nowhere to send it, it is offered to a new session. */
 function openHandoff(id) {
@@ -6159,7 +6186,8 @@ function handoffModal() {
   const flows = workflows().length ? `<optgroup label="Workflows">${workflows().map(w => `<option value="${esc(HANDOFF_FLOW + w.id)}" ${HANDOFF_FLOW + w.id === to ? 'selected' : ''}>${esc(clip(w.name, 70))}</option>`).join('')}</optgroup>` : '';
   const gone = to && to !== HANDOFF_NEW && !flow && !near.concat(far).some(x => x.id === to) ? unavailable(to, named.to, 'What was chosen') : '';
   const notes = asNode ? [] : [handoff.whole === false && `Only the end of the response is here: Slorp keeps that much, and could not read the rest from the session's record${handoff.why ? ` (${esc(handoff.why)})` : ''}. <button type="button" class="btn" data-act="handoffRead">Read It Again</button>`,
-    s.status === 'working' && 'This session is working again, so this is what it said before.'].filter(Boolean);
+    s.status === 'working' && 'This session is working again, so this is what it said before.',
+    !handoff.reading && handoffEdited(handoff, handoff.text) && handoffAgent() !== handoff.agent && handoffNamesSkill(handoff, handoffAgent()) && `Its skill names were written for ${KINDS[handoff.agent]}, where it was going before. <button type="button" class="btn" data-act="handoffRestart">Start Over</button>`].filter(Boolean);
   const way = to.startsWith(HANDOFF_FLOW) && `<label><span>Send It</span><select class="btn" data-change="handoffAs" aria-label="Send it"><option value="${HANDOFF_INPUT}" ${asNode ? '' : 'selected'}>As Its Input</option>${flow && runsFrom ? flowNodes(flow).map(n => `<option value="node:${esc(n.id)}" ${n === node ? 'selected' : ''}>As the Node ${esc(clip(wfLabel(n), 50))}</option>`).join('') : ''}${asNode && lost ? unavailable(handoff.as, named.as, 'As the node chosen') : ''}</select></label>`;
   const message = asNode ? (node ? `<div class="none wide" role="status">${esc(clip(s.label, 60))} becomes the node ${esc(wfLabel(node))} for the run. Its latest response goes along that node's edges, which say what is sent, and the entry is sent nothing.</div>` : '')
     : handoff.reading ? '<div class="none wide" role="status">Reading the whole response from the session\'s record…</div>' : box(`from ${esc(clip(s.label, 60))}; change anything before it goes`, 'handoff-text', to);
@@ -6188,7 +6216,7 @@ function sendHandoff(text) {
   if (to === HANDOFF_NEW) {
     if (launching || partialStart || startAttempt) { toast('A session is already being started. Finish with that one first.'); return; }
     openStart(s.effort || '', s.cwd);
-    Object.assign(startDraft, { prompt: text, from: s.id });
+    Object.assign(startDraft, { prompt: text, from: s.id, drawn: sent });
     handoff = null; save(); render();
     return;
   }
@@ -6760,6 +6788,7 @@ const actions = {
   wfHandoffText: d => { state.handoffSel = d.id; state.setSel = 'handoffs'; go('settings'); wfFocus = [`[data-keep="handoff-${CSS.escape(d.id)}-text"]`]; },
   handoffOpen: d => openHandoff(d.id),
   handoffRead: () => { if (handoff && !handoff.reading) readWhole(handoff); },
+  handoffRestart: () => { const box = $('[data-form="handoffSend"]')?.elements.text; if (!handoff || handoff.reading) return; handoff.text = handoffDraft(); if (box) box.value = handoff.text; },
   handoffEdit: () => { modal = handoff = null; state.setSel = 'handoffs'; go('settings'); },
   lookTo: d => { state.look = d.to; },
   setSel: d => { state.setSel = d.s; },
@@ -6973,7 +7002,8 @@ const actions = {
   resumeResetCancel: () => { if (partialResume && !partialResume.viewing) partialResume.resetConfirm = false; },
   resumeResetConfirm: () => { resetResumeAttempt(); return false; },
   startReset: () => { if (!launching && !partialStart?.viewing) { partialStart = null; startAttempt = null; modalFocus = true; } },
-  startWith: d => { captureStart(); startWith = d.to; loadStartCatalog(); },
+  startWith: d => { captureStart(); startWith = d.to; redrawStart(); loadStartCatalog(); },
+  startRedraw: () => { captureStart(); startDraft.prompt = handoffDraft(startDraft.drawn, startAgent()); },
   startCatalogRetry: () => { loadStartCatalog(true); },
   startAsConfigured: () => { const d = startDraft[startWith]; if (startWith === 'codex') d.sandbox = d.approvals = ''; else d.permissionMode = ''; },
   startThinking: d => { startThinking = !!d.to; },
@@ -7104,7 +7134,12 @@ const changes = {
   wfEdgeSet: (d, el) => { wfChange(state.wfSel, w => { const e = w.edges.find(x => x.id === d.id); if (e) e[d.key] = d.key === 'limit' ? wfInt(el.value, 20) : el.value; }); },
   wfLink: (d, el) => { if (!el.value) return false; wfLinkNodes(d.id, el.value); wfFocus = ['.wpanel select[data-key="handoff"]']; },
   handoffWith: (d, el) => { handoff.with = el.value; handoff.named = { ...handoff.named, with: el.selectedOptions[0].textContent }; if (!handoff.reading) el.form.elements.text.value = handoff.text = handoffDraft(); },
-  handoffTo: (d, el) => { handoff.to = el.value; handoff.as = HANDOFF_INPUT; handoff.named = { ...handoff.named, to: el.selectedOptions[0].textContent, as: '' }; },
+  handoffTo: (d, el) => {
+    handoff.to = el.value; handoff.as = HANDOFF_INPUT; handoff.named = { ...handoff.named, to: el.selectedOptions[0].textContent, as: '' };
+    const box = el.form.elements.text;
+    if (box) handoff.text = box.value;
+    if (!handoff.reading && handoffAgent() !== handoff.agent && !handoffEdited(handoff, handoff.text)) { handoff.text = handoffDraft(); if (box) box.value = handoff.text; }
+  },
   handoffAs: (d, el) => { const box = el.form.elements.text; if (box) handoff.text = box.value; handoff.as = el.value; handoff.asLabel = handoffFlow()?.nodes.find(n => `node:${n.id}` === el.value)?.label || ''; handoff.named = { ...handoff.named, as: el.selectedOptions[0].textContent }; },
   move: (d, el) => {
     if (!el.value) return false;
@@ -7177,7 +7212,7 @@ document.addEventListener('change', e => {
     /* Choosing an effort files the session there and offers the effort's first directory, written into the
        box as well as the draft because drawing the page again reads the form once more. */
     const boxes = e.target.form.elements;
-    if (e.target.name === 'profile') { redraftStart(profileById(e.target.value)); render(); return; }
+    if (e.target.name === 'profile') { redraftStart(profileById(e.target.value)); redrawStart(); render(); return; }
     if (e.target.name === 'effortPick') {
       starting = e.target.value;
       const dir = starting && startDirs()[0];
@@ -7270,7 +7305,7 @@ document.addEventListener('submit', e => {
       startAttempt = null;
       if (modal === 'start') modal = null;
       startDraft.prompt = startDraft.name = '';
-      if (from && started.sessionId) { state.handoffTo[from] = started.sessionId; state.handoffTo[started.sessionId] = from; delete startDraft.from; }
+      if (from && started.sessionId) { state.handoffTo[from] = started.sessionId; state.handoffTo[started.sessionId] = from; delete startDraft.from; delete startDraft.drawn; }
       if (inTerminal && started.sessionId) terminalWhenUp.set(started.sessionId, Date.now());
       const dir = f.dir.trim(), keep = !workspaceAt(dir) && (() => { addWorkspace(dir.replace(/\/+$/, '').split('/').pop() || dir, dir); });
       toast(inTerminal && !started.sessionId ? 'Started. Open it in a terminal from its page once it shows up.' : 'Started. It will show up here in a moment.', keep, 'Save its directory as a workspace');

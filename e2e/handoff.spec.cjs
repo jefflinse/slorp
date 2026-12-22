@@ -14,15 +14,15 @@ const asking = said => `Review this:\n${said}\n\nIf changes are needed, end with
 /* A service with a builder that has said something, a reviewer in the same effort, a session elsewhere and one
    that cannot be replied to. It keeps handoffs and phrases as Slorp's does, refuses a phrase for what Slorp's
    refuses one for, and records what is sent to each session and each request made of a phrase. */
-async function world(t, { handoffs = [], phrases = [] } = {}) {
+async function world(t, { handoffs = [], phrases = [], skills = [], profiles = [] } = {}) {
   const at = new Date().toISOString()
   const session = (id, label, more) => ({ id, agent: 'claude', kind: 'background', label, cwd: '/work/app', branch: 'feature', status: 'idle', startedAt: at, activeAt: at,
     lastPrompt: '', lastReply: '', used: {}, canReply: true, timeline: [], effort: 'e1', ...more })
   const builder = session('ses_builder', 'Builder', { lastPrompt: 'Build the cache', lastReply: 'Done. I added the cache.\n\nIt costs $& and renders {{prompt}} as written.' })
   const reviewer = session('ses_reviewer', 'Reviewer', { agent: 'opencode', lastReply: 'Two problems found.' })
   const data = { sessions: [builder, reviewer, session('ses_other', 'Elsewhere', { effort: '' }), session('ses_mute', 'Unanswerable', { canReply: false })], items: [],
-    efforts: [{ id: 'e1', name: 'Cache', dirs: ['/work/app'] }], knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: [], handoffs: structuredClone(handoffs), phrases: structuredClone(phrases) },
-    journal: [], plugins: { claude: { installed: true, enabled: true }, opencode: { installed: true, enabled: true } }, summarizer: { model: 'lab/fixture-model' }, capabilities: {}, actions: [], settings: {} }
+    efforts: [{ id: 'e1', name: 'Cache', dirs: ['/work/app'] }], knowledge: { questions: [], context: [], routing: [], roles: [], workspaces: [], profiles: structuredClone(profiles), handoffs: structuredClone(handoffs), phrases: structuredClone(phrases), skills: structuredClone(skills) },
+    journal: [], plugins: { claude: { installed: true, enabled: true }, opencode: { installed: true, enabled: true } }, summarizer: { model: 'lab/fixture-model' }, capabilities: { opencode: { start: true, launchOptions: true } }, actions: [], settings: {} }
   /* whole is all of what the builder last said, as its record has it, and why what keeps the record from being read. */
   const world = { data, builder, reviewer, sent: [], started: [], asked: [], seq: 0, whole: '', why: '', reads: 0, release: null }
   const read = async req => { let body = ''; for await (const chunk of req) body += chunk; return JSON.parse(body || '{}') }
@@ -51,6 +51,8 @@ async function world(t, { handoffs = [], phrases = [] } = {}) {
     const phrase = /^\/api\/phrases\/([^/]+)$/.exec(req.url), refuse = why => { res.writeHead(400, { 'content-type': 'text/plain' }); res.end(why) }
     if (req.url === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\n\n')
+    } else if (req.url.startsWith('/api/agents/opencode/launch-options')) {
+      json(200, { agents: [], models: [], defaults: { agentName: '', model: '', variant: '' } })
     } else if (req.url === '/api/sessions' && req.method === 'GET') {
       json(200, data)
     } else if (req.url === '/api/sessions' && req.method === 'POST') {
@@ -252,13 +254,14 @@ test('the page fills in every case of testdata/handoff-cases.json as it says', a
   assert.ok(Array.isArray(cases) && cases.length > 0, 'testdata/handoff-cases.json has no cases')
   const o = await world(t)
   const got = await o.page.evaluate(cases => {
-    const had = knowledge.phrases
+    const had = [knowledge.phrases, knowledge.skills]
     try {
-      return cases.map(({ text, vars: v, phrases }) => {
+      return cases.map(({ text, vars: v, phrases, skills, agent }) => {
         knowledge.phrases = phrases || []
-        return handoffText(text, { lastReply: v.response, lastPrompt: v.prompt, label: v.session, cwd: v.directory, branch: v.branch })
+        knowledge.skills = (skills || []).map(name => ({ name, description: '', body: '' }))
+        return handoffText(text, { lastReply: v.response, lastPrompt: v.prompt, label: v.session, cwd: v.directory, branch: v.branch }, agent || 'claude')
       })
-    } finally { knowledge.phrases = had }
+    } finally { [knowledge.phrases, knowledge.skills] = had }
   }, cases)
   assert.deepEqual(cases.map((c, i) => ({ name: c.name, want: c.want, got: got[i] })).filter(c => c.got !== c.want), [])
 })
@@ -395,4 +398,130 @@ test('Copy takes a response longer than Slorp keeps whole from the session\'s re
   await o.toast.getByText('the rest could not be read (no transcript was found), so it starts part-way').waitFor()
   assert.deepEqual((await copied()).slice(2), [o.builder.lastReply])
   assert.equal(o.reads, 2)
+})
+
+const SKILL = { name: 'test-evidence', description: 'Checks the evidence', body: 'Check it.' }
+const NAMES = 'Check the work with {{skills.test-evidence}}:\n{{response}}'
+const named = (said, mention) => `Check the work with ${mention}:\n${said}`
+
+test('a draft is filled again from the handoff for each destination until it is edited, and then offered to be started over', async t => {
+  const o = await world(t, { handoffs: [{ id: 'h1', name: 'Check', text: NAMES }, { id: 'h2', name: 'Plain', text: REVIEW }], skills: [SKILL] })
+  o.data.sessions.push({ ...o.reviewer, id: 'ses_codex', label: 'Coder', agent: 'codex' })
+  await o.page.evaluate(() => refresh(true))
+  const said = o.builder.lastReply, note = o.dialog.getByText('Its skill names were written for')
+  await o.sendFrom('ses_builder')
+  await o.handoff.selectOption('h1')
+  assert.equal(await o.message.inputValue(), named(said, '/slorp:test-evidence'))
+  await o.to.selectOption('ses_reviewer')
+  assert.equal(await o.message.inputValue(), named(said, '@slorp-test-evidence'))
+  await o.to.selectOption('ses_codex')
+  assert.equal(await o.message.inputValue(), named(said, '$slorp-test-evidence'))
+  await o.to.selectOption('ses_other')
+  assert.equal(await o.message.inputValue(), named(said, '/slorp:test-evidence'))
+  assert.equal(await note.count(), 0)
+
+  /* Edited, the draft stays as it is, and the dialog says what it was written for. */
+  await o.message.fill(`${named(said, '/slorp:test-evidence')}\n\nBe strict.`)
+  await o.to.selectOption('ses_reviewer')
+  assert.equal(await o.message.inputValue(), `${named(said, '/slorp:test-evidence')}\n\nBe strict.`)
+  await note.waitFor()
+  assert.match(await o.dialog.locator('[role=status]').filter({ hasText: 'skill names' }).textContent(), /written for Claude Code/)
+  await o.to.selectOption('ses_codex')
+  assert.equal(await o.message.inputValue(), `${named(said, '/slorp:test-evidence')}\n\nBe strict.`)
+  await note.waitFor()
+  await o.to.selectOption('ses_other')
+  assert.equal(await note.count(), 0)
+  await o.to.selectOption('ses_codex')
+  await o.dialog.getByRole('button', { name: 'Start Over' }).click()
+  assert.equal(await o.message.inputValue(), named(said, '$slorp-test-evidence'))
+  assert.equal(await note.count(), 0)
+  await o.send.click()
+  await o.toast.getByText('Sent to Coder').waitFor()
+  assert.deepEqual(o.sent, [{ to: 'ses_codex', text: named(said, '$slorp-test-evidence') }])
+
+  /* A handoff that names no skill has nothing to say, edited or not. */
+  await o.sendFrom('ses_builder')
+  await o.handoff.selectOption('h2')
+  await o.message.fill('Mine.')
+  await o.to.selectOption('ses_reviewer')
+  assert.equal(await o.message.inputValue(), 'Mine.')
+  assert.equal(await note.count(), 0)
+})
+
+test('a prompt sent to a new session is filled again for the engine chosen there, until it is edited', async t => {
+  const o = await world(t, { handoffs: [{ id: 'h1', name: 'Check', text: NAMES }], skills: [SKILL],
+    profiles: [{ id: 'p1', name: 'On OpenCode', engine: 'opencode', default: true }, { id: 'p2', name: 'On Claude', engine: 'claude' }] })
+  const said = o.builder.lastReply, prompt = o.dialog.locator('textarea[name="prompt"]'), note = o.dialog.getByText('Its skill names were written for')
+  const start = async () => {
+    await o.sendFrom('ses_builder')
+    await o.to.selectOption('__new')
+    await o.dialog.getByRole('button', { name: 'Continue…' }).click()
+    await o.dialog.getByRole('heading', { name: 'New Session' }).waitFor()
+  }
+  const engine = name => o.dialog.getByRole('button', { name, exact: true })
+  await start()
+  assert.equal(await prompt.inputValue(), named(said, '@slorp-test-evidence'))
+  await o.dialog.locator('select[name="profile"]').selectOption('p2')
+  assert.equal(await prompt.inputValue(), named(said, '/slorp:test-evidence'))
+  await engine('OpenCode').click()
+  assert.equal(await prompt.inputValue(), named(said, '@slorp-test-evidence'))
+  await engine('Local Model').or(engine('fixture-model')).click()
+  assert.equal(await prompt.inputValue(), named(said, '/slorp:test-evidence'))
+  assert.equal(await note.count(), 0)
+
+  await prompt.fill(`${await prompt.inputValue()}\n\nBe strict.`)
+  await engine('OpenCode').click()
+  assert.equal(await prompt.inputValue(), `${named(said, '/slorp:test-evidence')}\n\nBe strict.`)
+  await note.waitFor()
+  await engine('Claude Code').click()
+  assert.equal(await note.count(), 0)
+  await engine('OpenCode').click()
+  await o.dialog.getByRole('button', { name: 'Start Over' }).click()
+  assert.equal(await prompt.inputValue(), named(said, '@slorp-test-evidence'))
+  assert.equal(await note.count(), 0)
+  await o.dialog.getByRole('button', { name: 'Start Session' }).click()
+  await o.toast.getByText('Started.').waitFor()
+  assert.equal(o.started[0].prompt, named(said, '@slorp-test-evidence'))
+
+  /* Edited in Send To already, the prompt is not filled again on the engine changing. */
+  await o.sendFrom('ses_builder')
+  await o.to.selectOption('__new')
+  await o.message.fill(`${await o.message.inputValue()}\n\nBe strict.`)
+  await o.dialog.getByRole('button', { name: 'Continue…' }).click()
+  await o.dialog.getByRole('heading', { name: 'New Session' }).waitFor()
+  assert.equal(await prompt.inputValue(), `${named(said, '@slorp-test-evidence')}\n\nBe strict.`)
+  await engine('Claude Code').click()
+  assert.equal(await prompt.inputValue(), `${named(said, '@slorp-test-evidence')}\n\nBe strict.`)
+  await note.waitFor()
+  await o.dialog.getByRole('button', { name: 'Start Over' }).click()
+  assert.equal(await prompt.inputValue(), named(said, '/slorp:test-evidence'))
+})
+
+test('a draft that begins with a skill does not begin as a command for Claude Code, and a response that does is left alone', async t => {
+  const o = await world(t, { handoffs: [{ id: 'h1', name: 'Check', text: '{{skills.test-evidence}} on this:\n{{response}}' }, { id: 'h2', name: 'As Said', text: '{{response}}' }], skills: [SKILL] })
+  o.builder.lastReply = '/slorp:test-evidence is what I ran.'
+  await o.page.evaluate(() => refresh(true))
+  await o.sendFrom('ses_builder')
+  await o.handoff.selectOption('h1')
+  await o.to.selectOption('ses_other')
+  assert.equal(await o.message.inputValue(), `Use /slorp:test-evidence on this:\n${o.builder.lastReply}`)
+  await o.to.selectOption('ses_reviewer')
+  assert.equal(await o.message.inputValue(), `@slorp-test-evidence on this:\n${o.builder.lastReply}`)
+  await o.to.selectOption('ses_other')
+  await o.handoff.selectOption('h2')
+  assert.equal(await o.message.inputValue(), o.builder.lastReply)
+})
+
+test('a draft for a workflow names a skill as the agent its entry runs on does', async t => {
+  const o = await world(t, { handoffs: [{ id: 'h1', name: 'Check', text: NAMES }], skills: [SKILL], profiles: [{ id: 'p1', name: 'On Codex', engine: 'codex' }, { id: 'p2', name: 'On OpenCode', engine: 'opencode' }] })
+  const node = (id, more) => ({ id, label: id, profile: '', gather: false, x: 0, y: 0, ...more })
+  const flow = (id, more) => ({ id, name: id, opening: '', ceiling: 0, lanes: [], edges: [], ...more })
+  o.data.knowledge.workflows = [flow('own', { entry: 'b', nodes: [node('a', { profile: 'p2' }), node('b', { profile: 'p1' })] }),
+    flow('laned', { entry: 'a', lanes: [{ id: 'l1', name: 'Lane', profile: 'p2' }], nodes: [node('a', { lane: 'l1' })] })]
+  await o.page.evaluate(() => refresh(true))
+  await o.sendFrom('ses_builder')
+  await o.to.selectOption('workflow:own')
+  assert.equal(await o.message.inputValue(), named(o.builder.lastReply, '$slorp-test-evidence'))
+  await o.to.selectOption('workflow:laned')
+  assert.equal(await o.message.inputValue(), named(o.builder.lastReply, '@slorp-test-evidence'))
 })

@@ -8,15 +8,19 @@ import (
 )
 
 // reviewPrompt is called once when a submission leaves the waiting queue.
-// Delivery retries reuse this message and do not consume a pass.
-func (r *Run) reviewPrompt(step kb.Node, submission string) string {
+// Delivery retries reuse this message and do not consume a pass. It returns
+// the message and the step's instructions where the message holds them, as
+// written, empty where it does not.
+func (r *Run) reviewPrompt(step kb.Node, submission string) (string, string) {
 	n := r.Nodes[step.ID]
+	var told string
 	phase := "Review · pass 1 of 2"
 	assignment := "Inspect the agreed scope. Batch related findings and distinguish release blockers from optional follow-ups. Identify the reviewed revision and give each blocker a stable name and evidence."
 	if n.ReviewFeedback == "" {
 		n.ReviewPass = 1
 		if step.Instructions != "" {
-			assignment += "\n" + step.Instructions
+			told = step.Instructions
+			assignment += "\n" + r.instructions(step)
 		}
 	} else {
 		n.ReviewPass++
@@ -36,7 +40,7 @@ func (r *Run) reviewPrompt(step kb.Node, submission string) string {
 	for _, p := range r.phrases(r.waitedOn(step.ID)) {
 		verdicts = append(verdicts, p.Text)
 	}
-	return fmt.Sprintf("%s\n%s\n\nSubmission:\n%s\n\nEnd with exactly one verdict on its own line:\n%s", phase, assignment, submission, strings.Join(verdicts, "\n"))
+	return fmt.Sprintf("%s\n%s\n\nSubmission:\n%s\n\nEnd with exactly one verdict on its own line:\n%s", phase, assignment, submission, strings.Join(verdicts, "\n")), told
 }
 
 // reviewDecision selects the escalation route once rework no longer has a
